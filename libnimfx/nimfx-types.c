@@ -21,6 +21,7 @@
 
 #include "nimfx-types.h"
 #include "nimfx-enum-types-private.h"
+#include "nimfx-utils.h"
 
 /**
  * SECTION:nimfx-types
@@ -130,6 +131,44 @@ nimfx_key_newv (const gchar **keys)
   }
 
   return nimfx_keys;
+}
+
+/**
+ * nimfx_key_to_string:
+ * @key: a #NimfxKey
+ *
+ * Writes a key as nimfx_key_newv() reads it and as the settings store it, for
+ * example "&lt;Control&gt; space".
+ *
+ * Returns: (nullable): the text, which should be freed with g_free(), or %NULL
+ *   if the key has no name
+ */
+gchar *
+nimfx_key_to_string (const NimfxKey *key)
+{
+  g_return_val_if_fail (key != NULL, NULL);
+
+  const gchar *name = nimfx_keyval_to_keysym_name (key->keyval);
+
+  if (name == NULL)
+    return NULL;
+
+  GFlagsClass *flags_class = g_type_class_ref (NIMFX_TYPE_MODIFIER_TYPE);
+  GString     *text        = g_string_new (NULL);
+
+  for (guint i = 0; i < flags_class->n_values; i++)
+  {
+    const GFlagsValue *flag = &flags_class->values[i];
+
+    /* Reserved bits and the mask of all modifiers have no name in brackets. */
+    if (flag->value_nick[0] == '<' && (key->state & flag->value))
+      g_string_append_printf (text, "%s ", flag->value_nick);
+  }
+
+  g_type_class_unref (flags_class);
+  g_string_append (text, name);
+
+  return g_string_free (text, FALSE);
 }
 
 /**

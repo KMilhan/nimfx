@@ -192,6 +192,7 @@ NimfxKey  *nimfx_key_new            (void);
 NimfxKey  *nimfx_key_new_from_nicks (const gchar **nicks);
 void       nimfx_key_free           (NimfxKey     *key);
 NimfxKey **nimfx_key_newv           (const gchar **keys);
+gchar     *nimfx_key_to_string      (const NimfxKey *key);
 void       nimfx_key_freev          (NimfxKey    **keys);
 
 NimfxPreeditAttr  *nimfx_preedit_attr_new   (NimfxPreeditAttrType type,

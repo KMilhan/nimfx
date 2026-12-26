@@ -23,9 +23,10 @@
 #define __NIMFX_EVENTS_H__
 
 #include <glib-object.h>
+#include "nimfx-macros.h"
 #include "nimfx-types.h"
 
-G_BEGIN_DECLS
+NIMFX_BEGIN_DECLS
 
 typedef struct _NimfxEventKey NimfxEventKey;
 typedef union  _NimfxEvent    NimfxEvent;
@@ -35,18 +36,20 @@ typedef union  _NimfxEvent    NimfxEvent;
  * @NIMFX_EVENT_NOTHING: a special code to indicate a null event.
  * @NIMFX_EVENT_KEY_PRESS: a key has been pressed.
  * @NIMFX_EVENT_KEY_RELEASE: a key has been released.
+ * @NIMFX_EVENT_KEY_REPEAT: a service reports a repeat of a held key to
+ *   nimfx_service_ic_filter_event(). Use the hardware keycode of the press.
  */
 typedef enum
 {
   NIMFX_EVENT_NOTHING     = -1,
   NIMFX_EVENT_KEY_PRESS   =  0,
   NIMFX_EVENT_KEY_RELEASE =  1,
+  NIMFX_EVENT_KEY_REPEAT  =  2,
 } NimfxEventType;
 
 /**
  * NimfxEventKey:
- * @type: the type of the event (%NIMFX_EVENT_KEY_PRESS or
- *   %NIMFX_EVENT_KEY_RELEASE).
+ * @type: the key event type
  * @state: (type NimfxModifierType): a bit-mask representing the state of
  *   the modifier keys (e.g. Control, Shift and Alt) and the pointer
  *   buttons. See #NimfxModifierType.
@@ -54,7 +57,7 @@ typedef enum
  *   `nimfx-key-syms.h` header file for a complete list of Nimfx key codes.
  * @hardware_keycode: the raw code of the key that was pressed or released.
  *
- * Describes a key press or key release event.
+ * Describes a key press, release or repeat.
  */
 struct _NimfxEventKey
 {
@@ -79,10 +82,10 @@ union _NimfxEvent
 
 NimfxEvent *nimfx_event_new                      (NimfxEventType     type);
 void        nimfx_event_free                     (NimfxEvent        *event);
-gboolean    nimfx_event_matches                  (NimfxEvent        *event,
+gboolean    nimfx_event_matches                  (const NimfxEvent  *event,
                                                   const NimfxKey   **keys);
 guint       nimfx_event_keycode_to_qwerty_keyval (const NimfxEvent  *event);
 
-G_END_DECLS
+NIMFX_END_DECLS
 
 #endif /* __NIMFX_EVENTS_H__ */

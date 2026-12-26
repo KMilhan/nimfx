@@ -90,6 +90,23 @@ nimfx_event_keycode_to_qwerty_keyval (const NimfxEvent *event)
   return keyval;
 }
 
+/* Programs and compositors name the modifier of the same key in different ways.
+ * For the Super key, X11 says Mod4, GTK 4 says Super and GTK 3 says both. Locked
+ * keys such as Num Lock (Mod2) do not count. */
+static guint
+get_shortcut_modifiers (guint state)
+{
+  guint modifiers = state & (NIMFX_SHIFT_MASK | NIMFX_CONTROL_MASK | NIMFX_MOD1_MASK |
+                             NIMFX_MOD3_MASK  | NIMFX_MOD4_MASK    | NIMFX_MOD5_MASK);
+
+  if (state & (NIMFX_SUPER_MASK | NIMFX_HYPER_MASK))
+    modifiers |= NIMFX_MOD4_MASK;
+  if (state & NIMFX_META_MASK)
+    modifiers |= NIMFX_MOD1_MASK;
+
+  return modifiers;
+}
+
 /**
  * nimfx_event_matches:
  * @event: a #NimfxEvent
@@ -100,27 +117,17 @@ nimfx_event_keycode_to_qwerty_keyval (const NimfxEvent *event)
  * Returns: #TRUE if a match was found.
  */
 gboolean
-nimfx_event_matches (NimfxEvent *event, const NimfxKey **keys)
+nimfx_event_matches (const NimfxEvent *event,
+                     const NimfxKey  **keys)
 {
   g_debug (G_STRLOC ": %s: event->key.state: %d", G_STRFUNC, event->key.state);
 
-  gint i;
+  guint modifiers = get_shortcut_modifiers (event->key.state);
 
-  /* Ignore NIMFX_MOD2_MASK (Number),
-   *        NIMFX_LOCK_MASK (CapsLock),
-   *        virtual modifiers
-   */
-  guint mods_mask = NIMFX_SHIFT_MASK   |
-                    NIMFX_CONTROL_MASK |
-                    NIMFX_MOD1_MASK    |
-                    NIMFX_MOD3_MASK    |
-                    NIMFX_MOD4_MASK    |
-                    NIMFX_MOD5_MASK;
-
-  for (i = 0; keys[i] != 0; i++)
+  for (gint i = 0; keys[i] != NULL; i++)
   {
-    if ((event->key.state & mods_mask) == (keys[i]->state & mods_mask) &&
-        event->key.keyval == keys[i]->keyval)
+    if (event->key.keyval == keys[i]->keyval &&
+        modifiers == get_shortcut_modifiers (keys[i]->state))
       return TRUE;
   }
 

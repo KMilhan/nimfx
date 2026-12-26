@@ -29,6 +29,7 @@ libnimfx_la_SOURCES = \
 	nimfx-im.c \
 	nimfx-im.h \
 	nimfx-key-syms.h \
+	nimfx-macros.h \
 	nimfx-message.c \
 	nimfx-message-private.h \
 	nimfx-module.c \
@@ -73,6 +74,7 @@ nimfxinclude_HEADERS = \
 	nimfx-events.h \
 	nimfx-im.h \
 	nimfx-key-syms.h \
+	nimfx-macros.h \
 	nimfx-preeditable.h \
 	nimfx-server.h \
 	nimfx-service.h \
@@ -129,8 +131,11 @@ gsettings_SCHEMAS = org.nimfx.gschema.xml
 
 EXTRA_DIST = nimfx.pc.in
 
-check_PROGRAMS = test-protocol test-memory test-im test-engine
+check_PROGRAMS = test-keys test-protocol test-memory test-im test-engine
 TESTS = $(check_PROGRAMS)
+test_keys_SOURCES = test-keys.c
+test_keys_CFLAGS = $(libnimfx_la_CFLAGS)
+test_keys_LDADD = libnimfx.la $(LIBNIMFX_DEPS_LIBS)
 test_protocol_SOURCES = test-protocol.c
 test_protocol_CFLAGS = $(libnimfx_la_CFLAGS)
 test_protocol_LDADD = libnimfx-protocol.la libnimfx.la $(LIBNIMFX_DEPS_LIBS)
