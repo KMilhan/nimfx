@@ -76,21 +76,6 @@ PKG_CHECK_MODULES([NIMFX_SYSTEM_KEYBOARD_DEPS],
                   [xkbcommon >= 1.0.0 $LIBNIMFX_REQUIRES])
 
 dnl ***************************************************************************
-dnl nimfx-m17n
-dnl ***************************************************************************
-
-AC_ARG_ENABLE([nimfx-m17n],
-  [AS_HELP_STRING([--enable-nimfx-m17n], [Build the legacy m17n engine (default: no)])],
-  [], [enable_nimfx_m17n=no])
-
-AS_IF([test "x$enable_nimfx_m17n" = "xyes"],
-      [PKG_CHECK_MODULES([NIMFX_M17N_DEPS], [m17n-shell >= 1.7.0 m17n-db >= 1.7.0 $LIBNIMFX_REQUIRES])
-       PKG_CHECK_EXISTS([m17n-db >= 1.8.0], [m17n_1_8_0_available=yes])])
-
-AM_CONDITIONAL([ENABLE_NIMFX_M17N], [test "x$enable_nimfx_m17n" = "xyes"])
-AM_CONDITIONAL([M17N_1_8_0_AVAILABLE], [test "x$m17n_1_8_0_available" = "xyes"])
-
-dnl ***************************************************************************
 dnl nimfx-rime
 dnl ***************************************************************************
 
@@ -470,8 +455,6 @@ AC_CONFIG_FILES([
   modules/clients/qt/Makefile
   modules/engines/Makefile
   modules/engines/nimfx-libhangul/Makefile
-  modules/engines/nimfx-m17n/Makefile
-  modules/engines/nimfx-m17n/icons/Makefile
   modules/engines/nimfx-mozc/Makefile
   modules/engines/nimfx-rime/Makefile
   modules/engines/nimfx-system-keyboard/Makefile

@@ -4,10 +4,6 @@ if ENABLE_NIMFX_LIBHANGUL
   SUBDIRS += nimfx-libhangul
 endif
 
-if ENABLE_NIMFX_M17N
-  SUBDIRS += nimfx-m17n
-endif
-
 if ENABLE_NIMFX_MOZC
   SUBDIRS += nimfx-mozc
 endif
