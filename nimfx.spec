@@ -19,6 +19,7 @@ BuildRequires: pkgconfig
 BuildRequires: gettext-devel >= 0.21
 BuildRequires: gtk3-devel
 BuildRequires: gtk4-devel >= 4.6
+BuildRequires: pango-devel
 BuildRequires: ibus-devel
 BuildRequires: libX11-devel
 BuildRequires: libxkbfile-devel
@@ -105,14 +106,11 @@ NOCONFIGURE=1 ./autogen.sh
 %build
 ./configure --prefix=/usr --libdir=%{_libdir} --libexecdir=%{_libexecdir} \
   --with-imsettings-data --enable-gtk-doc --enable-gtk3 --enable-gtk4 \
-  --enable-qt5 --enable-qt6 --enable-ibus --disable-nimfx-m17n
+  --enable-qt5 --enable-qt6 --enable-ibus
 make %{?_smp_mflags}
 
 %install
-rm -rf $RPM_BUILD_ROOT
 %make_install
-
-%clean
 
 %post
 /sbin/ldconfig
@@ -122,19 +120,6 @@ if [ -x %{_bindir}/update-gtk-immodules ]; then
 fi
 %{_bindir}/gtk-query-immodules-3.0-%{__isa_bits} --update-cache || :
 %{_sbindir}/alternatives --install %{_sysconfdir}/X11/xinit/xinputrc xinputrc %{_xinputconf} 99 || :
-
-# OpenSUSE와 Fedora 모두에 환경변수 추가
-%if 0%{?suse_version} || 0%{?fedora}
-echo "Add environment variables ..."
-for dir in /home/*; do
-  if [ -d "$dir" ]; then
-    # .xprofile 파일에 환경변수 추가
-    echo -e "\n# Nimfx environment variables\nexport GTK_IM_MODULE=nimfx\nexport QT_IM_MODULE=nimfx\nexport XMODIFIERS=@im=nimfx" >> "$dir/.xprofile"
-    # 파일 권한 설정
-    chown $(basename $dir):$(basename $dir) "$dir/.xprofile"
-  fi
-done
-%endif
 
 %postun
 /sbin/ldconfig
@@ -152,30 +137,21 @@ if [ "$1" = "0" ]; then
   [ -L %{_sysconfdir}/alternatives/xinputrc -a "`readlink %{_sysconfdir}/alternatives/xinputrc`" = "%{_xinputconf}" ] && %{_sbindir}/alternatives --auto xinputrc || :
 fi
 
-# OpenSUSE와 Fedora 모두에서 환경변수 제거
-%if 0%{?suse_version} || 0%{?fedora}
-echo "Remove environment variables ..."
-for dir in /home/*; do
-  if [ -d "$dir" ]; then
-    if [ -f "$dir/.xprofile" ]; then
-      sed -i '/# Nimfx environment variables/,+3d' "$dir/.xprofile"
-    fi
-  fi
-done
-%endif
-
 %posttrans
 /usr/bin/gtk-update-icon-cache %{_datadir}/icons/hicolor &>/dev/null || :
 /usr/bin/glib-compile-schemas %{_datadir}/glib-2.0/schemas &> /dev/null || :
 
 %files
-%config %{_xinputconf}
-%config %{_sysconfdir}/apparmor.d/abstractions/nimfx
+%config(noreplace) %{_xinputconf}
+%config(noreplace) %{_sysconfdir}/apparmor.d/abstractions/nimfx
+%config(noreplace) %{_sysconfdir}/input.d/nimfx.conf
+%config(noreplace) %{_sysconfdir}/xdg/autostart/*
 %{_bindir}/*
 %{_libexecdir}/nimfx-ibus
 %{_libdir}/gtk-3.0/*
 %{_libdir}/gtk-4.0/*
 %{_libdir}/libnimfx.so.*
+%{_libdir}/libnimfx-server.so.*
 %{_libdir}/nimfx/*
 %{_libdir}/qt5/*
 %{_libdir}/qt6/*
@@ -185,13 +161,12 @@ done
 %{_datadir}/icons/*
 %{_datadir}/locale/*
 %{_datadir}/man/*
-%{_sysconfdir}/input.d/nimfx.conf
-%{_sysconfdir}/xdg/autostart/*
 
 %files devel
 %{_datadir}/gtk-doc/*
 %{_includedir}/*
 %{_libdir}/libnimfx.so
+%{_libdir}/libnimfx-server.so
 %{_libdir}/pkgconfig/*
 
 %changelog

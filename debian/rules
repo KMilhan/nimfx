@@ -16,34 +16,27 @@ override_dh_autoreconf:
 	find . -name '.libs' -type d -prune -exec rm -rf {} +
 
 override_dh_auto_configure:
-	dh_auto_configure -- --prefix=/usr --with-im-config-data --enable-gtk-doc --enable-gtk3 --enable-gtk4 --enable-qt5 --enable-qt6 --enable-ibus --libdir=/usr/lib/$(DEB_HOST_MULTIARCH) $(if $(filter pkg.nimfx.m17n,$(DEB_BUILD_PROFILES)),--enable-nimfx-m17n,--disable-nimfx-m17n)
-
-override_dh_auto_install:
-	dh_auto_install
-	# Install XDG autostart file
-	install -D -m 644 debian/nimfx-autostart.desktop debian/tmp/etc/xdg/autostart/nimfx-autostart.desktop
+	dh_auto_configure -- --prefix=/usr --with-im-config-data --enable-gtk-doc --enable-gtk3 --enable-gtk4 --enable-qt5 --enable-qt6 --enable-ibus --libdir=/usr/lib/$(DEB_HOST_MULTIARCH)
 
 # XDG autostart runs the daemon. The user unit is only an alternative to it.
 override_dh_installsystemduser:
 	dh_installsystemduser --no-enable
 
+# The tree can have the build files of another directory. "make distclean" would use them.
 override_dh_auto_clean:
-	rm -rf $(STAMP_DIR) $(SOURCE_DIR)
-	dh_clean
 
 override_dh_clean:
 	dh_clean
 	rm -rf autom4te.cache
 	rm -f aclocal.m4 config.log config.status
 	rm -rf debian/tmp
-	
+
 override_dh_shlibdeps:
 	# Only Qt5 programs load the Qt5 module, and they bring Qt5 with them.
 	# Skip Qt ABI virtual packages that are Ubuntu-specific
 	dh_shlibdeps -Xlibqt5im-nimfx.so --dpkg-shlibdeps-params="--ignore-missing-info -xqt6-base-abi"
-	# Make Qt dependencies flexible for different distributions
-	sed -i 's/libqt6gui6t64/libqt6gui6t64 | libqt6gui6/g' debian/nimfx.substvars || true
-	sed -i 's/libqt6widgets6t64/libqt6widgets6t64 | libqt6widgets6/g' debian/nimfx.substvars || true 
+	# Newer releases of Debian and Ubuntu have these libraries without "t64".
+	sed -i -E 's/(libqt6(gui|widgets)6)t64( \([^)]*\))?/& | \1\3/g' debian/nimfx.substvars
 
 override_dh_auto_test:
 # 	dh_auto_test || true

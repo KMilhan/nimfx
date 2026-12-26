@@ -10,6 +10,8 @@ status_scalable_icon_DATA = \
 	scalable/nimfx-rime-simplified.svg \
 	scalable/nimfx-rime-traditional.svg
 
+EXTRA_DIST = $(status_scalable_icon_DATA)
+
 # 16x16 icons
 
 status_16_icondir   = $(icon_themedir)/16x16/status/

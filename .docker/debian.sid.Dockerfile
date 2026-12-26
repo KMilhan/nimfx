@@ -1,49 +1,18 @@
 FROM debian:sid AS builder
 
+# Podman caches this step until debian/control changes. The update belongs to it,
+# because the mirrors do not keep the versions of an old package list.
+COPY debian/control /src/debian/control
 RUN export DEBIAN_FRONTEND=noninteractive \
  && apt-get -qq update \
- && apt-get -qq upgrade
-
-RUN apt-get install --no-install-recommends -y \
-        g++ \
-        make \
-        pkg-config \
-        devscripts \
-        equivs \
-        sudo \
-        apt-utils \
-        git \
-        autotools-dev \
-        autoconf \
-        automake \
-        libtool \
-        gettext \
-        autopoint \
-        libglib2.0-dev \
-        libgtk-3-dev \
-        libgtk-4-dev \
-        libibus-1.0-dev \
-        qtbase5-dev \
-        qtbase5-private-dev \
-        qt6-base-dev \
-        qt6-base-dev-tools \
-        libwayland-dev \
-        libxkbcommon-dev \
-        libxkbregistry-dev \
-        libx11-dev \
-        libxkbfile-dev \
-        libhangul-dev \
-        libhangul-data
+ && apt-get -qq upgrade \
+ && apt-get build-dep --no-install-recommends -y /src
 
 COPY . /src
-WORKDIR /build
+WORKDIR /src
 
-RUN yes | mk-build-deps --install --root-cmd sudo --remove /src/debian/control
-
-RUN cd /src \
- && NOCONFIGURE=1 ./autogen.sh \
- && ./configure --prefix=/usr/local \
- && make -j "$(nproc)" \
- && make install
+RUN NOCONFIGURE=1 ./autogen.sh \
+ && ./configure --prefix=/usr \
+ && make -j "$(nproc)"
 
 ENTRYPOINT ["bash"]

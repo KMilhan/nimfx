@@ -1,6 +1,6 @@
 imconfigdir = /usr/share/im-config/data
 
-imconfig_DATA = \
+dist_imconfig_DATA = \
 	23_nimfx.conf \
 	23_nimfx.rc
 

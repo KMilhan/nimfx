@@ -11,6 +11,7 @@ Build-Depends: debhelper-compat (= 13),
                libgtk-3-bin,
                libgtk-4-dev (>= 4.6),
                libgtk-4-bin,
+               libpango1.0-dev,
                libibus-1.0-dev,
                qtbase5-dev,
                qtbase5-private-dev,
@@ -22,8 +23,6 @@ Build-Depends: debhelper-compat (= 13),
                fonts-noto-cjk,
                libhangul-dev (>= 0.1.0),
                librime-dev (>= 1.7.0),
-               libm17n-dev (>= 1.7.0) <pkg.nimfx.m17n>,
-               m17n-db (>= 1.7.0) <pkg.nimfx.m17n>,
                libxkbcommon-dev (>= 1.0.0),
                libxkbregistry-dev (>= 1.0.0),
                libx11-dev,
@@ -80,17 +79,3 @@ Description: Modern Input Method Framework
  .
  This package provides the core Nimfx framework and the K/J/C input method
  engines (libhangul, mozc, rime).
-
-Package: nimfx-i18n
-Architecture: any
-Build-Profiles: <pkg.nimfx.m17n>
-Depends: ${shlibs:Depends}, ${misc:Depends},
-         nimfx (= ${binary:Version}),
-         libm17n-0 (>= 1.7.0),
-         m17n-db (>= 1.7.0)
-Description: Additional multilingual engines (m17n) for Nimfx
- This package contains additional multilingual input method engines based on
- m17n for Nimfx, along with their icons and settings schemas. Install this to
- enable many extra languages beyond Korean, Japanese, and Chinese.
-
-
