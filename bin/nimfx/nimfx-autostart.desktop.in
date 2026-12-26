@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Nimfx
+Comment=Input method for Korean, Japanese and Chinese
+Exec=nimfx --no-daemon
+Icon=nimfx-logo
+Terminal=false
+NoDisplay=true
+StartupNotify=false

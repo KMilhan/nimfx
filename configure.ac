@@ -28,6 +28,11 @@ AS_IF([test "x$enable_hardening" != "xno"],
 
 AC_SUBST([EXTRA_CFLAGS])
 
+dnl "make check" overwrites freed memory, so that a test which still uses it fails.
+dnl Before GLib 2.76, GLib has its own allocator.
+AC_SUBST([AM_TESTS_ENVIRONMENT],
+         ['GLIBC_TUNABLES=glibc.malloc.perturb=165:glibc.malloc.tcache_count=0 G_SLICE=always-malloc; export GLIBC_TUNABLES G_SLICE;'])
+
 AC_ARG_ENABLE([profiling],
   [AS_HELP_STRING([--enable-profiling], [Enable private input-path profiling])],
   [], [enable_profiling=no])

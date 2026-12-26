@@ -1,0 +1,9 @@
+[Desktop Entry]
+# KDE lists this entry on the page "Virtual Keyboard" of the system settings.
+X-KDE-Wayland-VirtualKeyboard=true
+Type=Application
+Name=Nimfx
+Exec=nimfx --no-daemon
+Icon=nimfx-logo
+Terminal=false
+NoDisplay=true

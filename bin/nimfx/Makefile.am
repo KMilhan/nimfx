@@ -1,6 +1,17 @@
 bin_PROGRAMS = nimfx
 
-man_MANS = nimfx.1
+dist_man_MANS = nimfx.1
+
+EXTRA_DIST = nimfx-autostart.desktop.in
+
+applicationsdir        = $(datadir)/applications
+dist_applications_DATA = nimfx-kwin.desktop
+
+autostartdir   = /etc/xdg/autostart
+autostart_DATA = nimfx-autostart.desktop
+
+nimfx-autostart.desktop: nimfx-autostart.desktop.in $(top_srcdir)/po/LINGUAS
+	$(AM_V_GEN) $(MSGFMT) --desktop --template $(srcdir)/nimfx-autostart.desktop.in -d $(top_srcdir)/po -o $@
 
 AM_CFLAGS = \
 	$(EXTRA_CFLAGS) \
@@ -18,4 +29,4 @@ nimfx_CFLAGS = \
 nimfx_LDFLAGS = $(NIMFX_DEPS_LIBS)
 nimfx_LDADD   = $(top_builddir)/libnimfx/libnimfx.la
 
-DISTCLEANFILES = Makefile.in
+DISTCLEANFILES = Makefile.in nimfx-autostart.desktop

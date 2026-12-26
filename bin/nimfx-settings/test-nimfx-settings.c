@@ -18,7 +18,6 @@
  */
 
 #include "nimfx-settings-helpers.h"
-#include "nimfx-settings-login.h"
 #include "nimfx-xkb-private.h"
 #include <errno.h>
 #include <glib/gstdio.h>
@@ -30,61 +29,35 @@
 static gchar *self_exe = NULL;
 
 static void
-assert_strv_equal (gchar **actual, const gchar *const *expected)
+test_strv_set (void)
 {
-  gsize i = 0;
-
-  g_assert_nonnull (actual);
-  if (actual == NULL)
-    return;
-  while (expected[i] != NULL)
+  const struct
   {
-    g_assert_nonnull (actual[i]);
-    g_assert_cmpstr (actual[i], ==, expected[i]);
-    i++;
+    const gchar *items;
+    const gchar *item;
+    gboolean     is_present;
+    const gchar *result;
+  } cases[] = {
+    { "",         "a", TRUE,  "a"     },
+    { ",",        "a", TRUE,  "a"     },
+    { "a,b,a,,b", "a", TRUE,  "a,b"   },
+    { "a,b,a,,b", "c", TRUE,  "a,b,c" },
+    { "a,b,a,,b", "",  TRUE,  "a,b"   },
+    { "a,b,a,,b", "a", FALSE, "b"     },
+    { "a,b,a,,b", "c", FALSE, "a,b"   },
+    { "a,b,a,,b", "",  FALSE, "a,b"   },
+    { "a",        "a", FALSE, ""      }
+  };
+
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+  {
+    g_auto(GStrv)     items  = g_strsplit (cases[i].items, ",", -1);
+    g_auto(GStrv)     result = nimfx_settings_strv_set ((const gchar *const *) items,
+                                                        cases[i].item, cases[i].is_present);
+    g_autofree gchar *text   = g_strjoinv (",", result);
+
+    g_assert_cmpstr (text, ==, cases[i].result);
   }
-  g_assert_null (actual[i]);
-}
-
-static void
-test_active_engines_strv (void)
-{
-  const gchar *const empty_default[] = { "", NULL };
-  const gchar *const dup_list[] = { "a", "b", "a", "", "b", NULL };
-  const gchar *const exp_add_first[] = { "nimfx-libhangul", NULL };
-  const gchar *const exp_add_second[] = { "a", "b", "c", NULL };
-  const gchar *const exp_dedup_add[] = { "a", "b", NULL };
-  const gchar *const exp_remove_all[] = { "b", NULL };
-  const gchar *const exp_noop_null[] = { "a", "b", NULL };
-  gchar **out;
-
-  out = nimfx_settings_update_active_engines_strv (NULL, "nimfx-libhangul", TRUE);
-  assert_strv_equal (out, exp_add_first);
-  g_strfreev (out);
-
-  out = nimfx_settings_update_active_engines_strv (empty_default, "nimfx-libhangul", TRUE);
-  assert_strv_equal (out, exp_add_first);
-  g_strfreev (out);
-
-  out = nimfx_settings_update_active_engines_strv (dup_list, "a", TRUE);
-  assert_strv_equal (out, exp_dedup_add);
-  g_strfreev (out);
-
-  out = nimfx_settings_update_active_engines_strv (dup_list, "c", TRUE);
-  assert_strv_equal (out, exp_add_second);
-  g_strfreev (out);
-
-  out = nimfx_settings_update_active_engines_strv (dup_list, "a", FALSE);
-  assert_strv_equal (out, exp_remove_all);
-  g_strfreev (out);
-
-  out = nimfx_settings_update_active_engines_strv (dup_list, "missing", FALSE);
-  assert_strv_equal (out, exp_dedup_add);
-  g_strfreev (out);
-
-  out = nimfx_settings_update_active_engines_strv (dup_list, "", TRUE);
-  assert_strv_equal (out, exp_noop_null);
-  g_strfreev (out);
 }
 
 static gboolean
@@ -94,22 +67,8 @@ check_wait_status (gint wait_status, GError **error)
 }
 
 static gboolean
-compile_test_schemas (const gchar *schema_dir, GError **error)
+compile_schemas (const gchar *schema_dir, const gchar *xml, GError **error)
 {
-  const gchar *nimfx_xml =
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-    "<schemalist>\n"
-    "  <schema id=\"org.nimfx\" path=\"/org/nimfx/\">\n"
-    "    <key type=\"as\" name=\"hidden-active-engines\">\n"
-    "      <default>['']</default>\n"
-    "    </key>\n"
-    "  </schema>\n"
-    "  <schema id=\"org.nimfx.engines.test-engine\" path=\"/org/nimfx/engines/test-engine/\">\n"
-    "    <key type=\"b\" name=\"active-engine\">\n"
-    "      <default>false</default>\n"
-    "    </key>\n"
-    "  </schema>\n"
-    "</schemalist>\n";
   gchar *xml_path;
   gchar *compiler;
   gchar *argv[4];
@@ -124,7 +83,7 @@ compile_test_schemas (const gchar *schema_dir, GError **error)
   }
 
   xml_path = g_build_filename (schema_dir, "test.gschema.xml", NULL);
-  ok = g_file_set_contents (xml_path, nimfx_xml, -1, error);
+  ok = g_file_set_contents (xml_path, xml, -1, error);
   g_free (xml_path);
   if (!ok)
     return FALSE;
@@ -142,6 +101,45 @@ compile_test_schemas (const gchar *schema_dir, GError **error)
        check_wait_status (wait_status, error);
   g_free (compiler);
   return ok;
+}
+
+static gboolean
+compile_test_schemas (const gchar *schema_dir, GError **error)
+{
+  const gchar *nimfx_xml =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<schemalist>\n"
+    "  <schema id=\"org.nimfx\" path=\"/org/nimfx/\">\n"
+    "    <key type=\"as\" name=\"hidden-active-engines\">\n"
+    "      <default>['']</default>\n"
+    "    </key>\n"
+    "  </schema>\n"
+    "  <schema id=\"org.nimfx.engines\" path=\"/org/nimfx/engines/\">\n"
+    "    <key type=\"s\" name=\"default-engine\">\n"
+    "      <default>'nimfx-system-keyboard'</default>\n"
+    "    </key>\n"
+    "  </schema>\n"
+    "  <schema id=\"org.nimfx.engines.test-engine\" path=\"/org/nimfx/engines/test-engine/\">\n"
+    "    <key type=\"s\" name=\"hidden-schema-name\">\n"
+    "      <default>'Zulu'</default>\n"
+    "    </key>\n"
+    "    <key type=\"b\" name=\"active-engine\">\n"
+    "      <default>false</default>\n"
+    "    </key>\n"
+    "  </schema>\n"
+    "  <schema id=\"org.nimfx.engines.a\" path=\"/org/nimfx/engines/a/\">\n"
+    "    <key type=\"s\" name=\"hidden-schema-name\">\n"
+    "      <default>'Tamil'</default>\n"
+    "    </key>\n"
+    "  </schema>\n"
+    "  <schema id=\"org.nimfx.engines.x\" path=\"/org/nimfx/engines/x/\">\n"
+    "    <key type=\"s\" name=\"hidden-schema-name\">\n"
+    "      <default>'Breton'</default>\n"
+    "    </key>\n"
+    "  </schema>\n"
+    "</schemalist>\n";
+
+  return compile_schemas (schema_dir, nimfx_xml, error);
 }
 
 static void
@@ -169,17 +167,23 @@ remove_tree (const gchar *path)
   g_rmdir (path);
 }
 
+static void
+assert_active_engines (GSettings   *general,
+                       const gchar *expected)
+{
+  g_auto(GStrv)     engine_ids = g_settings_get_strv (general, "hidden-active-engines");
+  g_autofree gchar *text       = g_strjoinv (",", engine_ids);
+
+  g_assert_cmpstr (text, ==, expected);
+}
+
 static gint
 run_gsettings_child_mode (const gchar *mode)
 {
-  GSettingsSchemaSource *source = g_settings_schema_source_get_default ();
-  GSettingsSchema       *nimfx_schema;
-  GSettingsSchema       *engine_schema;
-  GSettings             *nimfx_settings;
-  GSettings             *engine_settings;
-  gchar                **active;
-  const gchar *const     exp_on[] = { "test-engine", NULL };
-  const gchar *const     exp_off[] = { NULL };
+  GSettings        *general;
+  GSettings        *engines;
+  GSettings        *engine;
+  g_autofree gchar *default_id = NULL;
 
   if (g_strcmp0 (mode, "dirs-absent") == 0)
   {
@@ -193,40 +197,51 @@ run_gsettings_child_mode (const gchar *mode)
     return 0;
   }
 
-  nimfx_schema = nimfx_settings_lookup_schema_with_fallback (source, "org.nimfx");
-  engine_schema = nimfx_settings_lookup_schema_with_fallback (source,
-                                                              "org.nimfx.engines.test-engine");
-  g_assert_nonnull (nimfx_schema);
-  g_assert_nonnull (engine_schema);
+  if (g_strcmp0 (mode, "engines") == 0)
+  {
+    const gchar *const    names[] = { "Breton", "Tamil", "Zulu" };
+    g_autoptr(GPtrArray)  list    = nimfx_settings_list_engines ();
 
-  nimfx_settings = g_settings_new_full (nimfx_schema, NULL, NULL);
-  engine_settings = g_settings_new_full (engine_schema, NULL, NULL);
+    g_assert_cmpuint (list->len, ==, G_N_ELEMENTS (names));
+    for (guint i = 0; i < list->len; i++)
+    {
+      NimfxSettingsEngine *item = g_ptr_array_index (list, i);
 
-  g_assert_true (nimfx_settings_set_engine_active ("org.nimfx.engines.test-engine",
-                                                   "test-engine", TRUE));
-  g_assert_true (g_settings_get_boolean (engine_settings, "active-engine"));
-  active = g_settings_get_strv (nimfx_settings, "hidden-active-engines");
-  assert_strv_equal (active, exp_on);
-  g_strfreev (active);
+      g_assert_cmpstr (item->name, ==, names[i]);
+      g_assert_true (nimfx_settings_engine_has_switch (item) ==
+                     g_str_equal (item->id, "test-engine"));
+    }
+    return 0;
+  }
 
-  /* Toggling to the same state is a no-op and does not duplicate entries. */
-  g_assert_false (nimfx_settings_set_engine_active ("org.nimfx.engines.test-engine",
-                                                    "test-engine", TRUE));
-  active = g_settings_get_strv (nimfx_settings, "hidden-active-engines");
-  assert_strv_equal (active, exp_on);
-  g_strfreev (active);
+  general = nimfx_settings_open ("org.nimfx");
+  engines = nimfx_settings_open ("org.nimfx.engines");
+  engine  = nimfx_settings_open ("org.nimfx.engines.test-engine");
+  g_assert_nonnull (general);
+  g_assert_nonnull (engines);
+  g_assert_nonnull (engine);
+  g_assert_null (nimfx_settings_open ("org.nimfx.other"));
 
-  g_assert_true (nimfx_settings_set_engine_active ("org.nimfx.engines.test-engine",
-                                                   "test-engine", FALSE));
-  g_assert_false (g_settings_get_boolean (engine_settings, "active-engine"));
-  active = g_settings_get_strv (nimfx_settings, "hidden-active-engines");
-  assert_strv_equal (active, exp_off);
-  g_strfreev (active);
+  /* The second call changes nothing. */
+  for (gint i = 0; i < 2; i++)
+  {
+    nimfx_settings_set_engine_active ("test-engine", TRUE);
+    g_assert_true (g_settings_get_boolean (engine, "active-engine"));
+    assert_active_engines (general, "test-engine");
+  }
 
-  g_object_unref (engine_settings);
-  g_object_unref (nimfx_settings);
-  g_settings_schema_unref (engine_schema);
-  g_settings_schema_unref (nimfx_schema);
+  g_settings_set_string (engines, "default-engine", "test-engine");
+  nimfx_settings_set_engine_active ("test-engine", FALSE);
+  g_assert_false (g_settings_get_boolean (engine, "active-engine"));
+  assert_active_engines (general, "");
+
+  /* A language that is off cannot be the default. */
+  default_id = g_settings_get_string (engines, "default-engine");
+  g_assert_cmpstr (default_id, ==, "nimfx-system-keyboard");
+
+  g_object_unref (engine);
+  g_object_unref (engines);
+  g_object_unref (general);
   return 0;
 }
 
@@ -264,6 +279,7 @@ test_set_engine_active_sync (void)
   gchar  *compiler;
   gchar  *tmp_root;
   gchar  *schema_dir;
+  gchar  *other_dir;
   gchar  *empty_dir;
   gchar **envp;
   GError *error = NULL;
@@ -289,6 +305,20 @@ test_set_engine_active_sync (void)
   envp = g_environ_setenv (envp, "GSETTINGS_BACKEND", "memory", TRUE);
   envp = g_environ_setenv (envp, "GSETTINGS_SCHEMA_DIR", schema_dir, TRUE);
   run_child_with_env ("sync", envp);
+  run_child_with_env ("engines", envp);
+  g_strfreev (envp);
+
+  /* The user has installed the schemas, and GSETTINGS_SCHEMA_DIR has only other ones. */
+  other_dir = g_build_filename (tmp_root, "other", NULL);
+  g_assert_true (compile_schemas (other_dir, "<schemalist><schema id='org.other' path='/org/other/'>"
+                                             "</schema></schemalist>", &error));
+  g_assert_no_error (error);
+  envp = g_get_environ ();
+  envp = g_environ_setenv (envp, "GSETTINGS_BACKEND", "memory", TRUE);
+  envp = g_environ_setenv (envp, "GSETTINGS_SCHEMA_DIR", other_dir, TRUE);
+  envp = g_environ_setenv (envp, "XDG_DATA_HOME", tmp_root, TRUE);
+  envp = g_environ_setenv (envp, "XDG_DATA_DIRS", empty_dir, TRUE);
+  run_child_with_env ("sync", envp);
   g_strfreev (envp);
 
   /* Test XDG_DATA_DIRS fallback without GSETTINGS_SCHEMA_DIR. */
@@ -311,98 +341,8 @@ test_set_engine_active_sync (void)
 
   remove_tree (tmp_root);
   g_free (empty_dir);
+  g_free (other_dir);
   g_free (schema_dir);
-  g_free (tmp_root);
-}
-
-static void
-test_xprofile_append (void)
-{
-  gchar  *tmp_root;
-  gchar  *path;
-  gchar  *contents = NULL;
-  GError *error = NULL;
-  const gchar *line = "export TEST_VAR=1";
-
-  tmp_root = g_dir_make_tmp ("nimfx-xprofile-test-XXXXXX", &error);
-  g_assert_no_error (error);
-  path = g_build_filename (tmp_root, ".xprofile", NULL);
-
-  /* Non-existent file */
-  g_assert_true (nimfx_settings_append_line_to_file (path, line));
-  g_assert_true (g_file_get_contents (path, &contents, NULL, &error));
-  g_assert_no_error (error);
-  g_assert_cmpstr (contents, ==, "export TEST_VAR=1\n");
-  g_free (contents);
-
-  /* Empty file */
-  g_assert_true (g_file_set_contents (path, "", 0, &error));
-  g_assert_no_error (error);
-  g_assert_true (nimfx_settings_append_line_to_file (path, line));
-  g_assert_true (g_file_get_contents (path, &contents, NULL, &error));
-  g_assert_no_error (error);
-  g_assert_cmpstr (contents, ==, "export TEST_VAR=1\n");
-  g_free (contents);
-
-  /* Existing file ending with newline */
-  g_assert_true (g_file_set_contents (path, "export FOO=1\n", -1, &error));
-  g_assert_no_error (error);
-  g_assert_true (nimfx_settings_append_line_to_file (path, line));
-  g_assert_true (g_file_get_contents (path, &contents, NULL, &error));
-  g_assert_no_error (error);
-  g_assert_cmpstr (contents, ==, "export FOO=1\nexport TEST_VAR=1\n");
-  g_free (contents);
-
-  /* Existing file missing trailing newline */
-  g_assert_true (g_file_set_contents (path, "export FOO=1", -1, &error));
-  g_assert_no_error (error);
-  g_assert_true (nimfx_settings_append_line_to_file (path, line));
-  g_assert_true (g_file_get_contents (path, &contents, NULL, &error));
-  g_assert_no_error (error);
-  g_assert_cmpstr (contents, ==, "export FOO=1\nexport TEST_VAR=1\n");
-  g_free (contents);
-
-  remove_tree (tmp_root);
-  g_free (path);
-  g_free (tmp_root);
-}
-
-static void
-test_remove_dangling_symlink (void)
-{
-  gchar    *tmp_root;
-  gchar    *link_path;
-  gchar    *target_path;
-  gchar    *reg_path;
-  GStatBuf  st;
-  GError   *error = NULL;
-
-  tmp_root = g_dir_make_tmp ("nimfx-symlink-test-XXXXXX", &error);
-  g_assert_no_error (error);
-  link_path = g_build_filename (tmp_root, "50-input.conf", NULL);
-  target_path = g_build_filename (tmp_root, "does-not-exist.conf", NULL);
-  reg_path = g_build_filename (tmp_root, "regular.conf", NULL);
-
-  g_assert_cmpint (symlink (target_path, link_path), ==, 0);
-  g_assert_cmpint (g_lstat (link_path, &st), ==, 0);
-  g_assert_cmpint (g_access (link_path, F_OK), !=, 0);
-
-  g_assert_true (nimfx_settings_remove_path_if_exists (link_path));
-  g_assert_cmpint (g_lstat (link_path, &st), !=, 0);
-
-  /* Non-existent path returns TRUE. */
-  g_assert_true (nimfx_settings_remove_path_if_exists (link_path));
-
-  /* Regular file is also removed. */
-  g_assert_true (g_file_set_contents (reg_path, "test", -1, &error));
-  g_assert_no_error (error);
-  g_assert_true (nimfx_settings_remove_path_if_exists (reg_path));
-  g_assert_cmpint (g_lstat (reg_path, &st), !=, 0);
-
-  remove_tree (tmp_root);
-  g_free (reg_path);
-  g_free (target_path);
-  g_free (link_path);
   g_free (tmp_root);
 }
 
@@ -688,215 +628,23 @@ test_xkb_label (void)
   g_free (dir);
 }
 
-#define EXPORT_LINE "export $(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)\n"
-
 static void
-write_file (const gchar *dir,
-            const gchar *name,
-            const gchar *contents)
+test_key_label (void)
 {
-  g_autofree gchar *path = g_build_filename (dir, name, NULL);
-  g_autofree gchar *parent = g_path_get_dirname (path);
-  GError           *error = NULL;
+  const struct { const gchar *value; const gchar *label; } keys[] = {
+    { "Hangul",                 "Hangul"         },
+    { "<Control> space",        "Ctrl+Space"     },
+    { "<Control> <Mod1> space", "Ctrl+Alt+Space" },
+    { "<Mod4> space",           "Super+Space"    },
+    { "",                       ""               }
+  };
 
-  g_assert_cmpint (g_mkdir_with_parents (parent, 0700), ==, 0);
-  g_file_set_contents (path, contents, -1, &error);
-  g_assert_no_error (error);
-}
+  for (guint i = 0; i < G_N_ELEMENTS (keys); i++)
+  {
+    g_autofree gchar *label = nimfx_settings_get_key_label (keys[i].value);
 
-static void
-assert_file (const gchar *dir,
-             const gchar *name,
-             const gchar *expected)
-{
-  g_autofree gchar *path = g_build_filename (dir, name, NULL);
-  g_autofree gchar *contents = NULL;
-
-  g_file_get_contents (path, &contents, NULL, NULL);
-  g_assert_cmpstr (contents, ==, expected);
-}
-
-/* expected is a path below root, or NULL if there must be no link. */
-static void
-assert_link (const gchar *root,
-             const gchar *dir,
-             const gchar *name,
-             const gchar *expected)
-{
-  g_autofree gchar *path = g_build_filename (dir, name, NULL);
-  g_autofree gchar *target = g_file_read_link (path, NULL);
-  g_autofree gchar *expected_path = expected ? g_strconcat (root, expected, NULL) : NULL;
-
-  g_assert_cmpstr (target, ==, expected_path);
-}
-
-/* The test runs with empty home and configuration directories. */
-static gchar *
-make_system_root (void)
-{
-  GError *error = NULL;
-  gchar  *root = g_dir_make_tmp ("nimfx-login-test-XXXXXX", &error);
-
-  g_assert_no_error (error);
-  g_assert_cmpint (g_mkdir_with_parents (g_get_home_dir (), 0700), ==, 0);
-  write_file (root, "etc/input.d/nimfx.conf", "GTK_IM_MODULE=nimfx\n");
-  return root;
-}
-
-static void
-test_login_common (void)
-{
-  g_autofree gchar *root = make_system_root ();
-  const gchar      *home = g_get_home_dir ();
-  const gchar      *config = g_get_user_config_dir ();
-
-  write_file (home, ".xprofile", "export FOO=1\n");
-  g_assert_false (nimfx_settings_login_is_selected (root));
-
-  /* The second call must not add the line again. */
-  g_assert_true (nimfx_settings_login_select (root));
-  g_assert_true (nimfx_settings_login_select (root));
-  g_assert_true (nimfx_settings_login_is_selected (root));
-  assert_link (root, config, "environment.d/50-input.conf", "/etc/input.d/nimfx.conf");
-  assert_file (home, ".xprofile", "export FOO=1\n" EXPORT_LINE);
-
-  /* Other systems do not read these files. */
-  assert_file (home, ".xim", NULL);
-  assert_link (root, config, "imsettings/xinputrc", NULL);
-
-  nimfx_settings_login_deselect (root);
-  g_assert_false (nimfx_settings_login_is_selected (root));
-  assert_link (root, config, "environment.d/50-input.conf", NULL);
-  assert_file (home, ".xprofile", "export FOO=1\n" EXPORT_LINE);
-
-  remove_tree (root);
-}
-
-static void
-test_login_replaces_nimf (void)
-{
-  g_autofree gchar *root = make_system_root ();
-  const gchar      *config = g_get_user_config_dir ();
-  g_autofree gchar *link = g_build_filename (config, "environment.d", "50-input.conf", NULL);
-  g_autofree gchar *nimf = g_strconcat (root, "/etc/input.d/nimf.conf", NULL);
-
-  /* The file of nimf can stay after nimf is removed. */
-  write_file (root, "etc/input.d/nimf.conf", "GTK_IM_MODULE=nimf\n");
-  write_file (g_get_home_dir (), ".xprofile", EXPORT_LINE);
-  write_file (config, "environment.d/other.conf", "FOO=1\n");
-  g_assert_cmpint (symlink (nimf, link), ==, 0);
-  g_assert_false (nimfx_settings_login_is_selected (root));
-
-  /* Turning the option off keeps what other programs selected. */
-  nimfx_settings_login_deselect (root);
-  assert_link (root, config, "environment.d/50-input.conf", "/etc/input.d/nimf.conf");
-
-  g_assert_true (nimfx_settings_login_select (root));
-  assert_link (root, config, "environment.d/50-input.conf", "/etc/input.d/nimfx.conf");
-  assert_file (config, "environment.d/other.conf", "FOO=1\n");
-
-  remove_tree (root);
-}
-
-static void
-test_login_fedora (void)
-{
-  g_autofree gchar *root = make_system_root ();
-  const gchar      *config = g_get_user_config_dir ();
-
-  /* Without its configuration for imsettings, Nimfx ignores imsettings. */
-  write_file (root, "etc/X11/xinit/xinitrc.d/50-xinput.sh", "");
-  g_assert_true (nimfx_settings_login_select (root));
-  g_assert_true (nimfx_settings_login_is_selected (root));
-
-  write_file (root, "etc/X11/xinit/xinput.d/nimfx.conf", "GTK_IM_MODULE=nimfx\n");
-  g_assert_false (nimfx_settings_login_is_selected (root));
-
-  write_file (config, "imsettings/xinputrc", "GTK_IM_MODULE=mine\n");
-  g_assert_true (nimfx_settings_login_select (root));
-  g_assert_true (nimfx_settings_login_is_selected (root));
-  assert_link (root, config, "imsettings/xinputrc", "/etc/X11/xinit/xinput.d/nimfx.conf");
-  assert_file (config, "imsettings/xinputrc.bak", "GTK_IM_MODULE=mine\n");
-
-  nimfx_settings_login_deselect (root);
-  assert_link (root, config, "imsettings/xinputrc", NULL);
-
-  /* An earlier backup stays. */
-  write_file (config, "imsettings/xinputrc", "GTK_IM_MODULE=other\n");
-  g_assert_true (nimfx_settings_login_select (root));
-  assert_file (config, "imsettings/xinputrc.bak", "GTK_IM_MODULE=mine\n");
-  assert_file (config, "imsettings/xinputrc.bak.1", "GTK_IM_MODULE=other\n");
-
-  remove_tree (root);
-}
-
-static void
-test_login_opensuse (void)
-{
-  g_autofree gchar *root = make_system_root ();
-  const gchar      *home = g_get_home_dir ();
-  g_autofree gchar *xim = g_build_filename (home, ".xim", NULL);
-
-  write_file (root, "usr/etc/X11/xinit/xinitrc.common", "");
-  g_assert_true (nimfx_settings_login_select (root));
-  g_assert_true (nimfx_settings_login_is_selected (root));
-  assert_file (home, ".xim", EXPORT_LINE);
-
-  /* An empty .xim would still hide the input method of the system. */
-  nimfx_settings_login_deselect (root);
-  assert_file (home, ".xim", NULL);
-
-  write_file (home, ".xim", "export FOO=1\n");
-  g_assert_true (nimfx_settings_login_select (root));
-  assert_file (home, ".xim", "export FOO=1\n" EXPORT_LINE);
-  nimfx_settings_login_deselect (root);
-  assert_file (home, ".xim", "export FOO=1\n");
-
-  /* A dotfile manager keeps the file itself somewhere else. */
-  g_assert_cmpint (g_unlink (xim), ==, 0);
-  g_assert_cmpint (symlink ("dotfiles/xim", xim), ==, 0);
-  write_file (home, "dotfiles/xim", "export FOO=1\n");
-  g_assert_true (nimfx_settings_login_select (root));
-  nimfx_settings_login_deselect (root);
-  g_assert_true (g_file_test (xim, G_FILE_TEST_IS_SYMLINK));
-  assert_file (home, "dotfiles/xim", "export FOO=1\n");
-
-  write_file (home, "dotfiles/xim", "");
-  g_assert_true (nimfx_settings_login_select (root));
-  nimfx_settings_login_deselect (root);
-  assert_file (home, "dotfiles/xim", "");
-  assert_file (home, ".xim", NULL);
-
-  remove_tree (root);
-}
-
-/* .xprofile is a directory here, because root can write to a read-only file. */
-static void
-test_login_failure (void)
-{
-  g_autofree gchar *root = make_system_root ();
-  const gchar      *config = g_get_user_config_dir ();
-
-  write_file (g_get_home_dir (), ".xprofile/file", "");
-  write_file (config, "environment.d/50-input.conf", "GTK_IM_MODULE=mine\n");
-  g_assert_false (nimfx_settings_login_select (root));
-  nimfx_settings_login_deselect (root);
-  assert_file (config, "environment.d/50-input.conf", "GTK_IM_MODULE=mine\n");
-
-  remove_tree (root);
-}
-
-static void
-test_login_not_installed (void)
-{
-  g_autofree gchar *root = make_system_root ();
-  g_autofree gchar *conf = g_build_filename (root, "etc", "input.d", "nimfx.conf", NULL);
-
-  g_assert_cmpint (g_unlink (conf), ==, 0);
-  g_assert_false (nimfx_settings_login_select (root));
-  assert_link (root, g_get_user_config_dir (), "environment.d/50-input.conf", NULL);
-
-  remove_tree (root);
+    g_assert_cmpstr (label, ==, keys[i].label);
+  }
 }
 
 int
@@ -909,20 +657,13 @@ main (int argc, char **argv)
 
   g_test_init (&argc, &argv, G_TEST_OPTION_ISOLATE_DIRS, NULL);
 
-  g_test_add_func ("/nimfx-settings/active-engines-strv", test_active_engines_strv);
+  g_test_add_func ("/nimfx-settings/strv-set", test_strv_set);
   g_test_add_func ("/nimfx-settings/set-engine-active-sync", test_set_engine_active_sync);
-  g_test_add_func ("/nimfx-settings/xprofile-append", test_xprofile_append);
-  g_test_add_func ("/nimfx-settings/remove-dangling-symlink", test_remove_dangling_symlink);
   g_test_add_func ("/nimfx-settings/group-title-markup", test_group_title_markup);
   g_test_add_func ("/nimfx-settings/wrapper", test_wrapper);
   g_test_add_func ("/nimfx-settings/xkb-join-options", test_xkb_join_options);
   g_test_add_func ("/nimfx-settings/xkb-label", test_xkb_label);
-  g_test_add_func ("/nimfx-settings/login/common", test_login_common);
-  g_test_add_func ("/nimfx-settings/login/replaces-nimf", test_login_replaces_nimf);
-  g_test_add_func ("/nimfx-settings/login/fedora", test_login_fedora);
-  g_test_add_func ("/nimfx-settings/login/opensuse", test_login_opensuse);
-  g_test_add_func ("/nimfx-settings/login/failure", test_login_failure);
-  g_test_add_func ("/nimfx-settings/login/not-installed", test_login_not_installed);
+  g_test_add_func ("/nimfx-settings/key-label", test_key_label);
 
   return g_test_run ();
 }
