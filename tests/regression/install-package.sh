@@ -1,11 +1,10 @@
 #!/bin/bash
-# Builds the distribution package of a source tree and installs it.
-# Usage: build-package.sh SOURCE_DIR
+# Builds the distribution package of a source tree and installs it in place of nimf.
+# Usage: install-package.sh SOURCE_DIR
 set -euo pipefail
 source /etc/os-release
 source_dir=$1
 work=$(mktemp -d)
-version=$(sed -n 's/^Version: *//p' "$source_dir/nimfx.spec")
 
 # Some build images also run "make install", which would hide missing files.
 if [[ -e /usr/local/bin/nimfx ]]; then
@@ -63,35 +62,64 @@ arch)
     ;;
 esac
 
+# Packages must not touch the files of users. A script that writes to ~/.xprofile
+# as root also follows a link that the user put there, so make one.
+state=/package-state
+install -d "$state" /home/guest
+echo 'export EDITOR=vi' > /srv/private.txt
+chmod 600 /srv/private.txt
+ln -s /srv/private.txt /home/guest/.xprofile
+echo 'export PAGER=less' > /home/tester/.xprofile
+chown -R tester /home/guest /home/tester/.xprofile
+chown -h tester /home/guest/.xprofile
+# save_user_files STEP: the package suite compares these lists.
+save_user_files() {
+    {
+        find /home/guest /home/tester /srv/private.txt -printf '%p %u:%g %m %s %l\n' | sort
+        cat /home/guest/.xprofile /home/tester/.xprofile
+    } > "$state/$1"
+}
+save_user_files before
+
+mkdir "$work/packages"
+bash "$source_dir/scripts/build-package.sh" "$source_dir" "$work/packages"
+packages=("$work"/packages/*)
 case "$ID" in
 debian|ubuntu)
-    cp -r "$source_dir" "$work/nimfx"
-    (cd "$work/nimfx" && dpkg-buildpackage -b -us -uc)
-    apt-get install -y --no-install-recommends "$work"/nimfx_*.deb
+    # The package list of the image can be old.
+    apt-get -qq update
+    apt-get install -y --no-install-recommends "${packages[@]}"
+    upgrade() { dpkg -i "${packages[@]}"; }
+    remove() { dpkg --remove --force-depends nimfx; }
     ;;
 fedora|opensuse*)
-    mkdir -p "$work/rpm/SOURCES"
-    cp -r "$source_dir" "$work/nimfx-$version"
-    tar -C "$work" -czf "$work/rpm/SOURCES/nimfx-$version.tar.gz" "nimfx-$version"
-    rpmbuild -bb --define "_topdir $work/rpm" "$source_dir/nimfx.spec"
-    mapfile -t packages < <(find "$work/rpm/RPMS" -name '*.rpm' ! -name '*-debug*')
     if [[ $ID == fedora ]]; then
         dnf install -y "${packages[@]}"
     else
         zypper --non-interactive --no-gpg-checks install --allow-unsigned-rpm "${packages[@]}"
     fi
+    upgrade() { rpm -U --force --nosignature "${packages[@]}"; }
+    remove() { rpm -e --nodeps nimfx nimfx-devel; }
     ;;
 arch)
-    # PKGBUILD fetches a release tag. Put this tree where makepkg expects it.
-    mkdir -p "$work/src"
-    cp -r "$source_dir" "$work/src/nimfx"
-    cp "$source_dir/PKGBUILD" "$work/"
-    chown -R builduser "$work"
-    su builduser -c "cd '$work' && makepkg --noextract --nodeps --noconfirm"
-    mapfile -t packages < <(find "$work" -maxdepth 1 -name 'nimfx-*.pkg.tar*' ! -name '*-debug-*')
     # With --noconfirm, pacman refuses to remove nimf. Answer its question.
     pacman -U "${packages[@]}" < <(yes)
+    upgrade() { pacman -U --noconfirm "${packages[@]}"; }
+    remove() { pacman -Rdd --noconfirm nimfx; }
     ;;
 esac
+save_user_files install
+
+# An upgrade must keep what the administrator changes in /etc.
+mapfile -t configuration < <(find /etc -name '*nimfx*' -type f)
+for file in "${configuration[@]}"; do echo '# Changed here' >> "$file"; done
+upgrade
+grep -L '^# Changed here$' "${configuration[@]}" > "$state/lost-changes" || true
+sed -i '/^# Changed here$/d' "${configuration[@]}"
+save_user_files upgrade
+
+remove
+save_user_files removal
+upgrade
 ldconfig
 rm -rf "$work"

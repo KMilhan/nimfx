@@ -55,6 +55,7 @@ wait_for() {
     done
     return 1
 }
+is_gone() { ! kill -0 "$1" 2>/dev/null; }
 
 configure_nimfx() {
     gsettings set org.nimfx.engines default-engine nimfx-libhangul
@@ -142,6 +143,7 @@ case_password() {
     expect_text 'gks' "$1: types plain keys into a password field"
     mark
     inject tap $KEY_TAB
+    wait_for 5 logged 'focus entry' || fail "$1: setup: no focus on the next field"
     sleep 0.3
     inject tap $KEY_G $KEY_K $KEY_S
     wait_for 5 logged 'preedit 한' || fail "$1: no preedit after the password field"
@@ -152,11 +154,14 @@ case_password() {
 # case_show_password NAME: after case_password, for a probe that shows the
 # password on F2.
 case_show_password() {
+    mark
     inject down $KEY_LEFTSHIFT
     inject tap $KEY_TAB
     inject up $KEY_LEFTSHIFT
+    wait_for 5 logged 'focus entry' || fail "$1: setup: no focus on the password field"
     sleep 0.3
     inject tap $KEY_F2
+    wait_for 5 logged 'password shown' || fail "$1: setup: the password stays hidden"
     mark
     inject tap $KEY_G $KEY_K $KEY_S
     if wait_for 5 logged 'preedit 한'; then
@@ -168,8 +173,10 @@ case_show_password() {
 }
 
 # evdev key codes
+KEY_1=2
 KEY_BACKSPACE=14
 KEY_TAB=15
+KEY_R=19
 KEY_F2=60
 KEY_G=34
 KEY_I=23
@@ -185,7 +192,10 @@ KEY_SPACE=57
 KEY_LEFTCTRL=29
 KEY_LEFTSHIFT=42
 KEY_LEFTALT=56
+KEY_END=107
+KEY_DOWN=108
 KEY_HANGUL=122
+KEY_HANJA=123
 
 clear_entry() {
     inject down $KEY_LEFTCTRL

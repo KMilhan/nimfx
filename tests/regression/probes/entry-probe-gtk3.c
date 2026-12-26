@@ -2,7 +2,7 @@
  *
  * With PROBE_PASSWORD=purpose or PROBE_PASSWORD=hidden, the entry takes a
  * password and a plain entry follows it. "hidden" only hides the text, and F2
- * shows it. */
+ * shows it. With PROBE_FULLSCREEN, the window covers the screen. */
 #include <gtk/gtk.h>
 #include <stdio.h>
 
@@ -21,13 +21,14 @@ on_preedit_changed (GtkEntry *entry, const char *preedit, gpointer data)
   printf ("preedit %s\n", preedit);
 }
 
-static void
-on_active_changed (GtkWindow *window, GParamSpec *pspec, gpointer data)
+static gboolean
+on_focus_in (GtkWidget *entry, GdkEventFocus *event, gpointer data)
 {
-  (void) pspec;
+  (void) entry;
+  (void) event;
   (void) data;
-  if (gtk_window_is_active (window))
-    printf ("focus entry\n");
+  printf ("focus entry\n");
+  return FALSE;
 }
 
 static gboolean
@@ -35,7 +36,10 @@ on_key_pressed (GtkWidget *entry, GdkEventKey *event, gpointer data)
 {
   (void) data;
   if (event->keyval == GDK_KEY_F2)
+  {
     gtk_entry_set_visibility (GTK_ENTRY (entry), TRUE);
+    printf ("password shown\n");
+  }
   return FALSE;
 }
 
@@ -47,6 +51,7 @@ add_entry (GtkWidget *box)
   gtk_container_add (GTK_CONTAINER (box), entry);
   g_signal_connect (entry, "changed", G_CALLBACK (on_changed), NULL);
   g_signal_connect (entry, "preedit-changed", G_CALLBACK (on_preedit_changed), NULL);
+  g_signal_connect (entry, "focus-in-event", G_CALLBACK (on_focus_in), NULL);
   g_signal_connect (entry, "key-press-event", G_CALLBACK (on_key_pressed), NULL);
   return entry;
 }
@@ -75,10 +80,11 @@ main (int argc, char **argv)
   }
   gtk_window_set_title (GTK_WINDOW (window), "nimfx-entry-probe");
   gtk_window_set_default_size (GTK_WINDOW (window), 400, 100);
+  if (g_getenv ("PROBE_FULLSCREEN"))
+    gtk_window_fullscreen (GTK_WINDOW (window));
   gtk_container_add (GTK_CONTAINER (window), box);
 
   g_signal_connect (window, "destroy", G_CALLBACK (gtk_main_quit), NULL);
-  g_signal_connect (window, "notify::is-active", G_CALLBACK (on_active_changed), NULL);
 
   gtk_widget_show_all (window);
   gtk_main ();

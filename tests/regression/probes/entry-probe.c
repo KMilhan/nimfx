@@ -40,7 +40,10 @@ on_key_pressed (GtkEventControllerKey *controller, guint keyval, guint keycode,
   if (keyval == GDK_KEY_Return)
     gtk_widget_grab_focus (button);
   if (keyval == GDK_KEY_F2)
+  {
     gtk_entry_set_visibility (GTK_ENTRY (entry), TRUE);
+    printf ("password shown\n");
+  }
 
   /* Nothing here may activate the button. */
   return keyval == GDK_KEY_Return;
@@ -65,7 +68,7 @@ on_focus_changed (GtkWindow *window, GParamSpec *pspec, gpointer data)
   (void) pspec;
   (void) data;
   if (gtk_window_is_active (window) && focus != NULL)
-    printf ("focus %s\n", gtk_widget_is_ancestor (focus, entry) ? "entry" : "button");
+    printf ("focus %s\n", focus == button ? "button" : "entry");
 }
 
 static void

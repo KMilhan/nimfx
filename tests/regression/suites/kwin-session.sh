@@ -36,11 +36,20 @@ chmod +x "$session/save-environment"
 
 # start_kwin SOCKET WIDTH HEIGHT [OPTION...]
 start_kwin() {
-    local socket=$1 width=$2 height=$3
+    local socket=$1 width=$2 height=$3 version
     shift 3
+    version=$(kwin_wayland --version | awk '{ print $2 }')
     rm -f "$session/x11"
-    # Q selects the renderer that needs no graphics device.
-    KWIN_COMPOSE=Q kwin_wayland --virtual --xwayland --no-lockscreen --no-global-shortcuts \
+    # Q selects the renderer that needs no graphics device. KWin 6.8 no longer has
+    # it, and draws nothing without a device. Older versions always use it here,
+    # because a device in the container makes Xwayland 23.2 crash.
+    if ! compgen -G '/dev/dri/renderD*' > /dev/null ||
+       [[ $(printf '%s\n' 6.8 "$version" | sort -V | head -n 1) != 6.8 ]]; then
+        export KWIN_COMPOSE=Q
+    fi
+    # Otherwise KWin writes its messages to the journal.
+    QT_FORCE_STDERR_LOGGING=1 \
+        kwin_wayland --virtual --xwayland --no-lockscreen --no-global-shortcuts \
         --width "$width" --height "$height" --socket "$socket" "$@" \
         "$session/save-environment" > "$results/$socket.log" 2>&1 &
     kwin_pid=$!
@@ -62,4 +71,3 @@ stop_session() {
     rm -f "$session"/inject.*
     unset WAYLAND_DISPLAY
 }
-is_gone() { ! kill -0 "$1" 2>/dev/null; }

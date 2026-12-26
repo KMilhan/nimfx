@@ -5,7 +5,10 @@ USER root
 COPY tests/regression/install-deps.sh /tmp/install-deps.sh
 RUN bash /tmp/install-deps.sh
 COPY . /nimfx
-RUN bash /nimfx/tests/regression/build-package.sh /nimfx
+RUN bash /nimfx/tests/regression/install-package.sh /nimfx
+# im-config of Ubuntu 26.04 ends if systemd-cat finds no journal, as in a container.
+# Without this program, it uses "logger", which does not mind.
+RUN rm -f /usr/bin/systemd-cat
 RUN bash /nimfx/tests/regression/migrate.sh
 RUN bash /nimfx/tests/regression/probes/build.sh /nimfx /usr/local/bin
 # The unit suite runs "make check" in the tree of the base image, which cannot

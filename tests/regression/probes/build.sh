@@ -23,6 +23,12 @@ read -r -a flags <<< "$(pkg-config --cflags --libs wayland-client xkbcommon)"
 read -r -a flags <<< "$(pkg-config --cflags --libs ibus-1.0)"
 "${CC:-cc}" -O1 -Wall -Wextra "$src/probes/ibus-probe.c" \
     -o "$out/nimfx-ibus-probe" "${flags[@]}"
+read -r -a flags <<< "$(pkg-config --cflags --libs gio-2.0)"
+"${CC:-cc}" -O1 -Wall -Wextra "$src/probes/tray-probe.c" \
+    -o "$out/nimfx-tray-probe" "${flags[@]}"
+read -r -a flags <<< "$(pkg-config --cflags --libs nimfx)"
+"${CC:-cc}" -O1 -Wall -Wextra "$src/probes/im-probe.c" \
+    -o "$out/nimfx-im-probe" "${flags[@]}"
 read -r -a flags <<< "$(pkg-config --cflags --libs gtk4)"
 "${CC:-cc}" -O1 -Wall -Wextra "$src/probes/entry-probe.c" \
     -o "$out/nimfx-entry-probe" "${flags[@]}"

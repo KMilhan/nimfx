@@ -8,19 +8,64 @@ cd "$(dirname "$0")" || exit 1
 source ./lib.sh
 # shellcheck source=tests/regression/suites/kwin-session.sh
 source ./kwin-session.sh
+# shellcheck source=tests/regression/suites/wayland-cases.sh
+source ./wayland-cases.sh
 
-start_kwin wayland-nimfx-tk 800 600 || { fail 'KWin did not start'; exit; }
+start_kwin wayland-nimfx-tk "$OUTPUT_WIDTH" "$OUTPUT_HEIGHT" ||
+    { fail 'KWin did not start'; exit; }
 start_injector || { fail 'the injector did not start'; exit; }
 # shellcheck disable=SC1091
 source "$session/x11"
 start_nimfx
 wait_for 20 nimfx_is_ready 'nimfx_wayland_start' || { fail 'the daemon did not start'; exit; }
 
+# Before version 1.8.2, libX11 does not pass on where the text cursor is if the program
+# draws the preedit. The daemon then knows only the window of the text field.
+xim_place=("${below_cursor[@]}")
+if ! pkg-config --atleast-version=1.8.2 x11; then
+    xim_place=('below the text field' 60 60)
+fi
+
+# Qt clears the preedit on commit. The second ㄱ must appear before the next key.
+case_repeated_consonant() {
+    clear_entry || fail 'cannot clear the entry'
+    mark
+    inject tap $KEY_R
+    wait_for 5 logged 'preedit ㄱ' || fail "${1}no preedit for the first ㄱ"
+    mark
+    inject tap $KEY_R
+    if wait_for 5 logged 'preedit ㄱ' && text_is 'ㄱ'; then
+        pass "${1}commits the first ㄱ and shows the second ㄱ"
+    else
+        fail "${1}expected a committed ㄱ and a new preedit ㄱ: $(since_mark | tr '\n' ',')"
+    fi
+    inject tap $KEY_K $KEY_SPACE
+    expect_text 'ㄱ가 ' "${1}the vowel combines with the second ㄱ"
+}
+
+# case_click_beside_entry PREFIX: Qt programs reset the input method on every click.
+case_click_beside_entry() {
+    clear_entry || fail 'cannot clear the entry'
+    mark
+    inject tap $KEY_G $KEY_K $KEY_S
+    wait_for 5 logged 'preedit 한' || fail "${1}setup: no preedit"
+    # Inside the window even if KWin does not make it cover the screen, which happens
+    # without a graphics device.
+    inject click 200 80 "$OUTPUT_WIDTH" "$OUTPUT_HEIGHT"
+    expect_text '한' "${1}a click beside the entry commits the syllable"
+}
+
+# The input modules of the toolkits leave the list of candidates to the daemon. A
+# Wayland program cannot tell where its window is, so there the list opens at the
+# bottom of the screen.
+#
 # check NAME PROGRAM [ENVIRONMENT...]
 check() {
-    local name=$1 program=$2
+    local name=$1 program=$2 place=("${below_cursor[@]}")
     shift 2
-    if ! start_probe "$program" "$@"; then
+    if [[ $name == *XIM ]]; then place=("${xim_place[@]}"); fi
+    if [[ $name == *Wayland ]]; then place=("${bottom_of_screen[@]}"); fi
+    if ! start_probe "$program" "$@" PROBE_FULLSCREEN=1; then
         fail "$name: the window did not get the focus"
         tail -n 5 "$results/$program-stderr.log"
     else
@@ -32,6 +77,16 @@ check() {
         fi
         inject tap $KEY_SPACE
         expect_text '한 ' "$name composes"
+        case_candidates "$name: " "${place[@]}"
+        # XIM programs do not tell their text.
+        if [[ $name != *XIM ]]; then
+            case_click_while_composing "$name: " told
+            case_committed_text "$name: "
+        fi
+        if [[ $name == Qt* ]]; then
+            case_repeated_consonant "$name: "
+            case_click_beside_entry "$name: "
+        fi
         cp "$probe_log" "$results/$(tr -c '[:alnum:]\n' '-' <<< "$name").log"
     fi
     kill "$probe_pid" 2>/dev/null

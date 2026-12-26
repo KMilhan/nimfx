@@ -25,15 +25,16 @@ find_file() { grep -E "$1\$" <<< "$files" | head -n 1; }
 
 missing=()
 for pattern in \
-    /bin/nimfx /bin/nimfx-settings /bin/nimfx-settings-wrapper \
-    '/libnimfx\.so\.1' /nimfx/nimfx.h /pkgconfig/nimfx.pc \
+    /bin/nimfx /bin/nimfx-doctor /bin/nimfx-settings /bin/nimfx-settings-wrapper \
+    '/libnimfx\.so\.2' /nimfx/nimfx.h /pkgconfig/nimfx.pc \
+    '/libnimfx-server\.so\.1' /nimfx/nimfx-server.h /pkgconfig/nimfx-server.pc \
     /immodules/im-nimfx-gtk3.so /immodules/libim-nimfx-gtk4.so \
     /platforminputcontexts/libqt{5,6}im-nimfx.so \
     /nimfx-ibus /ibus/component/nimfx.xml \
     /modules/libnimfx-{system-keyboard,libhangul,rime,mozc}.so \
-    /services/libnimfx-{candidate,indicator,nim,preedit-window,wayland,xim}.so \
+    /services/libnimfx-{indicator,nim,popup,wayland,xim}.so \
     /org.nimfx.gschema.xml /applications/nimfx-settings.desktop \
-    /xdg/autostart/nimfx-settings-autostart.desktop; do
+    /applications/nimfx-kwin.desktop /xdg/autostart/nimfx-autostart.desktop; do
     [[ -n $(find_file "$pattern") ]] || missing+=("$pattern")
 done
 if ((${#missing[@]} == 0)); then
@@ -42,7 +43,7 @@ else
     fail "missing from the $format package: ${missing[*]}"
 fi
 
-# build-package.sh installed packages with the old name before this one.
+# install-package.sh installed packages with the old name before this one.
 case $format in
 deb) old=$(dpkg-query -W -f '${db:Status-Abbrev}${Package}\n' '*nimf' 'nimf-*' 2>/dev/null | grep '^ii') ;;
 rpm) old=$(rpm -qa 'nimf' 'nimf-*') ;;
@@ -66,6 +67,21 @@ else
     fail "bad linkage: $broken"
 fi
 
+# install-package.sh recorded the files of two users at each step.
+for step in install upgrade removal; do
+    if diff /package-state/before "/package-state/$step" > "$results/user-files-$step.log"; then
+        pass "the $step leaves the files of users alone"
+    else
+        fail "the $step changes files of users: $(tr '\n' ' ' < "$results/user-files-$step.log")"
+    fi
+done
+
+if [[ -e /package-state/lost-changes && ! -s /package-state/lost-changes ]]; then
+    pass 'an upgrade keeps changed files in /etc'
+else
+    fail "an upgrade replaces changed files in /etc: $(tr '\n' ' ' < /package-state/lost-changes)"
+fi
+
 # The daemon belongs to the user session. It must never run as root.
 if grep -E '/systemd/system/' <<< "$files" ||
    find /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system \
@@ -80,6 +96,27 @@ if find /etc/systemd/user /usr/lib/systemd/user -name 'nimfx*' -path '*.wants/*'
     fail 'enables the user unit'
 else
     pass 'leaves the user unit disabled'
+fi
+
+# On most desktops, systemd starts the programs in /etc/xdg/autostart. It leaves
+# entries with a phase to GNOME, and GNOME 49 and later refuse them. Old versions of
+# systemd stop a unit when its first process ends, so the daemon must not fork.
+units=$session/units
+mkdir "$units"
+XDG_CONFIG_DIRS=/etc/xdg /usr/lib/systemd/user-generators/systemd-xdg-autostart-generator \
+    "$units" "$units" "$units" 2> "$results/autostart.log"
+unit=$(grep -lxE 'ExecStart=:?/usr/s?bin/nimfx "?--no-daemon"?' "$units"/*.service 2> /dev/null)
+if [[ -z $unit ]]; then
+    fail "the desktop session does not start the daemon: $(grep -h '^ExecStart=' "$units"/*.service)"
+else
+    condition=$(sed -n 's/^ExecCondition=//p' "$unit")
+    for desktop in GNOME KDE; do
+        if XDG_CURRENT_DESKTOP=$desktop bash -c "${condition:-true}"; then
+            pass "$desktop starts the daemon at login"
+        else
+            fail "$desktop does not start the daemon at login: ExecCondition=$condition"
+        fi
+    done
 fi
 
 component=$(find_file /ibus/component/nimfx.xml)

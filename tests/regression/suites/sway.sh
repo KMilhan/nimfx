@@ -8,11 +8,23 @@ source ./lib.sh
 # shellcheck source=tests/regression/suites/wayland-cases.sh
 source ./wayland-cases.sh
 
+sway --version
+version=$(sway --version | awk '{ print $3 }')
+place=("${below_cursor[@]}")
+xwayland=disable
+if [[ $(printf '%s\n' 1.10 "$version" | sort -V | head -n 1) != 1.10 ]]; then
+    # It does not draw the popups of input methods, so an X11 window has to show the
+    # candidates. The daemon notices this after a second.
+    place=("${bottom_of_screen[@]}")
+    candidates_delay=3
+    xwayland=enable
+fi
 cat > "$session/config" <<EOF
 output * resolution ${OUTPUT_WIDTH}x${OUTPUT_HEIGHT}
 default_border none
 focus_follows_mouse no
-xwayland disable
+xwayland $xwayland
+exec echo "\$DISPLAY" > '$session/x11'
 EOF
 export XDG_SESSION_TYPE=wayland
 env WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
@@ -28,7 +40,11 @@ if ! wait_for 15 find_socket; then
     exit
 fi
 export WAYLAND_DISPLAY
-sway --version
+if [[ $xwayland == enable ]]; then
+    wait_for 5 test -s "$session/x11" || fail 'sway did not prepare Xwayland'
+    DISPLAY=$(cat "$session/x11")
+    export DISPLAY
+fi
 
 start_injector || { fail 'the injector did not start'; exit; }
 start_nimfx
@@ -46,4 +62,23 @@ else
     fail 'the daemon did not grab the keyboard through input-method-v2'
 fi
 sleep 0.5
-run_wayland_cases told
+run_wayland_cases told "${place[@]}"
+case_daemon_ends
+
+# Without an X server, a normal window with the candidates would take the focus
+# from the program.
+start_nimfx
+wait_for 20 nimfx_is_ready 'global: zwp_input_method_manager_v2' ||
+    fail 'the daemon did not start again'
+kill "$probe_pid" 2>/dev/null
+wait_for 5 is_gone "$probe_pid"
+if start_probe nimfx-entry-probe-gtk3 GTK_IM_MODULE=nimfx GDK_BACKEND=wayland; then
+    sleep 0.5
+    mark
+    inject tap $KEY_G $KEY_K $KEY_S $KEY_HANJA
+    sleep 1
+    inject tap $KEY_1
+    expect_text '韓' 'a program with the toolkit module keeps the focus while it shows candidates'
+else
+    fail 'the window with the toolkit module did not get the focus'
+fi

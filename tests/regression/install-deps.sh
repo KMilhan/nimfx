@@ -12,7 +12,7 @@ debian|ubuntu)
     apt-get install -y --no-install-recommends \
         kwin-wayland sway xwayland xvfb x11-utils x11-xkb-utils dbus libcap2-bin locales \
         ibus libglib2.0-bin libwayland-dev libwayland-bin qtwayland5 qt6-wayland qt6-qpa-plugins \
-        rime-data-luna-pinyin binutils im-config dconf-cli systemd libvte-2.91-dev \
+        librime-data rime-data-luna-pinyin binutils im-config dconf-cli systemd libvte-2.91-dev \
         "${old_input_methods[@]}"
     # Ubuntu 22.04 has VTE only for GTK3.
     if [[ ${VERSION_ID:-} != 22.04 ]]; then
@@ -37,7 +37,7 @@ fedora)
         /usr/bin/wayland-scanner libcap glibc-langpack-ko qt5-qtwayland qt6-qtwayland \
         gtk3-immodule-xim \
         binutils findutils shadow-utils dconf /usr/bin/kwriteconfig6 \
-        'pkgconfig(vte-2.91)' 'pkgconfig(vte-2.91-gtk4)' \
+        'pkgconfig(vte-2.91)' 'pkgconfig(vte-2.91-gtk4)' brise \
         "${old_input_methods[@]}" fcitx5-autostart
     ;;
 opensuse*)
@@ -47,7 +47,7 @@ opensuse*)
         kwin6 xwayland xorg-x11-server-Xvfb xprop xkbcomp ibus dbus-1-daemon glib2-tools \
         wayland-devel libcap-progs glibc-locale libqt5-qtwayland qt6-wayland gtk3-immodule-xim \
         binutils findutils shadow dconf gsettings-backend-dconf systemd \
-        'pkgconfig(vte-2.91)' 'pkgconfig(vte-2.91-gtk4)' \
+        'pkgconfig(vte-2.91)' 'pkgconfig(vte-2.91-gtk4)' rime-schema-default \
         "${old_input_methods[@]}"
     # Leap may lack sway. run-suites.sh then reports that suite as skipped.
     zypper --non-interactive install --no-recommends sway || true

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Cases shared by the compositor suites. They need a running daemon, an entry
-# probe that talks to the compositor's input method, and an injector.
+# Cases shared by the suites that run a compositor. They need a running daemon, an
+# entry probe and an injector.
 #
 # The probe window covers the output, with the entry along its top edge.
 
@@ -54,7 +54,7 @@ case_repeat() {
     inject up $KEY_BACKSPACE
 }
 
-# case_click_while_composing told|untold
+# case_click_while_composing PREFIX told|untold
 #
 # A client tells its compositor that a click changed the text. sway passes this
 # on, so the daemon commits at once. KWin does not pass it on through
@@ -69,23 +69,80 @@ case_click_while_composing() {
     # On the first character, which moves the cursor. The client decides
     # whether the syllable lands at the old or at the new position.
     inject click 12 17 "$OUTPUT_WIDTH" "$OUTPUT_HEIGHT"
-    if [[ $1 == untold ]]; then
+    if [[ $2 == untold ]]; then
         sleep 0.3
         inject tap $KEY_SPACE
     fi
     if wait_for 5 both_syllables_committed; then
-        pass "keeps the syllable when a click moves the cursor: $(last_text)"
+        pass "${1}keeps the syllable when a click moves the cursor: $(last_text)"
     else
-        fail "a click loses the syllable: '$(last_text)'"
+        fail "${1}a click loses the syllable: '$(last_text)'"
     fi
     if wait_for 2 preedit_is_clear; then
-        pass 'clears the preedit after the click'
+        pass "${1}clears the preedit after the click"
     else
-        fail "stale preedit after the click: $(since_mark | grep '^preedit' | tail -n 1)"
+        fail "${1}stale preedit after the click: $(since_mark | grep '^preedit' | tail -n 1)"
     fi
 }
 both_syllables_committed() { [[ $(last_text) == *한* && $(last_text) == *하* ]]; }
 preedit_is_clear() { [[ $(since_mark | grep '^preedit' | tail -n 1) == 'preedit ' ]]; }
+
+# case_committed_text PREFIX: the Hanja key converts the character before the cursor
+case_committed_text() {
+    clear_entry || fail 'cannot clear the entry'
+    # The End key commits the syllable and leaves the cursor behind it.
+    inject tap $KEY_G $KEY_K $KEY_S $KEY_END
+    wait_for 5 text_is '한' || fail "${1}setup: '$(last_text)'"
+    # The program has to tell the new text first.
+    sleep 0.3
+    inject tap $KEY_HANJA $KEY_1
+    if wait_for 5 hanja_follows ''; then
+        pass "${1}the Hanja key converts committed text: ${character}"
+    else
+        fail "${1}the Hanja key does not convert committed text: '$(last_text)'"
+    fi
+}
+
+# case_candidates PREFIX PLACE X Y: the list of Hanja has to open at this place, and
+# leave the focus alone. It has candidates_delay seconds for this.
+below_cursor=('below the cursor' 340 60)
+bottom_of_screen=('at the bottom of the screen' 400 500)
+candidates_delay=1
+case_candidates() {
+    local before='' keys=()
+    if ! compositor_draws; then
+        echo "SKIP $suite: ${1}a click on a candidate, because this KWin has no graphics device"
+        return
+    fi
+    clear_entry || fail 'cannot clear the entry'
+    # Moves the cursor away from the corner of the output.
+    for ((i = 0; i < 20; i++)); do
+        keys+=("$KEY_K")
+        before+=ㅏ
+    done
+    before+=' '
+    inject tap "${keys[@]}" $KEY_SPACE
+    wait_for 5 text_is "$before" || fail "${1}setup: '$(last_text)'"
+    inject tap $KEY_G $KEY_K $KEY_S $KEY_HANJA
+    sleep "$candidates_delay"
+    inject click "$3" "$4" "$OUTPUT_WIDTH" "$OUTPUT_HEIGHT"
+    if wait_for 5 hanja_follows "$before"; then
+        pass "${1}a click $2 selects a candidate: ${character}"
+    else
+        fail "${1}no candidate $2: '$(last_text)', focus: $(grep '^focus' "$probe_log" | tail -n 1)"
+    fi
+    before=$(last_text)
+    inject tap $KEY_G $KEY_K $KEY_S $KEY_SPACE
+    expect_text "${before}한 " "${1}the program keeps the focus after the click"
+}
+# Without a drawn window, the program does not tell where its text cursor is.
+compositor_draws() { ! grep -qs 'requires compositing' "$results/$WAYLAND_DISPLAY.log"; }
+# hanja_follows TEXT
+hanja_follows() {
+    character=$(last_text)
+    character=${character#"$1"}
+    [[ ${#character} == 1 && $character != [가-힣] ]]
+}
 
 # Return moves the focus to a button while the key is down.
 case_release_after_focus_change() {
@@ -133,11 +190,29 @@ case_password_field() {
     fi
 }
 
-# run_wayland_cases told|untold
+# The daemon does not run after this.
+case_daemon_ends() {
+    clear_entry || fail 'cannot clear the entry'
+    mark
+    inject tap $KEY_G $KEY_K $KEY_S
+    wait_for 5 logged 'preedit 한' || fail 'setup: no preedit'
+    kill "$nimfx_pid"
+    expect_text '한' 'keeps the syllable when the daemon ends'
+    wait_for 5 is_gone "$nimfx_pid" || fail 'the daemon does not end'
+}
+
+# run_wayland_cases told|untold PLACE X Y
 run_wayland_cases() {
     case_composition
     case_repeat
-    case_click_while_composing "$1"
+    case_click_while_composing '' "$1"
+    # Older versions take the number of bytes to delete for a number of characters.
+    if pkg-config --atleast-version=4.9.2 gtk4; then
+        case_committed_text ''
+    else
+        echo "NOTE $suite: no case for committed text, since this GTK deletes too much of it"
+    fi
+    case_candidates '' "${@:2}"
     case_release_after_focus_change
     case_password_field
     if kill -0 "$nimfx_pid" 2>/dev/null; then

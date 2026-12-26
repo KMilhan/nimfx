@@ -5,6 +5,9 @@
  *   engine NAME MILLISECONDS   select the global engine within a time limit
  *   focus                      create an input context and focus it
  *   purpose NUMBER             set the IBusInputPurpose of the focused field
+ *   surrounding TEXT           tell the text before the cursor, which fails if
+ *                              the engine did not ask for it
+ *   reset                      end the composition, as after a click
  *   tap CODE...                press and release keys by their evdev codes
  *
  * Standard error logs the text, the preedit and whether each key was handled. */
@@ -20,10 +23,12 @@ typedef struct
 } Key;
 
 static const Key keys[] = {
+  {  2, IBUS_KEY_1, "1" },
   { 31, IBUS_KEY_s, "s" },
   { 34, IBUS_KEY_g, "g" },
   { 37, IBUS_KEY_k, "k" },
   { 57, IBUS_KEY_space, "space" },
+  { 123, IBUS_KEY_Hangul_Hanja, "Hanja" },
 };
 
 static IBusBus          *bus;
@@ -123,6 +128,14 @@ on_update_preedit_text (IBusInputContext *source, IBusText *preedit, guint curso
   fprintf (stderr, "preedit %s\n", visible ? ibus_text_get_text (preedit) : "");
 }
 
+static void
+on_delete_surrounding_text (IBusInputContext *source, gint offset, guint count, gpointer data)
+{
+  (void) source;
+  (void) data;
+  fprintf (stderr, "delete %d %u\n", offset, count);
+}
+
 static gboolean
 focus (void)
 {
@@ -133,8 +146,24 @@ focus (void)
   g_signal_connect (context, "commit-text", G_CALLBACK (on_commit_text), NULL);
   g_signal_connect (context, "update-preedit-text",
                     G_CALLBACK (on_update_preedit_text), NULL);
-  ibus_input_context_set_capabilities (context, IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_FOCUS);
+  g_signal_connect (context, "delete-surrounding-text",
+                    G_CALLBACK (on_delete_surrounding_text), NULL);
+  ibus_input_context_set_capabilities (context, IBUS_CAP_PREEDIT_TEXT | IBUS_CAP_FOCUS |
+                                                IBUS_CAP_SURROUNDING_TEXT);
   ibus_input_context_focus_in (context);
+  return TRUE;
+}
+
+static gboolean
+set_surrounding_text (const gchar *before_cursor)
+{
+  guint cursor = (guint) g_utf8_strlen (before_cursor, -1);
+
+  if (!ibus_input_context_needs_surrounding_text (context))
+    return FALSE;
+
+  ibus_input_context_set_surrounding_text (context, ibus_text_new_from_string (before_cursor),
+                                           cursor, cursor);
   return TRUE;
 }
 
@@ -147,8 +176,17 @@ run_command (gchar **words)
     return set_engine (words[1], (gint) g_ascii_strtoll (words[2], NULL, 10));
   if (count == 1 && strcmp (words[0], "focus") == 0)
     return focus ();
-  if (count < 2 || context == NULL)
+  if (context == NULL)
     return FALSE;
+  if (count == 1 && strcmp (words[0], "reset") == 0)
+  {
+    ibus_input_context_reset (context);
+    return TRUE;
+  }
+  if (count < 2)
+    return FALSE;
+  if (count == 2 && strcmp (words[0], "surrounding") == 0)
+    return set_surrounding_text (words[1]);
   if (count == 2 && strcmp (words[0], "purpose") == 0)
   {
     ibus_input_context_set_content_type (context,

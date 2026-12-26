@@ -1,7 +1,7 @@
 /* A Qt entry that logs what an input method does to it.
  *
  * With PROBE_PASSWORD set, the entry takes a password and a plain entry follows
- * it. F2 shows the password. */
+ * it. F2 shows the password. With PROBE_FULLSCREEN, the window covers the screen. */
 #include <QApplication>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
@@ -28,8 +28,10 @@ protected:
 
     void keyPressEvent(QKeyEvent *event) override
     {
-        if (event->key() == Qt::Key_F2)
+        if (event->key() == Qt::Key_F2) {
             setEchoMode(QLineEdit::Normal);
+            std::printf("password shown\n");
+        }
         QLineEdit::keyPressEvent(event);
     }
 
@@ -56,7 +58,11 @@ int main(int argc, char **argv)
     }
     window.setWindowTitle("nimfx-entry-probe");
     window.resize(400, 100);
-    window.show();
+    layout.addStretch();
+    if (qEnvironmentVariableIsSet("PROBE_FULLSCREEN"))
+        window.showFullScreen();
+    else
+        window.show();
     entry.setFocus();
     return app.exec();
 }

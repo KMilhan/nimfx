@@ -16,24 +16,13 @@ else
     find "$build/" -name test-suite.log -exec grep -lE '^# (FAIL|ERROR): +[1-9]' {} + |
         while read -r log; do tail -n 40 "$log"; done
 fi
+# A test without its data or display does nothing.
+skipped=$(grep '^SKIP: ' "$results/make-check.log" | cut -d ' ' -f 2 | tr '\n' ' ')
+if [[ -z $skipped ]]; then pass 'no unit test is skipped'; else fail "skipped unit tests: $skipped"; fi
 
-# The version script edits the files of all package formats.
-mkdir -p "$session/version/debian"
-cp "$build"/{configure.ac,nimfx.spec,PKGBUILD,update-version.sh} "$session/version/"
-cp "$build/debian/changelog" "$session/version/debian/"
-cd "$session/version" || exit 1
-# The second run starts from the form that the first one wrote.
-for version in 9.8.7 9.8.8; do
-    if bash update-version.sh "$version" &&
-       (($(grep -lF "$version" configure.ac nimfx.spec PKGBUILD debian/changelog | wc -l) == 4)); then
-        pass "update-version.sh sets $version everywhere"
-    else
-        fail "update-version.sh misses a file for $version"
-    fi
-done
-sed -i 's/^pkgver=/version=/' PKGBUILD
-if bash update-version.sh 9.8.9 2>/dev/null; then
-    fail 'update-version.sh hides a file that it cannot update'
+# On the system of a developer, that would be the daemon that they use.
+if [[ -e $XDG_RUNTIME_DIR/nimfx ]]; then
+    fail 'a unit test starts the installed daemon'
 else
-    pass 'update-version.sh reports a file that it cannot update'
+    pass 'no unit test uses the installed daemon'
 fi

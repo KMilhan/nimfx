@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../.."
 distros=(ubuntu.2204 ubuntu.2404 ubuntu.2604 debian.bookworm debian.trixie
          fedora.latest opensuse arch)
 distro=${1:-}
-if [[ -z $distro || " ${distros[*]} " != *" $distro "* ]]; then
+if [[ -z $distro || $distro == *' '* || " ${distros[*]} " != *" $distro "* ]]; then
     echo "Usage: bash tests/regression/run.sh DISTRO [SUITE...]" >&2
     echo "Distributions: ${distros[*]}" >&2
     exit 2
@@ -35,13 +35,19 @@ build() {
         exit 1
     fi
 }
+# KWin 6.8 and later draw only with a graphics device.
+devices=()
+if [[ -n ${RENDER_DEVICE:-} ]]; then devices=(--device "$RENDER_DEVICE"); fi
+
 base=nimfx-regression-$distro:base
 image=nimfx-regression-$distro:test
 build "$base" base-build.log --pull -f ".docker/$distro.Dockerfile"
 build "$image" build.log --build-arg "BASE_IMAGE=$base" -f tests/regression/Dockerfile
 
+# The suites keep the settings in files below /tmp. On a busy disk, the daemon would
+# wait for each change to be written.
 container=$(podman create --init --network none --cap-drop ALL \
-    --security-opt no-new-privileges --shm-size 256m \
+    --security-opt no-new-privileges --shm-size 256m --tmpfs /tmp:exec,mode=1777 "${devices[@]}" \
     --env "NIMFX_OPTIONAL_SUITES=$optional" \
     "$image" bash /nimfx/tests/regression/run-suites.sh "$@")
 # Called by the EXIT trap, including after interrupts.

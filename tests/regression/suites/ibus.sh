@@ -7,7 +7,7 @@ cd "$(dirname "$0")" || exit 1
 # shellcheck source=tests/regression/suites/lib.sh
 source ./lib.sh
 
-for program in ibus-daemon nimfx-ibus-probe gdbus; do
+for program in ibus-daemon nimfx-ibus-probe nimfx-tray-probe; do
     command -v "$program" > /dev/null || { fail "$program is not installed"; exit; }
 done
 # Well below the limit of GNOME, so that a pass does not depend on timing.
@@ -28,22 +28,9 @@ pids+=("$!")
 probe_log=$results/probe.log
 start_commands "$probe_log" nimfx-ibus-probe || { fail 'cannot connect to ibus-daemon'; exit; }
 
-# The tray item has no well-known bus name, so look for the daemon's process.
-tray_icon() {
-    local name pid
-    for name in $(gdbus call --session --dest org.freedesktop.DBus \
-        --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.ListNames |
-        grep -oE ':[0-9]+\.[0-9]+'); do
-        pid=$(gdbus call --session --dest org.freedesktop.DBus \
-            --object-path /org/freedesktop/DBus \
-            --method org.freedesktop.DBus.GetConnectionUnixProcessID "$name" 2> /dev/null)
-        [[ $pid == "(uint32 $nimfx_pid,)" ]] || continue
-        gdbus call --session --dest "$name" --object-path /StatusNotifierItem \
-            --method org.freedesktop.DBus.Properties.Get \
-            org.kde.StatusNotifierItem IconName 2> /dev/null
-    done
-}
-shows() { [[ $(tray_icon) == "(<'$1'>,)" ]]; }
+tray_icon() { nimfx-tray-probe icon 2>&1; }
+shows() { [[ $(tray_icon) == "$1" ]]; }
+ends_with() { [[ $(last_text) == *"$1" ]]; }
 shows_hangul() { shows nimfx-libhangul; }
 
 # check_composition NAME TEXT: types without a focus change since the last start.
@@ -108,3 +95,28 @@ else
 fi
 inject purpose 0
 check_composition 'restarted daemon' '한 한 '
+
+# A program that starts after the engine. The Hanja key converts the character before
+# its cursor.
+inject focus || fail 'cannot create another input context'
+if wait_for 5 inject surrounding 대한; then
+    pass 'another program: the engine asks for the text around the cursor'
+else
+    fail 'another program: the engine does not ask for the text around the cursor'
+fi
+mark
+inject tap $KEY_HANJA $KEY_1
+if wait_for 5 logged 'delete -1 1' && [[ $(last_text) == *韓 ]]; then
+    pass 'another program: the first Hanja key converts the character'
+else
+    fail "another program: the first Hanja key does nothing: $(since_mark | tr '\n' ',')"
+fi
+
+mark
+inject tap $KEY_G $KEY_K
+inject reset
+if wait_for 5 ends_with 하 && wait_for 5 logged 'preedit '; then
+    pass 'a reset keeps the syllable'
+else
+    fail "a reset loses the syllable: $(since_mark | tr '\n' ',')"
+fi
