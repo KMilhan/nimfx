@@ -53,6 +53,7 @@ struct _NimfxGtk4IMContext
 
   NimfxIM      *im;
   GtkIMContext *simple;
+  NimfxGtkCompose compose;
   GtkWidget    *client_widget;
   GdkSurface   *client_surface;
   gulong        realize_handler;
@@ -101,7 +102,7 @@ on_commit (G_GNUC_UNUSED NimfxIM *im, const gchar *text, NimfxGtk4IMContext *con
 }
 
 static void
-on_preedit_start (G_GNUC_UNUSED NimfxIM *im, NimfxGtk4IMContext *context)
+on_preedit_start (GObject *source, NimfxGtk4IMContext *context)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
@@ -112,11 +113,14 @@ on_preedit_start (G_GNUC_UNUSED NimfxIM *im, NimfxGtk4IMContext *context)
   if (!NIMFX_GTK4_IS_IM_CONTEXT (context))
     return;
 
+  if (source == G_OBJECT (context->simple) &&
+      !nimfx_gtk_begin_compose (context->im, &context->compose))
+    return;
   g_signal_emit_by_name (context, "preedit-start");
 }
 
 static void
-on_preedit_end (G_GNUC_UNUSED NimfxIM *im, NimfxGtk4IMContext *context)
+on_preedit_end (GObject *source, NimfxGtk4IMContext *context)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
@@ -127,11 +131,17 @@ on_preedit_end (G_GNUC_UNUSED NimfxIM *im, NimfxGtk4IMContext *context)
   if (!NIMFX_GTK4_IS_IM_CONTEXT (context))
     return;
 
+  if (source == G_OBJECT (context->simple))
+  {
+    if (context->compose != NIMFX_GTK_COMPOSE_ACTIVE)
+      return;
+    context->compose = NIMFX_GTK_COMPOSE_IDLE;
+  }
   g_signal_emit_by_name (context, "preedit-end");
 }
 
 static void
-on_preedit_changed (G_GNUC_UNUSED NimfxIM *im, NimfxGtk4IMContext *context)
+on_preedit_changed (GObject *source, NimfxGtk4IMContext *context)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
@@ -142,6 +152,9 @@ on_preedit_changed (G_GNUC_UNUSED NimfxIM *im, NimfxGtk4IMContext *context)
   if (!NIMFX_GTK4_IS_IM_CONTEXT (context))
     return;
 
+  if (source == G_OBJECT (context->simple) &&
+      context->compose != NIMFX_GTK_COMPOSE_ACTIVE)
+    return;
   g_signal_emit_by_name (context, "preedit-changed");
 }
 
@@ -272,24 +285,33 @@ nimfx_gtk4_im_context_dispatch_event (NimfxGtk4IMContext *context,
            gdk_event_get_modifier_state (event));
 
   g_autoptr(GObject) self_ref = g_object_ref (G_OBJECT (context));
+  gboolean had_focus = context->has_focus;
+  gboolean retval = FALSE;
+
   nimfx_gtk4_im_context_update_password_mode (context);
   if (context->is_destroying)
     return FALSE;
 
-  NimfxEvent *nimfx_event = translate_gdk_event_key (event);
-  gboolean retval = nimfx_im_filter_event (context->im, nimfx_event);
-  nimfx_event_free (nimfx_event);
+  if ((!had_focus || context->has_focus) &&
+      context->compose != NIMFX_GTK_COMPOSE_ACTIVE)
+  {
+    NimfxEvent *nimfx_event = translate_gdk_event_key (event);
+    retval = nimfx_im_filter_event (context->im, nimfx_event);
+    nimfx_event_free (nimfx_event);
 
-  g_debug ("GTK4 IM: nimfx_im_filter_event returned %s", retval ? "TRUE" : "FALSE");
+    g_debug ("GTK4 IM: nimfx_im_filter_event returned %s", retval ? "TRUE" : "FALSE");
 
-  if (context->is_destroying)
-    return retval;
+    if (context->is_destroying)
+      return retval;
+  }
 
   /* Delegate unhandled keys to GtkIMContextSimple for ASCII, dead keys,
    * and compose sequences without bypassing modifier shortcuts. */
-  if (!retval && context->simple)
+  if (!retval && context->simple && (!had_focus || context->has_focus))
   {
-    retval = gtk_im_context_filter_keypress (context->simple, event);
+    /* A commit can dispose of the outer context during preedit-start. */
+    g_autoptr(GtkIMContext) simple = g_object_ref (context->simple);
+    retval = gtk_im_context_filter_keypress (simple, event);
     g_debug ("GTK4 IM: fallback simple->filter_keypress returned %s",
              retval ? "TRUE" : "FALSE");
   }
@@ -299,7 +321,7 @@ nimfx_gtk4_im_context_dispatch_event (NimfxGtk4IMContext *context,
 
   if (from_capture)
   {
-    if (!retval && context->has_focus)
+    if (!retval)
       nimfx_gtk4_im_context_set_unhandled_event (context, event);
     else
       nimfx_gtk4_im_context_clear_unhandled_event (context);
@@ -543,7 +565,10 @@ nimfx_gtk4_im_context_get_preedit_string (GtkIMContext   *context,
 
   NimfxGtk4IMContext *nimfx_context = NIMFX_GTK4_IM_CONTEXT (context);
 
-  nimfx_gtk_get_preedit_string (nimfx_context->im, str, attrs, cursor_pos);
+  if (nimfx_context->compose == NIMFX_GTK_COMPOSE_ACTIVE)
+    gtk_im_context_get_preedit_string (nimfx_context->simple, str, attrs, cursor_pos);
+  else
+    nimfx_gtk_get_preedit_string (nimfx_context->im, str, attrs, cursor_pos);
 }
 
 static gboolean
@@ -594,13 +619,20 @@ nimfx_gtk4_im_context_focus_out (GtkIMContext *context)
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   NimfxGtk4IMContext *nimfx_context = NIMFX_GTK4_IM_CONTEXT (context);
+  /* The program can drop the context when it gets the text. */
+  g_autoptr(GObject)  retained      = g_object_ref (G_OBJECT (context));
 
   nimfx_context->has_focus = FALSE;
   nimfx_gtk4_im_context_clear_unhandled_event (nimfx_context);
   if (nimfx_context->im)
     nimfx_im_focus_out (nimfx_context->im);
-  if (nimfx_context->simple)
+  if (!nimfx_context->has_focus && nimfx_context->simple)
+  {
+    if (nimfx_context->compose == NIMFX_GTK_COMPOSE_STARTING)
+      nimfx_context->compose = NIMFX_GTK_COMPOSE_IDLE;
     gtk_im_context_focus_out (nimfx_context->simple);
+    gtk_im_context_reset (nimfx_context->simple);
+  }
 }
 
 static void
@@ -609,10 +641,11 @@ nimfx_gtk4_im_context_reset (GtkIMContext *context)
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   NimfxGtk4IMContext *nimfx_context = NIMFX_GTK4_IM_CONTEXT (context);
+  g_autoptr(GObject)  retained      = g_object_ref (G_OBJECT (context));
 
   if (nimfx_context->im)
     nimfx_im_reset (nimfx_context->im);
-  if (nimfx_context->simple)
+  if (nimfx_context->simple && nimfx_context->compose != NIMFX_GTK_COMPOSE_STARTING)
     gtk_im_context_reset (nimfx_context->simple);
 }
 
@@ -656,7 +689,7 @@ nimfx_gtk4_im_context_get_root_cursor (NimfxGtk4IMContext *context,
     return FALSE;
   G_GNUC_END_IGNORE_DEPRECATIONS
 
-  /* The candidate service uses logical screen coordinates, as GTK3 does. */
+  /* The popup uses logical screen coordinates, as GTK3 does. */
   nimfx_gtk4_im_context_set_cursor_base (context, surface, scale, surface_x,
                                          surface_y, root_x, root_y);
   area->x = context->cursor_base_x + native_point.x;
@@ -698,6 +731,7 @@ nimfx_gtk4_im_context_set_use_preedit (GtkIMContext *context, gboolean use_preed
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   NimfxGtk4IMContext *nimfx_context = NIMFX_GTK4_IM_CONTEXT (context);
+  g_autoptr(GObject)  retained      = g_object_ref (G_OBJECT (context));
 
   if (nimfx_context->im)
     nimfx_im_set_use_preedit (nimfx_context->im, use_preedit);
@@ -840,6 +874,7 @@ nimfx_gtk4_im_context_dispose (GObject *object)
 
   /* STEP 1: Mark as destroying to prevent new signal emissions */
   context->is_destroying = TRUE;
+  context->compose = NIMFX_GTK_COMPOSE_IDLE;
 
   /* STEP 2: Disconnect all signals BEFORE cleanup */
   if (context->im)

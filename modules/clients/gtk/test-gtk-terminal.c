@@ -78,9 +78,10 @@ vte_terminal_init (G_GNUC_UNUSED VteTerminal *self)
 static void G_GNUC_NORETURN
 run_programs (const gchar **names)
 {
-  gboolean background = names[0][0] == '&';
+  gboolean          background = names[0][0] == '&';
+  g_autofree gchar *name       = g_strdup_printf (names[0] + background, getpid ());
 
-  prctl (PR_SET_NAME, names[0] + background);
+  prctl (PR_SET_NAME, name);
   if (background)
     setpgid (0, 0);
 
@@ -183,6 +184,9 @@ test_sudo_with_stars (void)
     { { "bash", "&sudo", NULL }, FALSE },
     { { "bash", "less", NULL }, FALSE },
     { { "bash", "installer", "!sudo", NULL }, FALSE },
+    /* A name can look like the fields that follow the name in /proc/PID/stat. */
+    { { "sudo)S1 %d", NULL }, FALSE },
+    { { "(sudo) S", NULL }, FALSE },
   };
 
   for (guint i = 0; i < G_N_ELEMENTS (cases); i++)

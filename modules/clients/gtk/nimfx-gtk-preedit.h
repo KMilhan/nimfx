@@ -24,6 +24,32 @@
 #include <nimfx.h>
 #include <string.h>
 
+typedef enum
+{
+  NIMFX_GTK_COMPOSE_IDLE,
+  NIMFX_GTK_COMPOSE_STARTING,
+  NIMFX_GTK_COMPOSE_ACTIVE
+} NimfxGtkCompose;
+
+/* An application may reset the input method when Nimfx commits the preceding
+ * text. Keep the new GTK sequence through that reset unless focus moves. */
+static inline gboolean
+nimfx_gtk_begin_compose (NimfxIM *im, NimfxGtkCompose *compose)
+{
+  g_autofree gchar *text = NULL;
+
+  *compose = NIMFX_GTK_COMPOSE_STARTING;
+  nimfx_im_get_preedit_string (im, &text, NULL, NULL);
+  if (text && *text)
+    nimfx_im_reset (im);
+
+  if (*compose != NIMFX_GTK_COMPOSE_STARTING)
+    return FALSE;
+
+  *compose = NIMFX_GTK_COMPOSE_ACTIVE;
+  return TRUE;
+}
+
 /* Pango counts byte offsets, while NimfxPreeditAttr counts characters. */
 static inline PangoAttrList *
 nimfx_gtk_preedit_attrs_to_pango (const gchar       *preedit_str,

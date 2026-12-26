@@ -71,16 +71,26 @@ nimfx_gtk_terminal_sudo_waits (gint pid, gint foreground_group)
 
   g_autofree gchar *path = g_strdup_printf ("/proc/%d/stat", pid);
   g_autofree gchar *stat = NULL;
-  gchar             name[16];
   gchar             state;
   gint              group;
 
+  if (!g_file_get_contents (path, &stat, NULL, NULL))
+    return FALSE;
+
+  /* The name is in parentheses, and it can contain some itself. */
+  gchar *name = strchr (stat, '(');
+  gchar *end  = strrchr (stat, ')');
+
+  if (name == NULL || end == NULL ||
+      sscanf (end, ") %c %*d %d", &state, &group) != 2)
+    return FALSE;
+
+  *end = '\0';
+
   /* A sudo that has ended stays in state Z until its parent asks for the
    * result. */
-  return g_file_get_contents (path, &stat, NULL, NULL) &&
-         sscanf (stat, "%*d (%15[^)]) %c %*d %d", name, &state, &group) == 3 &&
-         group == foreground_group && state != 'Z' &&
-         (strcmp (name, "sudo") == 0 || strcmp (name, "sudoedit") == 0);
+  return group == foreground_group && state != 'Z' &&
+         (strcmp (name + 1, "sudo") == 0 || strcmp (name + 1, "sudoedit") == 0);
 }
 
 /* Whether the program in a terminal reads a password. The terminal has no

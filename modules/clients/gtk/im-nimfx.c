@@ -44,6 +44,7 @@ struct _NimfxGtkIMContext
 
   NimfxIM      *im;
   GtkIMContext *simple;
+  NimfxGtkCompose compose;
   GdkWindow    *client_window;
   /* Root coordinates of client_window (0, 0). Reusing them skips an X round
    * trip while the geometry below stays the way GDK already tracks it. */
@@ -169,18 +170,23 @@ nimfx_gtk_im_context_filter_keypress (GtkIMContext *context,
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (context));
-  gboolean    retval;
-  NimfxEvent *nimfx_event;
+  NimfxGtkIMContext *a_context = NIMFX_GTK_IM_CONTEXT (context);
+  gboolean had_focus = a_context->has_focus;
 
-  nimfx_gtk_im_context_update_password_mode (NIMFX_GTK_IM_CONTEXT (context));
-  nimfx_event = translate_gdk_event_key (event);
-  retval = nimfx_im_filter_event (NIMFX_GTK_IM_CONTEXT (context)->im, nimfx_event);
-  nimfx_event_free (nimfx_event);
+  nimfx_gtk_im_context_update_password_mode (a_context);
+  if (had_focus && !a_context->has_focus)
+    return FALSE;
+  if (a_context->compose != NIMFX_GTK_COMPOSE_ACTIVE)
+  {
+    NimfxEvent *nimfx_event = translate_gdk_event_key (event);
+    gboolean handled = nimfx_im_filter_event (a_context->im, nimfx_event);
+    nimfx_event_free (nimfx_event);
 
-  if (retval == FALSE)
-    return gtk_im_context_filter_keypress (NIMFX_GTK_IM_CONTEXT (context)->simple, event);
+    if (handled || (had_focus && !a_context->has_focus))
+      return handled;
+  }
 
-  return retval;
+  return gtk_im_context_filter_keypress (a_context->simple, event);
 }
 
 static void
@@ -188,8 +194,13 @@ nimfx_gtk_im_context_reset (GtkIMContext *context)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  nimfx_im_reset (NIMFX_GTK_IM_CONTEXT (context)->im);
-  gtk_im_context_reset (NIMFX_GTK_IM_CONTEXT (context)->simple);
+  /* The program can drop the context when it gets the text. */
+  g_autoptr(GObject) retained = g_object_ref (G_OBJECT (context));
+  NimfxGtkIMContext *a_context = NIMFX_GTK_IM_CONTEXT (context);
+
+  nimfx_im_reset (a_context->im);
+  if (a_context->compose != NIMFX_GTK_COMPOSE_STARTING)
+    gtk_im_context_reset (a_context->simple);
 }
 
 static GdkFilterReturn
@@ -211,7 +222,7 @@ on_gdk_x_event (XEvent           *xevent,
   {
     case KeyPress:
     case KeyRelease:
-      if (context->is_hook_gdk_event_key)
+      if (context->is_hook_gdk_event_key && context->compose != NIMFX_GTK_COMPOSE_ACTIVE)
       {
         nimfx_gtk_im_context_update_password_mode (context);
         NimfxEvent *nimfx_event = translate_xkey_event (xevent);
@@ -221,7 +232,7 @@ on_gdk_x_event (XEvent           *xevent,
       break;
     case ButtonPress:
       if (context->is_reset_on_gdk_button_press_event)
-        nimfx_im_reset (context->im);
+        nimfx_gtk_im_context_reset (GTK_IM_CONTEXT (context));
       break;
     default:
       break;
@@ -357,16 +368,8 @@ nimfx_gtk_im_context_set_client_window (GtkIMContext *context,
 
   NimfxGtkIMContext *a_context = NIMFX_GTK_IM_CONTEXT (context);
 
-  if (a_context->client_window)
-  {
-    g_object_unref (a_context->client_window);
-    a_context->client_window = NULL;
-  }
-
+  g_set_object (&a_context->client_window, window);
   nimfx_gtk_im_context_clear_cursor_origin (a_context);
-
-  if (window)
-    a_context->client_window = g_object_ref (window);
 }
 
 static void
@@ -378,8 +381,12 @@ nimfx_gtk_im_context_get_preedit_string (GtkIMContext   *context,
   NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_GTK_PREEDIT, 0);
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  nimfx_gtk_get_preedit_string (NIMFX_GTK_IM_CONTEXT (context)->im,
-                                str, attrs, cursor_pos);
+  NimfxGtkIMContext *a_context = NIMFX_GTK_IM_CONTEXT (context);
+
+  if (a_context->compose == NIMFX_GTK_COMPOSE_ACTIVE)
+    gtk_im_context_get_preedit_string (a_context->simple, str, attrs, cursor_pos);
+  else
+    nimfx_gtk_get_preedit_string (a_context->im, str, attrs, cursor_pos);
 }
 
 static void
@@ -401,9 +408,16 @@ nimfx_gtk_im_context_focus_out (GtkIMContext *context)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
+  g_autoptr(GObject) retained = g_object_ref (G_OBJECT (context));
   NimfxGtkIMContext *a_context = NIMFX_GTK_IM_CONTEXT (context);
   a_context->has_focus = FALSE;
   nimfx_im_focus_out (a_context->im);
+  if (!a_context->has_focus)
+  {
+    if (a_context->compose == NIMFX_GTK_COMPOSE_STARTING)
+      a_context->compose = NIMFX_GTK_COMPOSE_IDLE;
+    gtk_im_context_reset (a_context->simple);
+  }
 }
 
 static void
@@ -413,32 +427,31 @@ nimfx_gtk_im_context_set_cursor_location (GtkIMContext *context,
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   NimfxGtkIMContext *nimfx_context = NIMFX_GTK_IM_CONTEXT (context);
+  NimfxRectangle     root_area     = { area->x, area->y, area->width, area->height };
 
-  GdkRectangle root_area = *area;
+  /* A Wayland program does not know where its windows are on the screen. */
+  if (!nimfx_context->client_window || !GDK_IS_X11_WINDOW (nimfx_context->client_window))
+    return;
 
-  if (nimfx_context->client_window)
   {
     NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_GTK_CURSOR, 0);
 
-    if (nimfx_gtk_im_context_cursor_origin_is_usable (nimfx_context))
+    gint origin_x = nimfx_context->cursor_origin_x;
+    gint origin_y = nimfx_context->cursor_origin_y;
+
+    if (!nimfx_gtk_im_context_cursor_origin_is_usable (nimfx_context))
     {
-      root_area.x = nimfx_context->cursor_origin_x + area->x;
-      root_area.y = nimfx_context->cursor_origin_y + area->y;
-    }
-    else
-    {
-      gint origin_x, origin_y;
       gdk_window_get_root_coords (nimfx_context->client_window, 0, 0,
                                   &origin_x, &origin_y);
       nimfx_gtk_im_context_set_cursor_origin (nimfx_context, origin_x,
                                               origin_y);
-      root_area.x = origin_x + area->x;
-      root_area.y = origin_y + area->y;
     }
+
+    root_area.x += origin_x;
+    root_area.y += origin_y;
   }
 
-  nimfx_im_set_cursor_location (NIMFX_GTK_IM_CONTEXT (context)->im,
-                                (const NimfxRectangle *) &root_area);
+  nimfx_im_set_cursor_location (nimfx_context->im, &root_area);
 }
 
 static void
@@ -516,7 +529,7 @@ on_delete_surrounding (G_GNUC_UNUSED NimfxIM           *im,
 }
 
 static void
-on_preedit_changed (G_GNUC_UNUSED NimfxIM           *im,
+on_preedit_changed (GObject           *source,
                     NimfxGtkIMContext *context)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
@@ -528,11 +541,14 @@ on_preedit_changed (G_GNUC_UNUSED NimfxIM           *im,
   if (!NIMFX_GTK_IS_IM_CONTEXT (context))
     return;
 
+  if (source == G_OBJECT (context->simple) &&
+      context->compose != NIMFX_GTK_COMPOSE_ACTIVE)
+    return;
   g_signal_emit_by_name (context, "preedit-changed");
 }
 
 static void
-on_preedit_end (G_GNUC_UNUSED NimfxIM           *im,
+on_preedit_end (GObject           *source,
                 NimfxGtkIMContext *context)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
@@ -544,11 +560,17 @@ on_preedit_end (G_GNUC_UNUSED NimfxIM           *im,
   if (!NIMFX_GTK_IS_IM_CONTEXT (context))
     return;
 
+  if (source == G_OBJECT (context->simple))
+  {
+    if (context->compose != NIMFX_GTK_COMPOSE_ACTIVE)
+      return;
+    context->compose = NIMFX_GTK_COMPOSE_IDLE;
+  }
   g_signal_emit_by_name (context, "preedit-end");
 }
 
 static void
-on_preedit_start (G_GNUC_UNUSED NimfxIM           *im,
+on_preedit_start (GObject           *source,
                   NimfxGtkIMContext *context)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
@@ -560,6 +582,9 @@ on_preedit_start (G_GNUC_UNUSED NimfxIM           *im,
   if (!NIMFX_GTK_IS_IM_CONTEXT (context))
     return;
 
+  if (source == G_OBJECT (context->simple) &&
+      !nimfx_gtk_begin_compose (context->im, &context->compose))
+    return;
   g_signal_emit_by_name (context, "preedit-start");
 }
 

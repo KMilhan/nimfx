@@ -54,6 +54,8 @@ retrieve_surrounding (NimfxIM *im, IBusEngine *engine)
     return FALSE;
 
   nimfx_im_set_surrounding (im, ibus_text_get_text (text), -1, cursor);
+  /* IBus documents this text as its own, but it returns a new reference. */
+  g_object_unref (text);
   return TRUE;
 }
 
@@ -83,8 +85,9 @@ process_key_event (IBusEngine *engine, guint keyval, guint keycode, guint state)
   return nimfx_im_filter_event (self->im, &event);
 }
 
+/* Programs send the text around the cursor only after an engine asks for it. */
 static void
-enable (IBusEngine *engine)
+request_surrounding_text (IBusEngine *engine)
 {
   ibus_engine_get_surrounding_text (engine, NULL, NULL, NULL);
 }
@@ -92,6 +95,8 @@ enable (IBusEngine *engine)
 static void
 focus_in (IBusEngine *engine)
 {
+  /* A program that starts after the engine has not seen its first request. */
+  request_surrounding_text (engine);
   nimfx_im_focus_in (((NimfxIBusEngine *) engine)->im);
 }
 
@@ -117,7 +122,7 @@ set_cursor_location (IBusEngine *engine, gint x, gint y, gint w, gint h)
   nimfx_im_set_cursor_location (((NimfxIBusEngine *) engine)->im, &area);
 }
 
-/* Without client preedit support, Nimfx shows its own preedit window. */
+/* Without client preedit support, Nimfx shows the text in its own popup. */
 static void
 set_capabilities (IBusEngine *engine, guint caps)
 {
@@ -151,7 +156,7 @@ nimfx_ibus_engine_class_init (NimfxIBusEngineClass *klass)
 {
   G_OBJECT_CLASS (klass)->dispose = dispose;
   klass->process_key_event = process_key_event;
-  klass->enable = enable;
+  klass->enable = request_surrounding_text;
   klass->focus_in = focus_in;
   klass->focus_out = focus_out;
   klass->reset = reset;
