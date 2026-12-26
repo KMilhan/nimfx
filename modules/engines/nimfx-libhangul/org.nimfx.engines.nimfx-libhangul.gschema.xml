@@ -7,6 +7,11 @@
       <summary>schema name for nimfx-settings</summary>
       <description>This key is intended for nimfx-settings.</description>
     </key>
+    <key type="as" name="hidden-languages">
+      <default>['ko']</default>
+      <summary>languages of this engine</summary>
+      <description>DO NOT EDIT MANUALLY</description>
+    </key>
     <key type="b" name="active-engine">
       <default>true</default>
       <summary>Active engine</summary>
@@ -41,11 +46,6 @@
       <default>false</default>
       <summary>Auto-reordering in Dubeolsik</summary>
       <description>Auto-reordering in Dubeolsik</description>
-    </key>
-    <key type="b" name="ignore-reset-in-commit-cb">
-      <default>true</default>
-      <summary>Ignore reset() in commit callback</summary>
-      <description>Ignore reset() called by commit callback in application</description>
     </key>
   </schema>
 </schemalist>

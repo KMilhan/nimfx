@@ -68,7 +68,6 @@ extern Xi18nClient *_Xi18nFindClient (NimfxXim *, CARD16);
 #ifndef XIM_SERVERS
 #define XIM_SERVERS "XIM_SERVERS"
 #endif
-static Atom XIM_Servers = None;
 
 static int SetXi18nSelectionOwner (NimfxXim *xim, Window im_window)
 {
@@ -79,6 +78,7 @@ static int SetXi18nSelectionOwner (NimfxXim *xim, Window im_window)
     long *data=NULL;
     unsigned long length;
     Atom atom;
+    Atom XIM_Servers;
     int i;
     int found;
     int forse = False;
@@ -88,9 +88,7 @@ static int SetXi18nSelectionOwner (NimfxXim *xim, Window im_window)
 
     xim->address.selection = atom;
 
-    if (XIM_Servers == None)
-        XIM_Servers = XInternAtom (xim->display, XIM_SERVERS, False);
-    /*endif*/
+    XIM_Servers = XInternAtom (xim->display, XIM_SERVERS, False);
     XGetWindowProperty (xim->display,
                         root,
                         XIM_Servers,
@@ -170,6 +168,7 @@ static int DeleteXi18nAtom (NimfxXim *xim)
     long *data=NULL;
     unsigned long length;
     Atom atom;
+    Atom XIM_Servers;
     int i, ret;
     int found;
 
@@ -178,8 +177,7 @@ static int DeleteXi18nAtom (NimfxXim *xim)
 
     xim->address.selection = atom;
 
-    if (XIM_Servers == None)
-        XIM_Servers = XInternAtom (xim->display, XIM_SERVERS, False);
+    XIM_Servers = XInternAtom (xim->display, XIM_SERVERS, False);
     XGetWindowProperty (xim->display,
                         root,
                         XIM_Servers,

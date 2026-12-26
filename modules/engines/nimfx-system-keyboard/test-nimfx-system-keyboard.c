@@ -17,116 +17,37 @@
  * along with this program;  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <glib.h>
-#include <locale.h>
-#include <nimfx.h>
+
+#include "nimfx-test-ic.h"
 
 extern void  module_register_type (GTypeModule *type_module);
 extern GType module_get_type      (void);
 
-G_DEFINE_ABSTRACT_TYPE (NimfxEngine, nimfx_engine, G_TYPE_OBJECT)
-
 static void
-nimfx_engine_init (G_GNUC_UNUSED NimfxEngine *engine)
+test_program_gets_all_keys (void)
 {
-}
+  NimfxTestIC *program = nimfx_test_ic_new (module_get_type (), NIMFX_SYSTEM_KEYBOARD_ID);
+  NimfxEngine *engine  = nimfx_service_ic_get_engine (NIMFX_SERVICE_IC (program));
 
-static void
-nimfx_engine_class_init (G_GNUC_UNUSED NimfxEngineClass *klass)
-{
-}
+  g_assert_cmpstr (nimfx_engine_get_id (engine), ==, "nimfx-system-keyboard");
+  g_assert_cmpstr (nimfx_engine_get_icon_name (engine), ==, "nimfx-system-keyboard");
 
-void
-nimfx_engine_emit_preedit_start (G_GNUC_UNUSED NimfxEngine    *engine,
-                                 G_GNUC_UNUSED NimfxServiceIC *ic)
-{
-}
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_a, 0));
+  /* A dead key. The toolkit composes the character. */
+  g_assert_false (nimfx_test_ic_press (program, 0xfe51, 0));
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_a, NIMFX_CONTROL_MASK));
+  nimfx_test_ic_reset (program);
+  nimfx_test_ic_assert_log (program, "");
 
-void
-nimfx_engine_emit_preedit_changed (G_GNUC_UNUSED NimfxEngine    *engine,
-                                   G_GNUC_UNUSED NimfxServiceIC *ic,
-                                   G_GNUC_UNUSED const gchar    *preedit_string,
-                                   G_GNUC_UNUSED NimfxPreeditAttr **attrs,
-                                   G_GNUC_UNUSED gint           cursor_pos)
-{
-}
-
-void
-nimfx_engine_emit_preedit_end (G_GNUC_UNUSED NimfxEngine    *engine,
-                               G_GNUC_UNUSED NimfxServiceIC *ic)
-{
-}
-
-typedef struct
-{
-  GTypeModule parent_instance;
-} TestTypeModule;
-
-typedef struct
-{
-  GTypeModuleClass parent_class;
-} TestTypeModuleClass;
-
-G_DEFINE_TYPE (TestTypeModule, test_type_module, G_TYPE_TYPE_MODULE)
-
-static gboolean
-test_type_module_load (G_GNUC_UNUSED GTypeModule *module)
-{
-  module_register_type (module);
-  return TRUE;
-}
-
-static void
-test_type_module_unload (G_GNUC_UNUSED GTypeModule *module)
-{
-}
-
-static void
-test_type_module_init (G_GNUC_UNUSED TestTypeModule *self)
-{
-}
-
-static void
-test_type_module_class_init (TestTypeModuleClass *klass)
-{
-  GTypeModuleClass *module_class = G_TYPE_MODULE_CLASS (klass);
-  module_class->load = test_type_module_load;
-  module_class->unload = test_type_module_unload;
-}
-
-static void
-test_lifecycle (void)
-{
-  NimfxEngine *engine;
-  NimfxEngineClass *klass;
-  NimfxEvent event = {
-    .key = {
-      .type = NIMFX_EVENT_KEY_PRESS,
-      .state = 0,
-      .keyval = NIMFX_KEY_a,
-      .hardware_keycode = 38,
-    }
-  };
-
-  setlocale (LC_CTYPE, "C");
-  engine = g_object_new (module_get_type (), NULL);
-  klass = NIMFX_ENGINE_GET_CLASS (engine);
-
-  g_assert_cmpstr (klass->get_id (engine), ==, "nimfx-system-keyboard");
-  g_assert_cmpstr (klass->get_icon_name (engine), ==, "nimfx-system-keyboard");
-  g_assert_false (klass->filter_event (engine, NULL, &event));
-  klass->reset (engine, NULL);
-
-  g_object_unref (engine);
+  nimfx_test_ic_free (program);
 }
 
 int
 main (int argc, char **argv)
 {
-  GTypeModule *module = g_object_new (test_type_module_get_type (), NULL);
-  g_assert_true (g_type_module_use (module));
-
   g_test_init (&argc, &argv, NULL);
-  g_test_add_func ("/system-keyboard/lifecycle", test_lifecycle);
+  nimfx_test_register_engine (module_register_type, module_get_type);
+  g_test_add_func ("/system-keyboard/program-gets-all-keys", test_program_gets_all_keys);
+
   return g_test_run ();
 }

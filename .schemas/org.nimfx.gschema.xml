@@ -11,29 +11,33 @@
     </key>
     <key type="as" name="hotkeys">
       <default>['&lt;Control&gt; space', '&lt;Shift&gt; space', 'Hangul']</default>
-      <summary>Hotkeys for rotating input method engines</summary>
-      <description>Hotkeys for rotating input method engines</description>
+      <summary>Keys for the last two languages</summary>
+      <description>These keys switch between the last two languages that you used, for example between Korean and English.</description>
+    </key>
+    <key type="as" name="hotkeys-next">
+      <default>['&lt;Control&gt; &lt;Mod1&gt; space']</default>
+      <summary>Keys for the next language</summary>
+      <description>These keys go through all languages, one after the other.</description>
     </key>
     <key type="as" name="hidden-active-engines">
       <default>['']</default>
       <summary>active engines</summary>
       <description>DO NOT EDIT MANUALLY</description>
     </key>
-    <key type="b" name="use-singleton">
-      <default>true</default>
-      <summary>Use singleton mode</summary>
-      <description>Create one instance per language engine.
-                   Singleton mode reduces memory usage.</description>
+    <key type="s" name="hidden-last-language">
+      <default>''</default>
+      <summary>last language</summary>
+      <description>DO NOT EDIT MANUALLY</description>
     </key>
     <key type="b" name="setup-environment-variables">
       <default>true</default>
-      <summary>Setup environment variables</summary>
-      <description>Select Nimfx for the programs of new login sessions.
+      <summary>Select Nimfx for new sessions</summary>
+      <description>Programs use Nimfx after you log in again.
 This option creates the link $HOME/.config/environment.d/50-input.conf and adds
-a line to .xprofile that loads the variables. On Fedora it also selects Nimfx in
-imsettings. On openSUSE it also adds the line to .xim. The files change
-immediately, but you must log in again to see the effect. Turn off this option
-to use another input method, such as ibus or fcitx.
+a line to .xprofile that loads the variables. On Debian and Ubuntu it also runs
+im-config. On Fedora it also selects Nimfx in imsettings. On openSUSE it also
+adds the line to .xim. Turn off this option to use another input method, such as
+ibus or fcitx.
      </description>
     </key>
   </schema>

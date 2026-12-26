@@ -17,440 +17,395 @@
  * along with this program;  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "config.h"
-#include "nimfx-profile-private.h"
-#include <glib.h>
-#include <glib/gstdio.h>
-#include <math.h>
-#include <nimfx.h>
-#include <string.h>
+
+#include <gio/gio.h>
+#include "nimfx-test-ic.h"
+
+#define ENGINE_ID "nimfx-libhangul"
 
 extern void  module_register_type (GTypeModule *type_module);
 extern GType module_get_type      (void);
 
-typedef struct
-{
-  gchar             *preedit;
-  NimfxPreeditAttr **attrs;
-  gint               cursor_pos;
-  gint               changed_count;
-  gboolean           preedit_active;
-  gboolean           changed_while_inactive;
-  gint               start_count;
-  gint               end_count;
-  gint               commit_count;
-  gchar             *last_commit;
-  gboolean           reset_on_commit;
-  gboolean           candidate_visible;
-  gint               current_page;
-  gint               n_pages;
-  gchar             *surrounding_text;
-  gint               surrounding_cursor;
-  gboolean           surrounding_available;
-} CapturedState;
+static GSettings *settings;
 
-static CapturedState captured;
+static NimfxTestIC *
+program_new (void)
+{
+  return nimfx_test_ic_new (module_get_type (), ENGINE_ID);
+}
+
+static NimfxCandidates *
+get_candidates (NimfxTestIC *program)
+{
+  return nimfx_service_ic_get_candidates (NIMFX_SERVICE_IC (program));
+}
+
+static guint
+count_candidates (NimfxTestIC *program)
+{
+  return nimfx_candidates_get_length (get_candidates (program));
+}
+
+/* The text comes before the next syllable, so that a program never shows both in
+ * the wrong order. */
+static void
+test_compose (void)
+{
+  NimfxTestIC *program = program_new ();
+
+  nimfx_test_ic_type (program, "gks");
+  nimfx_test_ic_assert_log (program, "start preedit(ㅎ,1) preedit(하,1) preedit(한,1)");
+  nimfx_test_ic_type (program, "r");
+  nimfx_test_ic_assert_log (program, "commit(한) preedit(ㄱ,1)");
+  nimfx_test_ic_type (program, "mf");
+  nimfx_test_ic_reset (program);
+  nimfx_test_ic_assert_log (program, "preedit(그,1) preedit(글,1) commit(글) preedit(,0) end");
+  g_assert_cmpstr (program->text->str, ==, "한글");
+
+  nimfx_test_ic_free (program);
+}
+
+/* A syllable has three bytes. Attributes and the cursor count characters. */
+static void
+test_preedit_counts_characters (void)
+{
+  NimfxTestIC *program = program_new ();
+
+  nimfx_test_ic_type (program, "gks");
+  g_assert_nonnull (program->attrs[0]);
+  g_assert_cmpint (program->attrs[0]->type, ==, NIMFX_PREEDIT_ATTR_UNDERLINE);
+  g_assert_cmpuint (program->attrs[0]->start_index, ==, 0);
+  g_assert_cmpuint (program->attrs[0]->end_index, ==, 1);
+  g_assert_null (program->attrs[1]);
+  g_assert_cmpint (program->cursor_pos, ==, 1);
+
+  nimfx_test_ic_reset (program);
+  g_assert_null (program->attrs[0]);
+
+  nimfx_test_ic_free (program);
+}
+
+/* What the user types in one program must not change another one. */
+static void
+test_programs_are_independent (void)
+{
+  NimfxTestIC *one = program_new ();
+  NimfxTestIC *two = program_new ();
+
+  nimfx_test_ic_type (one, "gk");
+  nimfx_test_ic_type (two, "dk");
+  nimfx_test_ic_reset (two);
+  g_assert_cmpstr (two->text->str, ==, "아");
+  g_assert_cmpstr (one->text->str, ==, "");
+  g_assert_cmpstr (one->preedit, ==, "하");
+
+  nimfx_test_ic_type (one, "s");
+  nimfx_test_ic_free (two);
+  nimfx_test_ic_reset (one);
+  g_assert_cmpstr (one->text->str, ==, "한");
+
+  nimfx_test_ic_free (one);
+}
+
+/* Firefox can replace the first of two commits from the same key. */
+static void
+test_delimiter_joins_the_syllable (void)
+{
+  NimfxTestIC *program = program_new ();
+
+  nimfx_test_ic_type (program, "gks");
+  g_string_truncate (program->log, 0);
+  g_assert_true (nimfx_test_ic_press (program, '.', 0));
+  nimfx_test_ic_assert_log (program, "commit(한.) preedit(,0) end");
+
+  nimfx_test_ic_type (program, "rmf");
+  g_string_truncate (program->log, 0);
+  g_assert_true (nimfx_test_ic_press (program, ' ', 0));
+  nimfx_test_ic_assert_log (program, "commit(글 ) preedit(,0) end");
+
+  /* Without a syllable only punctuation is ours. */
+  g_assert_false (nimfx_test_ic_press (program, ' ', 0));
+  g_assert_false (nimfx_test_ic_press (program, '1', 0));
+  g_assert_true (nimfx_test_ic_press (program, '?', NIMFX_SHIFT_MASK));
+  nimfx_test_ic_assert_log (program, "commit(?)");
+
+  nimfx_test_ic_free (program);
+}
 
 static void
-captured_clear (void)
+test_shortcuts_reach_the_program (void)
 {
-  g_clear_pointer (&captured.preedit, g_free);
-  g_clear_pointer (&captured.attrs, nimfx_preedit_attr_freev);
-  g_clear_pointer (&captured.last_commit, g_free);
-  g_clear_pointer (&captured.surrounding_text, g_free);
-  captured.cursor_pos = -1;
-  captured.changed_count = 0;
-  captured.preedit_active = FALSE;
-  captured.changed_while_inactive = FALSE;
-  captured.start_count = 0;
-  captured.end_count = 0;
-  captured.commit_count = 0;
-  captured.reset_on_commit = FALSE;
-  captured.candidate_visible = FALSE;
-  captured.current_page = 0;
-  captured.n_pages = 0;
-  captured.surrounding_cursor = 0;
-  captured.surrounding_available = FALSE;
-}
+  static const guint modifiers[] = { NIMFX_CONTROL_MASK, NIMFX_MOD1_MASK, NIMFX_MOD4_MASK,
+                                     NIMFX_SUPER_MASK };
+  NimfxTestIC       *program = program_new ();
 
-/* Minimal in-process stubs for NimfxEngine and NimfxCandidatable so the real
- * libhangul engine can be exercised without a running daemon or display. */
-G_DEFINE_ABSTRACT_TYPE (NimfxEngine, nimfx_engine, G_TYPE_OBJECT)
-
-static void
-nimfx_engine_init (G_GNUC_UNUSED NimfxEngine *engine)
-{
-}
-
-static void
-nimfx_engine_class_init (G_GNUC_UNUSED NimfxEngineClass *klass)
-{
-}
-
-NimfxCandidatable *
-nimfx_engine_get_candidatable (G_GNUC_UNUSED NimfxEngine *engine)
-{
-  return NULL;
-}
-
-void
-nimfx_engine_emit_preedit_start (G_GNUC_UNUSED NimfxEngine    *engine,
-                                 G_GNUC_UNUSED NimfxServiceIC *ic)
-{
-  captured.preedit_active = TRUE;
-  captured.start_count++;
-}
-
-void
-nimfx_engine_emit_preedit_changed (G_GNUC_UNUSED NimfxEngine    *engine,
-                                   G_GNUC_UNUSED NimfxServiceIC *ic,
-                                   const gchar                  *preedit_string,
-                                   NimfxPreeditAttr            **attrs,
-                                   gint                          cursor_pos)
-{
-  if (!captured.preedit_active)
-    captured.changed_while_inactive = TRUE;
-
-  g_free (captured.preedit);
-  nimfx_preedit_attr_freev (captured.attrs);
-  captured.preedit = g_strdup (preedit_string);
-  captured.attrs = nimfx_preedit_attrs_copy (attrs);
-  captured.cursor_pos = cursor_pos;
-  captured.changed_count++;
-}
-
-void
-nimfx_engine_emit_preedit_end (G_GNUC_UNUSED NimfxEngine    *engine,
-                               G_GNUC_UNUSED NimfxServiceIC *ic)
-{
-  captured.preedit_active = FALSE;
-  captured.end_count++;
-}
-
-void
-nimfx_engine_emit_commit (NimfxEngine    *engine,
-                          NimfxServiceIC *ic,
-                          const gchar    *text)
-{
-  captured.commit_count++;
-  g_free (captured.last_commit);
-  captured.last_commit = g_strdup (text);
-
-  if (captured.reset_on_commit)
+  for (guint i = 0; i < G_N_ELEMENTS (modifiers); i++)
   {
-    captured.reset_on_commit = FALSE;
-    NIMFX_ENGINE_GET_CLASS (engine)->reset (engine, ic);
-  }
-}
-
-gboolean
-nimfx_engine_emit_delete_surrounding (G_GNUC_UNUSED NimfxEngine    *engine,
-                                      G_GNUC_UNUSED NimfxServiceIC *ic,
-                                      G_GNUC_UNUSED gint            offset,
-                                      G_GNUC_UNUSED gint            n_chars)
-{
-  return FALSE;
-}
-
-gboolean
-nimfx_engine_get_surrounding (G_GNUC_UNUSED NimfxEngine     *engine,
-                              G_GNUC_UNUSED NimfxServiceIC  *ic,
-                              gchar                        **text,
-                              gint                          *cursor_index)
-{
-  if (captured.surrounding_available)
-  {
-    if (text)
-      *text = g_strdup (captured.surrounding_text);
-    if (cursor_index)
-      *cursor_index = captured.surrounding_cursor;
-    return TRUE;
+    nimfx_test_ic_type (program, "gk");
+    g_string_truncate (program->log, 0);
+    g_assert_false (nimfx_test_ic_press (program, '.', modifiers[i]));
+    nimfx_test_ic_assert_log (program, "commit(하) preedit(,0) end");
+    g_assert_false (nimfx_test_ic_press (program, '/', modifiers[i]));
+    g_assert_false (nimfx_test_ic_press (program, 'r', modifiers[i]));
+    nimfx_test_ic_assert_log (program, "");
   }
 
-  if (text)
-    *text = NULL;
-  if (cursor_index)
-    *cursor_index = 0;
-  return FALSE;
-}
-
-gboolean
-nimfx_service_ic_get_use_preedit (G_GNUC_UNUSED NimfxServiceIC *ic)
-{
-  return TRUE;
-}
-
-gboolean nimfx_candidatable_is_visible (G_GNUC_UNUSED NimfxCandidatable *c) { return captured.candidate_visible; }
-void     nimfx_candidatable_show (G_GNUC_UNUSED NimfxCandidatable *c, G_GNUC_UNUSED NimfxServiceIC *ic, G_GNUC_UNUSED gboolean s) { captured.candidate_visible = TRUE; }
-void     nimfx_candidatable_hide (G_GNUC_UNUSED NimfxCandidatable *c) { captured.candidate_visible = FALSE; }
-void     nimfx_candidatable_clear (G_GNUC_UNUSED NimfxCandidatable *c, G_GNUC_UNUSED NimfxServiceIC *ic) {}
-void     nimfx_candidatable_append (G_GNUC_UNUSED NimfxCandidatable *c, G_GNUC_UNUSED const gchar *i1, G_GNUC_UNUSED const gchar *i2) {}
-void     nimfx_candidatable_set_page_values (G_GNUC_UNUSED NimfxCandidatable *c, G_GNUC_UNUSED NimfxServiceIC *ic, gint p, gint n, G_GNUC_UNUSED gint l)
-{
-  captured.current_page = p;
-  captured.n_pages = n;
-}
-void     nimfx_candidatable_set_auxiliary_text (G_GNUC_UNUSED NimfxCandidatable *c, G_GNUC_UNUSED const gchar *t, G_GNUC_UNUSED gint pos) {}
-void     nimfx_candidatable_select_first_item_in_page (G_GNUC_UNUSED NimfxCandidatable *c) {}
-void     nimfx_candidatable_select_last_item_in_page (G_GNUC_UNUSED NimfxCandidatable *c) {}
-void     nimfx_candidatable_select_previous_item (G_GNUC_UNUSED NimfxCandidatable *c) {}
-void     nimfx_candidatable_select_next_item (G_GNUC_UNUSED NimfxCandidatable *c) {}
-gchar   *nimfx_candidatable_get_selected_text (G_GNUC_UNUSED NimfxCandidatable *c) { return NULL; }
-
-#ifdef NIMFX_ENABLE_PROFILING
-void nimfx_profile_begin (G_GNUC_UNUSED NimfxProfileScope *s, G_GNUC_UNUSED NimfxProfilePoint p, G_GNUC_UNUSED gint d) {}
-void nimfx_profile_end (G_GNUC_UNUSED NimfxProfileScope *s) {}
-#endif
-
-typedef struct
-{
-  GTypeModule parent_instance;
-} TestTypeModule;
-
-typedef struct
-{
-  GTypeModuleClass parent_class;
-} TestTypeModuleClass;
-
-G_DEFINE_TYPE (TestTypeModule, test_type_module, G_TYPE_TYPE_MODULE)
-
-static gboolean
-test_type_module_load (G_GNUC_UNUSED GTypeModule *module)
-{
-  module_register_type (module);
-  return TRUE;
+  nimfx_test_ic_free (program);
 }
 
 static void
-test_type_module_unload (G_GNUC_UNUSED GTypeModule *module)
+test_editing_keys (void)
 {
+  NimfxTestIC *program = program_new ();
+
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_BackSpace, 0));
+  nimfx_test_ic_type (program, "gk");
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_BackSpace, 0));
+  g_assert_cmpstr (program->preedit, ==, "ㅎ");
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_BackSpace, 0));
+  g_assert_cmpstr (program->preedit, ==, "");
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_BackSpace, 0));
+
+  /* The new line comes after the text. */
+  nimfx_test_ic_type (program, "gk");
+  g_string_truncate (program->log, 0);
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Return, 0));
+  nimfx_test_ic_assert_log (program, "commit(하) preedit(,0) end");
+
+  /* Shift comes before each double consonant. */
+  nimfx_test_ic_type (program, "g");
+  g_string_truncate (program->log, 0);
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Shift_L, 0));
+  nimfx_test_ic_assert_log (program, "");
+
+  nimfx_test_ic_free (program);
 }
 
 static void
-test_type_module_init (G_GNUC_UNUSED TestTypeModule *self)
+test_double_consonant_rule (void)
 {
-}
+  NimfxTestIC *program = program_new ();
 
-static void
-test_type_module_class_init (TestTypeModuleClass *klass)
-{
-  GTypeModuleClass *module_class = G_TYPE_MODULE_CLASS (klass);
-  module_class->load = test_type_module_load;
-  module_class->unload = test_type_module_unload;
-}
-
-static gboolean
-send_key_state (NimfxEngine *engine, guint keyval, guint16 keycode, guint32 state)
-{
-  NimfxEvent event = {
-    .key = {
-      .type = NIMFX_EVENT_KEY_PRESS,
-      .state = state,
-      .keyval = keyval,
-      .hardware_keycode = keycode,
-    }
-  };
-  return NIMFX_ENGINE_GET_CLASS (engine)->filter_event (engine, NULL, &event);
-}
-
-static void
-send_key (NimfxEngine *engine, guint keyval, guint16 keycode)
-{
-  g_assert_true (send_key_state (engine, keyval, keycode, 0));
-}
-
-static void
-test_preedit_attr_uses_char_length (void)
-{
-  NimfxEngine *engine = g_object_new (module_get_type (), NULL);
-  NimfxEngineClass *klass = NIMFX_ENGINE_GET_CLASS (engine);
-
-  captured_clear ();
-
-  /* Type g (ㅎ), k (ㅏ), s (ㄴ) -> "한" (3 UTF-8 bytes, 1 character). */
-  send_key (engine, 'g', 42);
-  g_assert_cmpstr (captured.preedit, ==, "ㅎ");
-  g_assert_cmpuint (strlen (captured.preedit), ==, 3);
-  g_assert_nonnull (captured.attrs);
-  g_assert_nonnull (captured.attrs[0]);
-  g_assert_cmpuint (captured.attrs[0]->start_index, ==, 0);
-  g_assert_cmpuint (captured.attrs[0]->end_index, ==, 1);
-  g_assert_cmpint (captured.cursor_pos, ==, 1);
-
-  send_key (engine, 'k', 45);
-  send_key (engine, 's', 39);
-  g_assert_cmpstr (captured.preedit, ==, "한");
-  g_assert_cmpuint (strlen (captured.preedit), ==, 3);
-  g_assert_cmpuint (captured.attrs[0]->start_index, ==, 0);
-  g_assert_cmpuint (captured.attrs[0]->end_index, ==, 1);
-  g_assert_cmpint (captured.cursor_pos, ==, 1);
-
-  /* Reset clears preedit and updates end_index to 0. */
-  klass->reset (engine, NULL);
-  g_assert_cmpstr (captured.preedit, ==, "");
-  g_assert_cmpuint (captured.attrs[0]->start_index, ==, 0);
-  g_assert_cmpuint (captured.attrs[0]->end_index, ==, 0);
-  g_assert_cmpint (captured.cursor_pos, ==, 0);
-
-  captured_clear ();
-  g_object_unref (engine);
-}
-
-static void
-test_hanja_surrounding_oob (void)
-{
-  NimfxEngine *engine = g_object_new (module_get_type (), NULL);
-
-  captured_clear ();
-  captured.surrounding_available = TRUE;
-  captured.surrounding_text = g_strdup ("한글");
-  captured.surrounding_cursor = 10;
-  g_assert_false (send_key_state (engine, NIMFX_KEY_Hangul_Hanja, 0, 0));
-  g_assert_false (captured.candidate_visible);
-
-  g_free (captured.surrounding_text);
-  captured.surrounding_text = g_strdup ("\xff\xfe");
-  captured.surrounding_cursor = 1;
-  g_assert_false (send_key_state (engine, NIMFX_KEY_Hangul_Hanja, 0, 0));
-  g_assert_false (captured.candidate_visible);
-
-  captured_clear ();
-  g_object_unref (engine);
-}
-
-static void
-test_candidate_scrolled_bounds (void)
-{
-  NimfxEngine *engine = g_object_new (module_get_type (), NULL);
-  NimfxEngineClass *klass = NIMFX_ENGINE_GET_CLASS (engine);
-
-  captured_clear ();
-  /* With hanja_list == NULL this must return immediately. */
-  klass->candidate_scrolled (engine, NULL, 5.0);
-  g_assert_cmpint (captured.current_page, ==, 0);
-
-  /* 'r' (ㄱ, keycode 27) + Hangul_Hanja opens symbol candidates (>1 page). */
-  send_key (engine, 'r', 27);
-  send_key (engine, NIMFX_KEY_Hangul_Hanja, 0);
-  g_assert_true (captured.candidate_visible);
-  g_assert_cmpint (captured.n_pages, >, 1);
-
-  klass->candidate_scrolled (engine, NULL, 999.0);
-  g_assert_cmpint (captured.current_page, ==, captured.n_pages);
-
-  klass->candidate_scrolled (engine, NULL, 0.0);
-  g_assert_cmpint (captured.current_page, ==, 1);
-
-  klass->candidate_scrolled (engine, NULL, NAN);
-  g_assert_cmpint (captured.current_page, ==, 1);
-
-  klass->candidate_scrolled (engine, NULL, INFINITY);
-  g_assert_cmpint (captured.current_page, ==, captured.n_pages);
-
-  klass->candidate_scrolled (engine, NULL, -INFINITY);
-  g_assert_cmpint (captured.current_page, ==, 1);
-
-  klass->reset (engine, NULL);
-  captured_clear ();
-  g_object_unref (engine);
-}
-
-static void
-test_super_punctuation_passthrough (void)
-{
-  NimfxEngine *engine = g_object_new (module_get_type (), NULL);
-
-  captured_clear ();
-  g_assert_false (send_key_state (engine, '.', 60, NIMFX_SUPER_MASK));
-  g_assert_false (send_key_state (engine, '/', 61, NIMFX_SUPER_MASK));
-  g_assert_false (send_key_state (engine, '.', 60, NIMFX_MOD4_MASK));
-  g_assert_false (send_key_state (engine, '/', 61, NIMFX_MOD4_MASK));
-  g_assert_cmpint (captured.commit_count, ==, 0);
-
-  captured_clear ();
-  g_object_unref (engine);
-}
-
-static void
-test_leading_consonant_reentrant_reset (void)
-{
-  g_autoptr(GSettings) settings = g_settings_new ("org.nimfx.engines.nimfx-libhangul");
-  NimfxEngine *engine;
+  g_settings_set_boolean (settings, "double-consonant-rule", TRUE);
+  nimfx_test_ic_type (program, "rr");
+  g_assert_cmpstr (program->preedit, ==, "ㄲ");
+  nimfx_test_ic_reset (program);
+  g_string_truncate (program->log, 0);
 
   g_settings_set_boolean (settings, "double-consonant-rule", FALSE);
-  g_settings_set_boolean (settings, "ignore-reset-in-commit-cb", FALSE);
-  engine = g_object_new (module_get_type (), NULL);
+  nimfx_test_ic_type (program, "rr");
+  /* Qt clears the preedit on commit, even when the next letter is the same. */
+  nimfx_test_ic_assert_log (program, "start preedit(ㄱ,1) commit(ㄱ) preedit(ㄱ,1)");
+  g_assert_cmpstr (program->preedit, ==, "ㄱ");
+  nimfx_test_ic_type (program, "k");
+  g_assert_cmpstr (program->preedit, ==, "가");
+  g_settings_reset (settings, "double-consonant-rule");
 
-  captured_clear ();
-  send_key (engine, 'r', 27);
-  g_assert_cmpstr (captured.preedit, ==, "ㄱ");
+  nimfx_test_ic_free (program);
+}
 
-  captured.reset_on_commit = TRUE;
-  send_key (engine, 'r', 27);
-  g_assert_cmpint (captured.commit_count, ==, 1);
-  g_assert_cmpstr (captured.last_commit, ==, "ㄱ");
-  g_assert_false (captured.changed_while_inactive);
-  g_assert_true (captured.preedit_active);
-  g_assert_cmpstr (captured.preedit, ==, "ㄱ");
+/* A program that already runs gets a new layout too. */
+static void
+test_layout_changes (void)
+{
+  NimfxTestIC *program = program_new ();
 
-  NIMFX_ENGINE_GET_CLASS (engine)->reset (engine, NULL);
-  g_assert_cmpint (captured.commit_count, ==, 2);
-  g_assert_cmpstr (captured.last_commit, ==, "ㄱ");
-  g_assert_false (captured.preedit_active);
+  nimfx_test_ic_type (program, "k");
+  g_assert_cmpstr (program->preedit, ==, "ㅏ");
+  nimfx_test_ic_reset (program);
 
-  g_settings_set_boolean (settings, "ignore-reset-in-commit-cb", TRUE);
-  captured_clear ();
-  send_key (engine, 'r', 27);
-  captured.reset_on_commit = TRUE;
-  send_key (engine, 'r', 27);
-  g_assert_cmpint (captured.commit_count, ==, 1);
-  g_assert_cmpstr (captured.last_commit, ==, "ㄱ");
-  g_assert_false (captured.changed_while_inactive);
-  g_assert_cmpstr (captured.preedit, ==, "ㄱ");
+  nimfx_engine_set_method (nimfx_service_ic_get_engine (NIMFX_SERVICE_IC (program)), "3f");
+  nimfx_test_ic_type (program, "k");
+  g_assert_cmpstr (program->preedit, ==, "ㄱ");
+  g_settings_reset (settings, "get-method-infos");
 
-  NIMFX_ENGINE_GET_CLASS (engine)->reset (engine, NULL);
-  captured_clear ();
-  g_object_unref (engine);
+  nimfx_test_ic_free (program);
+}
+
+static void
+test_hanja_replaces_the_composition (void)
+{
+  NimfxTestIC *program = program_new ();
+
+  nimfx_test_ic_type (program, "gks");
+  g_string_truncate (program->log, 0);
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Hangul_Hanja, 0));
+  g_assert_cmpuint (count_candidates (program), >, 1);
+  g_assert_cmpint (nimfx_candidates_get_selected (get_candidates (program)), ==, 0);
+
+  g_autofree gchar *second   = g_strdup (nimfx_candidates_get_text (get_candidates (program), 1));
+  g_autofree gchar *expected = g_strdup_printf ("commit(%s) preedit(,0) end", second);
+
+  /* No other key reaches the program or the composition. */
+  g_assert_true (nimfx_test_ic_press (program, 'k', 0));
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Down, 0));
+  g_assert_cmpint (nimfx_candidates_get_selected (get_candidates (program)), ==, 1);
+  nimfx_test_ic_assert_log (program, "");
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Return, 0));
+  nimfx_test_ic_assert_log (program, expected);
+  g_assert_cmpuint (count_candidates (program), ==, 0);
+
+  /* The same with a digit */
+  nimfx_test_ic_type (program, "gks");
+  nimfx_test_ic_press (program, NIMFX_KEY_Hangul_Hanja, 0);
+  g_string_truncate (program->log, 0);
+  g_assert_true (nimfx_test_ic_press (program, '2', 0));
+  nimfx_test_ic_assert_log (program, expected);
+
+  /* Escape and the Hanja key close the list, and the syllable stays. */
+  nimfx_test_ic_type (program, "gks");
+  nimfx_test_ic_press (program, NIMFX_KEY_Hangul_Hanja, 0);
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Escape, 0));
+  g_assert_cmpuint (count_candidates (program), ==, 0);
+  nimfx_test_ic_press (program, NIMFX_KEY_Hangul_Hanja, 0);
+  g_assert_cmpuint (count_candidates (program), >, 1);
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Hangul_Hanja, 0));
+  g_assert_cmpuint (count_candidates (program), ==, 0);
+  g_assert_cmpstr (program->preedit, ==, "한");
+
+  nimfx_test_ic_free (program);
+}
+
+static void
+test_hanja_replaces_the_previous_character (void)
+{
+  NimfxTestIC    *program = program_new ();
+  NimfxServiceIC *ic      = NIMFX_SERVICE_IC (program);
+  NimfxEvent      hanja   = { .key = { NIMFX_EVENT_KEY_PRESS, 0, NIMFX_KEY_Hangul_Hanja, 0 } };
+  NimfxEvent      letter  = { .key = { NIMFX_EVENT_KEY_PRESS, 0, 'g', 42 } };
+
+  /* Programs are asked for their text only when it is needed. */
+  g_assert_true (nimfx_service_ic_needs_surrounding (ic, &hanja));
+  g_assert_false (nimfx_service_ic_needs_surrounding (ic, &letter));
+
+  nimfx_service_ic_set_surrounding (ic, "대한", -1, 2);
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Hangul_Hanja, 0));
+  g_assert_false (nimfx_service_ic_needs_surrounding (ic, &hanja));
+
+  g_autofree gchar *first    = g_strdup (nimfx_candidates_get_text (get_candidates (program), 0));
+  g_autofree gchar *expected = g_strdup_printf ("delete(-1,1) commit(%s)", first);
+
+  nimfx_test_ic_press (program, '1', 0);
+  nimfx_test_ic_assert_log (program, expected);
+
+  nimfx_test_ic_type (program, "g");
+  g_assert_false (nimfx_service_ic_needs_surrounding (ic, &hanja));
+  nimfx_test_ic_reset (program);
+
+  /* Nothing to replace */
+  nimfx_service_ic_set_surrounding (ic, "한글", -1, 0);
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Hangul_Hanja, 0));
+  nimfx_service_ic_set_surrounding (ic, "\xff\xfe", -1, 1);
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Hangul_Hanja, 0));
+  nimfx_service_ic_set_surrounding (ic, NULL, 0, 0);
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Hangul_Hanja, 0));
+  g_assert_cmpuint (count_candidates (program), ==, 0);
+
+  nimfx_test_ic_free (program);
+}
+
+static void
+test_pages (void)
+{
+  NimfxTestIC     *program    = program_new ();
+  NimfxServiceIC  *ic         = NIMFX_SERVICE_IC (program);
+  NimfxCandidates *candidates = get_candidates (program);
+
+  /* Without a list there are no pages. */
+  nimfx_service_ic_go_to_page (ic, 5);
+  g_assert_cmpuint (nimfx_candidates_get_length (candidates), ==, 0);
+
+  nimfx_test_ic_type (program, "r");
+  nimfx_test_ic_press (program, NIMFX_KEY_Hangul_Hanja, 0);
+
+  guint n_pages = nimfx_candidates_get_n_pages (candidates);
+
+  g_assert_cmpuint (n_pages, >, 1);
+  g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, 1);
+
+  nimfx_service_ic_go_to_page (ic, 999);
+  g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, n_pages);
+  nimfx_service_ic_go_to_page (ic, 0);
+  g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, 1);
+  nimfx_service_ic_go_to_page (ic, G_MAXUINT);
+  g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, n_pages);
+
+  /* The keys stop at both ends. */
+  nimfx_test_ic_press (program, NIMFX_KEY_Page_Down, 0);
+  g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, n_pages);
+  g_assert_cmpint (nimfx_candidates_get_selected (candidates), ==,
+                   nimfx_candidates_get_length (candidates) - 1);
+  nimfx_test_ic_press (program, NIMFX_KEY_Home, 0);
+  nimfx_test_ic_press (program, NIMFX_KEY_Up, 0);
+  g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, 1);
+  g_assert_cmpint (nimfx_candidates_get_selected (candidates), ==, 0);
+
+  /* Down on the last item goes to the next page, and Up comes back. */
+  for (guint i = 0; i < nimfx_candidates_get_page_size (candidates); i++)
+    nimfx_test_ic_press (program, NIMFX_KEY_Down, 0);
+  g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, 2);
+  g_assert_cmpint (nimfx_candidates_get_selected (candidates), ==, 0);
+  nimfx_test_ic_press (program, NIMFX_KEY_Up, 0);
+  g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, 1);
+  g_assert_cmpint (nimfx_candidates_get_selected (candidates), ==,
+                   nimfx_candidates_get_length (candidates) - 1);
+
+  nimfx_test_ic_free (program);
+}
+
+/* The popup shows what a program without preedit support cannot show. */
+static void
+test_popup_text (void)
+{
+  NimfxTestIC    *program = program_new ();
+  NimfxServiceIC *ic      = NIMFX_SERVICE_IC (program);
+  gint            cursor_pos;
+
+  nimfx_test_ic_type (program, "gk");
+  g_assert_null (nimfx_service_ic_get_popup_text (ic, &cursor_pos));
+  nimfx_service_ic_set_use_preedit (ic, FALSE);
+  g_assert_cmpstr (nimfx_service_ic_get_popup_text (ic, &cursor_pos), ==, "하");
+  g_assert_cmpint (cursor_pos, ==, 1);
+  g_assert_cmpstr (program->preedit, ==, "");
+  nimfx_test_ic_reset (program);
+  g_assert_null (nimfx_service_ic_get_popup_text (ic, &cursor_pos));
+  g_assert_cmpstr (program->text->str, ==, "하");
+
+  nimfx_test_ic_free (program);
 }
 
 int
 main (int argc, char **argv)
 {
-  g_autofree gchar *schema_dir = g_dir_make_tmp ("nimfx-test-libhangul-XXXXXX", NULL);
-  g_assert_nonnull (schema_dir);
-
-  gchar *compile_argv[] = {
-    "glib-compile-schemas",
-    "--targetdir", schema_dir,
-    SCHEMA_SRCDIR,
-    NULL
-  };
-  gint exit_status = 0;
-  g_assert_true (g_spawn_sync (NULL, compile_argv, NULL, G_SPAWN_SEARCH_PATH,
-                               NULL, NULL, NULL, NULL, &exit_status, NULL));
-  g_assert_cmpint (exit_status, ==, 0);
-
-  g_setenv ("GSETTINGS_SCHEMA_DIR", schema_dir, TRUE);
-  g_setenv ("GSETTINGS_BACKEND", "memory", TRUE);
-
-  GTypeModule *module = g_object_new (test_type_module_get_type (), NULL);
-  g_assert_true (g_type_module_use (module));
+  gchar *schemas = nimfx_test_use_schemas (SCHEMA_SRCDIR);
 
   g_test_init (&argc, &argv, NULL);
-  g_test_add_func ("/libhangul/preedit-attr-char-length",
-                   test_preedit_attr_uses_char_length);
-  g_test_add_func ("/libhangul/hanja-surrounding-oob",
-                   test_hanja_surrounding_oob);
-  g_test_add_func ("/libhangul/candidate-scrolled-bounds",
-                   test_candidate_scrolled_bounds);
-  g_test_add_func ("/libhangul/super-punctuation-passthrough",
-                   test_super_punctuation_passthrough);
-  g_test_add_func ("/libhangul/leading-consonant-reentrant-reset",
-                   test_leading_consonant_reentrant_reset);
-  gint status = g_test_run ();
+  settings = g_settings_new ("org.nimfx.engines.nimfx-libhangul");
 
-  g_autofree gchar *compiled = g_build_filename (schema_dir, "gschemas.compiled", NULL);
-  g_unlink (compiled);
-  g_rmdir (schema_dir);
+  NimfxEngineClass *class =
+    g_type_class_ref (nimfx_test_register_engine (module_register_type, module_get_type));
+
+  class->load (settings);
+  g_test_add_func ("/libhangul/compose", test_compose);
+  g_test_add_func ("/libhangul/preedit-counts-characters", test_preedit_counts_characters);
+  g_test_add_func ("/libhangul/programs-are-independent", test_programs_are_independent);
+  g_test_add_func ("/libhangul/delimiter-joins-the-syllable", test_delimiter_joins_the_syllable);
+  g_test_add_func ("/libhangul/shortcuts-reach-the-program", test_shortcuts_reach_the_program);
+  g_test_add_func ("/libhangul/editing-keys", test_editing_keys);
+  g_test_add_func ("/libhangul/double-consonant-rule", test_double_consonant_rule);
+  g_test_add_func ("/libhangul/layout-changes", test_layout_changes);
+  g_test_add_func ("/libhangul/hanja/composition", test_hanja_replaces_the_composition);
+  g_test_add_func ("/libhangul/hanja/previous-character",
+                   test_hanja_replaces_the_previous_character);
+  g_test_add_func ("/libhangul/hanja/pages", test_pages);
+  g_test_add_func ("/libhangul/popup-text", test_popup_text);
+
+  int status = g_test_run ();
+
+  class->unload ();
+  g_type_class_unref (class);
+  g_object_unref (settings);
+  nimfx_test_remove_schemas (schemas);
+
   return status;
 }

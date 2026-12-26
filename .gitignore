@@ -14,6 +14,7 @@ configure~
 *.o
 # libtool wrapper scripts (auto-generated)
 /bin/nimfx/nimfx
+/bin/nimfx-doctor/nimfx-doctor
 /bin/nimfx-settings/nimfx-settings
 libtool
 m4/
@@ -36,12 +37,9 @@ virtual-keyboard-unstable-v1-protocol.c
 virtual-keyboard-unstable-v1-server-protocol.h
 nimfx-enum-types.c
 nimfx-enum-types-private.h
-nimfx-marshalers.c
-nimfx-marshalers-private.h
-nimfx-message-enum-types.c
-nimfx-message-enum-types-private.h
 nimfx.pc
-nimfx-settings-autostart.desktop
+nimfx-server.pc
+nimfx-autostart.desktop
 nimfx-settings.desktop
 po/nimfx.pot
 POTFILES
@@ -57,13 +55,6 @@ data/icons/32x32/
 data/icons/48x48/
 data/icons/96x96/
 data/icons/256x256/
-modules/engines/nimfx-m17n/icons/16x16/
-modules/engines/nimfx-m17n/icons/22x22/
-modules/engines/nimfx-m17n/icons/24x24/
-modules/engines/nimfx-m17n/icons/32x32/
-modules/engines/nimfx-m17n/icons/48x48/
-modules/engines/nimfx-m17n/icons/96x96/
-modules/engines/nimfx-m17n/icons/256x256/
 po/Makevars.template
 po/Rules-quot
 po/boldquot.sed
@@ -79,15 +70,24 @@ po/stamp-po
 tags
 # docs
 gtk-doc.make
-docs/*
 docs/html/
 docs/xml/
-!docs/memory-safety.md
+docs/nimfx-decl.txt
+docs/nimfx-decl-list.txt
+docs/nimfx-undeclared.txt
+docs/nimfx-undocumented.txt
+docs/nimfx-unused.txt
+docs/nimfx-scan*
+docs/nimfx.args
+docs/nimfx.hierarchy
+docs/nimfx.interfaces
+docs/nimfx.prerequisites
+docs/nimfx.signals
+docs/nimfx.types
 # tests
 test-*.log
 test-*.trs
 test-suite.log
-test-nimfx-m17n
 test-nimfx-mozc
 test-nimfx-libhangul
 test-nimfx-rime
@@ -101,15 +101,19 @@ test-qt6-text
 test-wayland-ic
 test-xim-feedback
 test-xim-imdkit
+test-xim
 test-indicator-menu
-test-candidate-position
-test-popup
-test-preedit-position
+test-popup-position
+test-popup-window
 test-nim-ic
+test-nimfx-doctor
+test-nimfx-login
 test-nimfx-settings
-/libnimfx/test-memory
+test-nimfx-settings-status
 /libnimfx/test-im
-/libnimfx/test-engine
+/libnimfx/test-keys
+/libnimfx/test-protocol
+/libnimfx-server/test-server
 /tests/gtk4-im-test/gtk4-im-test
 # vscode
 .vscode/
@@ -127,7 +131,6 @@ debian/autoreconf.after
 debian/tmp/
 debian/.debhelper/
 debian/nimfx/
-debian/nimfx-i18n/
 debian/qt6-base-abi-dummy/
 # build output files
 *.deb
@@ -141,8 +144,6 @@ debian/qt6-base-abi-dummy/
 
 # Package distribution directory
 dist/
-bin/nimfx-settings/nimfx-settings
-!docs/nimfx-ko.png
 
 # Crash dumps
 core.[0-9]*

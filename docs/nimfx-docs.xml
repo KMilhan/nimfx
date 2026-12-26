@@ -9,36 +9,30 @@
 <book id="index">
   <bookinfo>
     <title>Nimfx Reference Manual</title>
-    <releaseinfo>
-      for &package_string;.
-      The latest version of this documentation can be found on-line at
-      <ulink role="online-location" url="https://nimf-i18n.gitlab.io/reference/">https://nimf-i18n.gitlab.io/reference/</ulink>.
-    </releaseinfo>
+    <releaseinfo>for &package_string;.</releaseinfo>
   </bookinfo>
 
   <part id="libnimfx-api">
-    <title>libnimfx API</title>
+    <title>libnimfx, for programs</title>
     <xi:include href="xml/nimfx-im.xml"/>
     <xi:include href="xml/nimfx-events.xml"/>
     <xi:include href="xml/nimfx-key-syms.xml"/>
     <xi:include href="xml/nimfx-types.xml"/>
-    <xi:include href="xml/nimfx-server.xml"/>
     <xi:include href="xml/nimfx-utils.xml"/>
-    <chapter id="interfaces">
-      <title>Interfaces</title>
-      <xi:include href="xml/nimfx-candidatable.xml"/>
-      <xi:include href="xml/nimfx-preeditable.xml"/>
-    </chapter>
-    <chapter id="abstract-classes">
-      <title>Abstract Classes</title>
-      <xi:include href="xml/nimfx-engine.xml"/>
-      <xi:include href="xml/nimfx-service.xml"/>
-      <xi:include href="xml/nimfx-service-ic.xml"/>
-    </chapter>
+  </part>
+  <part id="libnimfx-server-api">
+    <title>libnimfx-server, for engines and services</title>
+    <xi:include href="xml/nimfx-engine.xml"/>
+    <xi:include href="xml/nimfx-candidates.xml"/>
+    <xi:include href="xml/nimfx-service.xml"/>
+    <xi:include href="xml/nimfx-service-ic.xml"/>
+    <xi:include href="xml/nimfx-popup.xml"/>
+    <xi:include href="xml/nimfx-server.xml"/>
   </part>
   <part id="executables">
     <title>Executables</title>
     <xi:include href="xml/nimfx.xml"/>
+    <xi:include href="xml/nimfx-doctor.xml"/>
     <xi:include href="xml/nimfx-settings.xml"/>
   </part>
   <chapter id="object-tree">

@@ -13,22 +13,23 @@ libnimfx_nim_la_SOURCES = \
 libnimfx_nim_la_CFLAGS = \
 	$(EXTRA_CFLAGS) \
 	-I$(top_srcdir)/libnimfx \
+	-I$(top_srcdir)/libnimfx-server \
 	-DG_LOG_DOMAIN=\"nimfx\" \
 	$(NIMFX_NIM_DEPS_CFLAGS)
 
 libnimfx_nim_la_LDFLAGS = -avoid-version -module $(NIMFX_NIM_DEPS_LIBS)
-libnimfx_nim_la_LIBADD  = $(top_builddir)/libnimfx/libnimfx.la
+libnimfx_nim_la_LIBADD  = $(top_builddir)/libnimfx/libnimfx-protocol.la $(top_builddir)/libnimfx-server/libnimfx-server.la $(top_builddir)/libnimfx/libnimfx.la
 
 check_PROGRAMS = test-nim-ic
 TESTS = $(check_PROGRAMS)
 test_nim_ic_SOURCES = test-nim-ic.c nimfx-nim-ic.c nimfx-connection.c
 test_nim_ic_CFLAGS = \
-	$(EXTRA_CFLAGS) \
-	-I$(top_srcdir)/libnimfx \
-	-I$(top_builddir)/libnimfx \
-	-DG_LOG_DOMAIN=\"nimfx\" \
-	$(NIMFX_NIM_DEPS_CFLAGS)
-test_nim_ic_LDADD = $(top_builddir)/libnimfx/libnimfx.la $(NIMFX_NIM_DEPS_LIBS)
+	$(libnimfx_nim_la_CFLAGS) \
+	-DSCHEMA_SRCDIR=\"$(abs_top_srcdir)/libnimfx-server\"
+test_nim_ic_LDADD = \
+	$(top_builddir)/libnimfx/libnimfx-protocol.la \
+	$(top_builddir)/libnimfx-server/libnimfx-server-private.la \
+	$(NIMFX_NIM_DEPS_LIBS)
 
 DISTCLEANFILES = Makefile.in
 

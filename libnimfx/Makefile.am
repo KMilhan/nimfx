@@ -3,95 +3,57 @@ lib_LTLIBRARIES = libnimfx.la
 # The server and nimfx-doctor speak the protocol too, but other programs must not.
 noinst_LTLIBRARIES = libnimfx-protocol.la
 
+BUILT_SOURCES = \
+	nimfx-enum-types.c \
+	nimfx-enum-types-private.h \
+	$(NULL)
+
 libnimfx_protocol_la_SOURCES = \
 	nimfx-protocol.c \
 	nimfx-protocol-private.h \
 	$(NULL)
-libnimfx_protocol_la_CFLAGS = -fvisibility=hidden $(libnimfx_la_CFLAGS)
-
-BUILT_SOURCES = \
-	nimfx-enum-types.c \
-	nimfx-enum-types-private.h \
-	nimfx-marshalers.c \
-	nimfx-marshalers-private.h \
-	nimfx-message-enum-types-private.h \
-	nimfx-message-enum-types.c \
-	$(NULL)
+libnimfx_protocol_la_CFLAGS = $(libnimfx_la_CFLAGS)
 
 libnimfx_la_SOURCES = \
 	nimfx.h \
-	nimfx-candidatable.c \
-	nimfx-candidatable.h \
-	nimfx-engine.c \
-	nimfx-engine.h \
 	nimfx-events.c \
 	nimfx-events.h \
+	nimfx-gnome-private.h \
 	nimfx-im.c \
 	nimfx-im.h \
 	nimfx-key-syms.h \
 	nimfx-macros.h \
-	nimfx-message.c \
-	nimfx-message-private.h \
-	nimfx-module.c \
-	nimfx-module-private.h \
-	nimfx-preeditable.c \
-	nimfx-preeditable.h \
 	nimfx-profile.c \
 	nimfx-profile-private.h \
-	nimfx-server.c \
-	nimfx-server.h \
-	nimfx-server-private.h \
-	nimfx-service.c \
-	nimfx-service.h \
-	nimfx-service-ic.c \
-	nimfx-service-ic.h \
-	nimfx-service-ic-private.h \
 	nimfx-types.c \
 	nimfx-types.h \
 	nimfx-utils.c \
 	nimfx-utils.h \
-	nimfx-utils-private.h \
 	nimfx-xkb-private.h \
 	$(BUILT_SOURCES) \
 	$(NULL)
 
 libnimfx_la_CFLAGS = \
 	$(EXTRA_CFLAGS) \
+	-fvisibility=hidden \
 	-I$(top_srcdir)/libnimfx \
 	-DNIMFX_COMPILATION \
 	-DG_LOG_DOMAIN=\"nimfx\" \
-	-DNIMFX_MODULE_DIR=\"$(libdir)/nimfx/modules\" \
-	-DNIMFX_SERVICE_MODULE_DIR=\"$(libdir)/nimfx/modules/services\" \
 	$(LIBNIMFX_DEPS_CFLAGS)
 
-libnimfx_la_LDFLAGS = -version-info $(LIBNIMFX_LT_VERSION) $(LIBNIMFX_DEPS_LIBS)
+libnimfx_la_LDFLAGS = -version-info $(LIBNIMFX_LT_VERSION)
+libnimfx_la_LIBADD  = libnimfx-protocol.la $(LIBNIMFX_DEPS_LIBS)
 
 nimfxincludedir = $(includedir)/nimfx
 nimfxinclude_HEADERS = \
 	nimfx.h \
-	nimfx-candidatable.h \
-	nimfx-engine.h \
 	nimfx-events.h \
 	nimfx-im.h \
 	nimfx-key-syms.h \
 	nimfx-macros.h \
-	nimfx-preeditable.h \
-	nimfx-server.h \
-	nimfx-service.h \
-	nimfx-service-ic.h \
 	nimfx-types.h \
 	nimfx-utils.h \
 	$(NULL)
-
-nimfx-marshalers-private.h: nimfx-marshalers.list
-	$(AM_V_GEN) glib-genmarshal --prefix=nimfx_cclosure_marshal \
-	                            --header nimfx-marshalers.list \
-	                            > nimfx-marshalers-private.h
-
-nimfx-marshalers.c: nimfx-marshalers.list
-	$(AM_V_GEN) glib-genmarshal --prefix=nimfx_cclosure_marshal \
-	                            --body nimfx-marshalers.list \
-	                            > nimfx-marshalers.c
 
 nimfx-enum-types-private.h: nimfx-key-syms.h \
 	                          nimfx-types.h \
@@ -109,52 +71,37 @@ nimfx-enum-types.c: nimfx-key-syms.h \
 	                           nimfx-key-syms.h nimfx-types.h \
 	                         > nimfx-enum-types.c
 
-nimfx-message-enum-types-private.h: \
-	nimfx-message-private.h \
-	nimfx-message-enum-types-private.h.template
-	$(AM_V_GEN) glib-mkenums \
-		--identifier-prefix Nimfx \
-		--template nimfx-message-enum-types-private.h.template \
-		nimfx-message-private.h > nimfx-message-enum-types-private.h
-
-nimfx-message-enum-types.c: nimfx-message.c nimfx-enum-types.c.template
-	$(AM_V_GEN) glib-mkenums \
-		--identifier-prefix Nimfx \
-		--template nimfx-message-enum-types.c.template \
-		nimfx-message-private.h > nimfx-message-enum-types.c
-
 pkgconfigdir = $(libdir)/pkgconfig
 pkgconfig_DATA = nimfx.pc
 
-gsettings_SCHEMAS = org.nimfx.gschema.xml
-@GSETTINGS_RULES@
+EXTRA_DIST = nimfx.pc.in libnimfx.symbols \
+	nimfx-enum-types-private.h.template nimfx-enum-types.c.template
 
-EXTRA_DIST = nimfx.pc.in
+# libnimfx.symbols lists what programs can use. The test fails if the library
+# exports anything else.
+TEST_EXTENSIONS = .symbols
+SYMBOLS_LOG_COMPILER = $(top_srcdir)/tests/check-symbols.sh
 
-check_PROGRAMS = test-keys test-protocol test-memory test-im test-engine
-TESTS = $(check_PROGRAMS)
+# The tests of the client modules use these too.
+noinst_HEADERS = nimfx-test-schemas.h nimfx-test-server.h
+
+check_PROGRAMS = test-keys test-protocol test-im
+TESTS = $(check_PROGRAMS) libnimfx.symbols
 test_keys_SOURCES = test-keys.c
 test_keys_CFLAGS = $(libnimfx_la_CFLAGS)
 test_keys_LDADD = libnimfx.la $(LIBNIMFX_DEPS_LIBS)
 test_protocol_SOURCES = test-protocol.c
 test_protocol_CFLAGS = $(libnimfx_la_CFLAGS)
 test_protocol_LDADD = libnimfx-protocol.la libnimfx.la $(LIBNIMFX_DEPS_LIBS)
-test_memory_SOURCES = test-memory.c
-test_memory_CFLAGS = $(libnimfx_la_CFLAGS) -I$(top_builddir)/libnimfx
-test_memory_LDADD = libnimfx.la $(LIBNIMFX_DEPS_LIBS)
 test_im_SOURCES = test-im.c
-test_im_CFLAGS = $(libnimfx_la_CFLAGS) -I$(top_builddir)/libnimfx
-test_im_LDADD = libnimfx.la $(LIBNIMFX_DEPS_LIBS)
-test_engine_SOURCES = test-engine.c
-test_engine_CFLAGS = $(libnimfx_la_CFLAGS) -I$(top_builddir)/libnimfx
-test_engine_LDADD = libnimfx.la $(LIBNIMFX_DEPS_LIBS)
+test_im_CFLAGS = $(libnimfx_la_CFLAGS)
+test_im_LDADD = libnimfx-protocol.la libnimfx.la $(LIBNIMFX_DEPS_LIBS)
 
 install-data-hook:
 	rm -f $(DESTDIR)$(libdir)/libnimfx.la
 
 uninstall-hook:
-	-rm    -f $(DESTDIR)$(libdir)/libnimfx.so*
-	-rmdir -p $(DESTDIR)$(libdir)/nimfx
+	-rm    -f $(DESTDIR)$(libdir)/libnimfx.so $(DESTDIR)$(libdir)/libnimfx.so.2 $(DESTDIR)$(libdir)/libnimfx.so.2.*
 	-rmdir -p $(DESTDIR)$(nimfxincludedir)
 
 CLEANFILES = $(BUILT_SOURCES)

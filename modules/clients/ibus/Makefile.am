@@ -8,7 +8,7 @@ TESTS = $(check_PROGRAMS)
 test_ibus_preedit_SOURCES = test-ibus-preedit.c nimfx-ibus-preedit.h
 test_ibus_preedit_CFLAGS = $(EXTRA_CFLAGS)
 test_ibus_preedit_CPPFLAGS = $(IM_NIMFX_IBUS_DEPS_CFLAGS) -I$(top_srcdir)/libnimfx -I$(top_builddir)/libnimfx
-test_ibus_preedit_LDADD = $(top_builddir)/libnimfx/libnimfx.la $(IM_NIMFX_IBUS_DEPS_LIBS)
+test_ibus_preedit_LDADD = $(top_builddir)/libnimfx/libnimfx-protocol.la $(top_builddir)/libnimfx/libnimfx.la $(IM_NIMFX_IBUS_DEPS_LIBS)
 
 componentdir = $(datadir)/ibus/component
 nodist_component_DATA = nimfx.xml

@@ -20,450 +20,330 @@
  */
 
 #include "nimfx-xim.h"
+#include <string.h>
+#include <X11/XKBlib.h>
 #include "IMdkit/i18nMethod.h"
 #include "IMdkit/i18nX.h"
 #include "IMdkit/XimFunc.h"
 
 G_DEFINE_DYNAMIC_TYPE (NimfxXim, nimfx_xim, NIMFX_TYPE_SERVICE);
 
-static void
-nimfx_xim_change_engine (NimfxService *service,
-                         const gchar *engine_id,
-                         const gchar *method_id)
+static NimfxXimIC *
+get_ic (NimfxXim *xim,
+        guint16   icid)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxXim       *xim = NIMFX_XIM (service);
-  NimfxServiceIC *ic;
-
-  ic = g_hash_table_lookup (xim->ics,
-                            GUINT_TO_POINTER (xim->last_focused_icid));
-  if (ic)
-    nimfx_service_ic_change_engine (ic, engine_id, method_id);
+  return g_hash_table_lookup (xim->ics, GUINT_TO_POINTER (icid));
 }
 
-static void
-nimfx_xim_change_engine_by_id (NimfxService *service,
-                               const gchar *engine_id)
+/* The values come from the program and can have a wrong size. */
+static gboolean
+read_value (const XICAttribute *attribute,
+            gpointer            value,
+            gsize               size)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
+  if (attribute->value == NULL || attribute->value_length < (gint) size)
+    return FALSE;
 
-  NimfxXim       *xim = NIMFX_XIM (service);
-  NimfxServiceIC *ic;
+  memcpy (value, attribute->value, size);
 
-  ic = g_hash_table_lookup (xim->ics,
-                            GUINT_TO_POINTER (xim->last_focused_icid));
-  if (ic)
-    nimfx_service_ic_change_engine_by_id (ic, engine_id);
+  return TRUE;
 }
 
-static int nimfx_xim_set_ic_values (NimfxXim         *xim,
-                                    IMChangeICStruct *data)
+static gboolean
+nimfx_xim_set_ic_values (NimfxXim         *xim,
+                         IMChangeICStruct *data)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxServiceIC *ic;
-  NimfxXimIC     *xic;
-  CARD16 i;
+  NimfxXimIC *xic = get_ic (xim, data->icid);
 
-  ic = g_hash_table_lookup (xim->ics, GUINT_TO_POINTER (data->icid));
-  if (ic == NULL)
-    return False;
-  xic = NIMFX_XIM_IC (ic);
+  if (xic == NULL)
+    return FALSE;
 
-  for (i = 0; i < data->ic_attr_num; i++)
+  for (gint i = 0; i < data->ic_attr_num; i++)
   {
-    if (data->ic_attr[i].value == NULL ||
-        data->ic_attr[i].value_length < (int) sizeof (CARD32))
-      return False;
-    if (!g_strcmp0 (XNInputStyle, data->ic_attr[i].name))
-    {
-      CARD32 style;
-      memcpy (&style, data->ic_attr[i].value, sizeof style);
-      xic->input_style = style;
-      nimfx_service_ic_set_use_preedit (ic, !!(xic->input_style & XIMPreeditCallbacks));
-    }
-    else if (!g_strcmp0 (XNClientWindow, data->ic_attr[i].name))
-    {
-      CARD32 window;
-      memcpy (&window, data->ic_attr[i].value, sizeof window);
-      xic->client_window = window;
-    }
-    else if (!g_strcmp0 (XNFocusWindow, data->ic_attr[i].name))
-    {
-      CARD32 window;
-      memcpy (&window, data->ic_attr[i].value, sizeof window);
-      xic->focus_window = window;
-    }
+    const gchar *name = data->ic_attr[i].name;
+    CARD32       value;
+
+    if (!read_value (&data->ic_attr[i], &value, sizeof value))
+      return FALSE;
+
+    if (g_strcmp0 (name, XNInputStyle) == 0)
+      nimfx_service_ic_set_use_preedit (NIMFX_SERVICE_IC (xic), !!(value & XIMPreeditCallbacks));
+    else if (g_strcmp0 (name, XNClientWindow) == 0)
+      xic->client_window = value;
+    else if (g_strcmp0 (name, XNFocusWindow) == 0)
+      xic->focus_window = value;
     else
-    {
-      g_warning (G_STRLOC ": %s %s", G_STRFUNC, data->ic_attr[i].name);
-    }
+      g_debug (G_STRLOC ": %s: %s is ignored", G_STRFUNC, name);
   }
 
-  for (i = 0; i < data->preedit_attr_num; i++)
+  for (gint i = 0; i < data->preedit_attr_num; i++)
   {
-    if (g_strcmp0 (XNPreeditState, data->preedit_attr[i].name) == 0)
+    const gchar *name = data->preedit_attr[i].name;
+
+    if (g_strcmp0 (name, XNPreeditState) == 0)
     {
       CARD32 state;
-      if (data->preedit_attr[i].value == NULL ||
-          data->preedit_attr[i].value_length < (int) sizeof state)
-        return False;
-      memcpy (&state, data->preedit_attr[i].value, sizeof state);
-      switch (state)
-      {
-        case XIMPreeditEnable:
-          nimfx_service_ic_set_use_preedit (ic, TRUE);
-          break;
-        case XIMPreeditDisable:
-          nimfx_service_ic_set_use_preedit (ic, FALSE);
-          break;
-        case XIMPreeditUnKnown:
-          break;
-        default:
-          g_warning (G_STRLOC ": %s: XIMPreeditState: %u is ignored",
-                     G_STRFUNC, state);
-          break;
-      }
+
+      if (!read_value (&data->preedit_attr[i], &state, sizeof state))
+        return FALSE;
+
+      if (state == XIMPreeditEnable || state == XIMPreeditDisable)
+        nimfx_service_ic_set_use_preedit (NIMFX_SERVICE_IC (xic), state == XIMPreeditEnable);
     }
-    else if (g_strcmp0 (XNSpotLocation, data->preedit_attr[i].name) == 0)
+    else if (g_strcmp0 (name, XNSpotLocation) == 0)
     {
-      XPoint point;
-      if (data->preedit_attr[i].value == NULL ||
-          data->preedit_attr[i].value_length < (int) sizeof point)
-        return False;
-      memcpy (&point, data->preedit_attr[i].value, sizeof point);
-      nimfx_xim_ic_set_cursor_location (xic, point.x, point.y);
-      NimfxServer      *server      = nimfx_server_get_default ();
-      NimfxPreeditable *preeditable = nimfx_server_get_preeditable (server);
-      if (preeditable != NULL && nimfx_preeditable_is_visible (preeditable))
-        nimfx_preeditable_show (preeditable);
+      if (!read_value (&data->preedit_attr[i], &xic->spot, sizeof xic->spot))
+        return FALSE;
+
+      xic->has_spot = TRUE;
     }
     else
     {
-      g_critical (G_STRLOC ": %s: %s is ignored",
-                  G_STRFUNC, data->preedit_attr[i].name);
+      g_debug (G_STRLOC ": %s: %s is ignored", G_STRFUNC, name);
     }
   }
 
-  for (i = 0; i < data->status_attr_num; i++)
-  {
-    g_critical (G_STRLOC ": %s: %s is ignored",
-                G_STRFUNC, data->status_attr[i].name);
-  }
+  /* The window or the spot can be a new one. */
+  nimfx_xim_ic_update_cursor_location (xic);
 
-  return 1;
+  return TRUE;
 }
 
-static int nimfx_xim_create_ic (NimfxXim         *xim,
-                                IMChangeICStruct *data)
+static gboolean
+nimfx_xim_create_ic (NimfxXim         *xim,
+                     IMChangeICStruct *data)
 {
-  g_debug (G_STRLOC ": %s, data->connect_id: %d", G_STRFUNC, data->connect_id);
+  g_debug (G_STRLOC ": %s: connect_id: %d", G_STRFUNC, data->connect_id);
 
-  NimfxXimIC *xic;
-  gboolean    created = FALSE;
-  xic = g_hash_table_lookup (xim->ics, GUINT_TO_POINTER (data->icid));
+  if (g_hash_table_size (xim->ics) >= G_MAXUINT16)
+    return FALSE;
 
-  if (!xic)
-  {
-    guint16 icid;
+  do
+    data->icid = xim->next_icid++;
+  while (data->icid == 0 || get_ic (xim, data->icid));
 
-    if (g_hash_table_size (xim->ics) >= G_MAXUINT16)
-      return 0;
+  g_hash_table_insert (xim->ics, GUINT_TO_POINTER (data->icid),
+                       nimfx_xim_ic_new (xim, data->connect_id, data->icid));
 
-    do
-      icid = xim->next_icid++;
-    while (icid == 0 ||
-           g_hash_table_contains (xim->ics, GUINT_TO_POINTER (icid)));
+  if (nimfx_xim_set_ic_values (xim, data))
+    return TRUE;
 
-    xic = nimfx_xim_ic_new (xim, data->connect_id, icid);
-    g_hash_table_insert (xim->ics, GUINT_TO_POINTER (icid), xic);
-    data->icid = icid;
-    created = TRUE;
-    g_debug (G_STRLOC ": icid = %d", data->icid);
-  }
+  g_hash_table_remove (xim->ics, GUINT_TO_POINTER (data->icid));
+  data->icid = 0;
 
-  if (!nimfx_xim_set_ic_values (xim, data))
-  {
-    if (created)
-    {
-      g_hash_table_remove (xim->ics, GUINT_TO_POINTER (data->icid));
-      data->icid = 0;
-    }
-    return 0;
-  }
-
-  return 1;
+  return FALSE;
 }
 
-static int nimfx_xim_destroy_ic (NimfxXim          *xim,
-                                 IMDestroyICStruct *data)
+static gboolean
+nimfx_xim_destroy_ic (NimfxXim          *xim,
+                      IMDestroyICStruct *data)
 {
-  g_debug (G_STRLOC ": %s, data->icid = %d", G_STRFUNC, data->icid);
-
-  if (data->icid == xim->last_focused_icid)
-    xim->last_focused_icid = 0;
+  g_debug (G_STRLOC ": %s: icid: %d", G_STRFUNC, data->icid);
 
   return g_hash_table_remove (xim->ics, GUINT_TO_POINTER (data->icid));
 }
 
-static int nimfx_xim_get_ic_values (NimfxXim         *xim,
-                                    IMChangeICStruct *data)
+static void
+return_value (XICAttribute *attribute,
+              const gchar  *name,
+              CARD32        value)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxServiceIC *ic;
-  ic = g_hash_table_lookup (xim->ics, GUINT_TO_POINTER (data->icid));
-  if (ic == NULL)
-    return 0;
-  CARD16 i;
-
-  for (i = 0; i < data->ic_attr_num; i++)
+  if (g_strcmp0 (attribute->name, name) == 0)
   {
-    if (g_strcmp0 (XNFilterEvents, data->ic_attr[i].name) == 0)
-    {
-      data->ic_attr[i].value_length = sizeof (CARD32);
-      data->ic_attr[i].value = g_malloc (sizeof (CARD32));
-      *(CARD32 *) data->ic_attr[i].value = KeyPressMask | KeyReleaseMask;
-    }
-    else
-      g_critical (G_STRLOC ": %s: %s is ignored",
-                  G_STRFUNC, data->ic_attr[i].name);
+    attribute->value        = g_memdup2 (&value, sizeof value);
+    attribute->value_length = sizeof value;
   }
-
-  for (i = 0; i < data->preedit_attr_num; i++)
-  {
-    if (g_strcmp0 (XNPreeditState, data->preedit_attr[i].name) == 0)
-    {
-      data->preedit_attr[i].value_length = sizeof (XIMPreeditState);
-      data->preedit_attr[i].value = g_malloc (sizeof (XIMPreeditState));
-
-      if (nimfx_service_ic_get_use_preedit (ic))
-        *(XIMPreeditState *) data->preedit_attr[i].value = XIMPreeditEnable;
-      else
-        *(XIMPreeditState *) data->preedit_attr[i].value = XIMPreeditDisable;
-    }
-    else
-      g_critical (G_STRLOC ": %s: %s is ignored",
-                  G_STRFUNC, data->preedit_attr[i].name);
-  }
-
-  for (i = 0; i < data->status_attr_num; i++)
-    g_critical (G_STRLOC ": %s: %s is ignored",
-                G_STRFUNC, data->status_attr[i].name);
-
-  return 1;
-}
-
-static int nimfx_xim_forward_event (NimfxXim             *xim,
-                                    IMForwardEventStruct *data)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxServiceIC    *ic;
-  XKeyEvent         *xevent;
-  NimfxEvent        *event;
-  gboolean           retval;
-  KeySym             keysym;
-
-  ic = g_hash_table_lookup (xim->ics, GUINT_TO_POINTER (data->icid));
-  if (ic == NULL)
-    return 0;
-
-  xevent = (XKeyEvent*) &(data->event);
-
-  event = nimfx_event_new (NIMFX_EVENT_NOTHING);
-
-  if (xevent->type == KeyPress)
-    event->key.type = NIMFX_EVENT_KEY_PRESS;
   else
-    event->key.type = NIMFX_EVENT_KEY_RELEASE;
-
-  event->key.state = (NimfxModifierType) xevent->state;
-  event->key.keyval = NIMFX_KEY_VoidSymbol;
-  event->key.hardware_keycode = xevent->keycode;
-
-  /* Keep raw modifiers: engines and keycode mapping expect Shift intact. */
-  XkbLookupKeySym (xim->display,
-                   event->key.hardware_keycode,
-                   event->key.state,
-                   NULL, &keysym);
-  event->key.keyval = (guint) keysym;
-
-  retval = nimfx_service_ic_filter_event (ic, event);
-  nimfx_event_free (event);
-
-  if (G_UNLIKELY (!retval))
-    return xi18n_forwardEvent (xim, (XPointer) data);
-
-  return 1;
-}
-
-static const gchar *
-nimfx_xim_get_id (NimfxService *service)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  g_return_val_if_fail (NIMFX_IS_SERVICE (service), NULL);
-
-  return NIMFX_XIM (service)->id;
-}
-
-static int nimfx_xim_set_ic_focus (NimfxXim            *xim,
-                                   IMChangeFocusStruct *data)
-{
-  NimfxServiceIC *ic;
-  NimfxXimIC     *xic;
-
-  ic  = g_hash_table_lookup (xim->ics, GUINT_TO_POINTER (data->icid));
-  if (ic == NULL)
-    return 0;
-  xic = NIMFX_XIM_IC (ic);
-
-  g_debug (G_STRLOC ": %s, icid = %d, connection id = %d",
-           G_STRFUNC, data->icid, xic->icid);
-
-  /* Set focus target before focus_in callbacks query it. */
-  xim->last_focused_icid = xic->icid;
-  nimfx_service_ic_focus_in (ic);
-
-  if (xic->input_style & XIMPreeditNothing)
-    nimfx_xim_ic_set_cursor_location (xic, -1, -1);
-
-  return 1;
-}
-
-static int nimfx_xim_unset_ic_focus (NimfxXim            *xim,
-                                     IMChangeFocusStruct *data)
-{
-  NimfxServiceIC *ic;
-  ic = g_hash_table_lookup (xim->ics, GUINT_TO_POINTER (data->icid));
-  if (ic == NULL)
-    return 0;
-
-  g_debug (G_STRLOC ": %s, icid = %d", G_STRFUNC, data->icid);
-
-  nimfx_service_ic_focus_out (ic);
-
-  return 1;
-}
-
-static int nimfx_xim_reset_ic (NimfxXim        *xim,
-                               IMResetICStruct *data)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxServiceIC *ic;
-  ic = g_hash_table_lookup (xim->ics, GUINT_TO_POINTER (data->icid));
-  if (ic == NULL)
-    return 0;
-  nimfx_service_ic_reset (ic);
-
-  return 1;
+  {
+    g_debug (G_STRLOC ": %s: %s is ignored", G_STRFUNC, attribute->name);
+  }
 }
 
 static gboolean
-match_ic_connect_id (G_GNUC_UNUSED gpointer key,
-                     gpointer              value,
-                     gpointer              user_data)
+nimfx_xim_get_ic_values (NimfxXim         *xim,
+                         IMChangeICStruct *data)
 {
-  NimfxXimIC *xic = NIMFX_XIM_IC (value);
-  guint16 connect_id = (guint16) GPOINTER_TO_UINT (user_data);
+  g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  return xic->connect_id == connect_id;
+  NimfxXimIC *xic = get_ic (xim, data->icid);
+
+  if (xic == NULL)
+    return FALSE;
+
+  for (gint i = 0; i < data->ic_attr_num; i++)
+    return_value (&data->ic_attr[i], XNFilterEvents, KeyPressMask | KeyReleaseMask);
+
+  for (gint i = 0; i < data->preedit_attr_num; i++)
+    return_value (&data->preedit_attr[i], XNPreeditState,
+                  nimfx_service_ic_get_use_preedit (NIMFX_SERVICE_IC (xic)) ?
+                  XIMPreeditEnable : XIMPreeditDisable);
+
+  return TRUE;
 }
 
-static int
-nimfx_xim_close_im (NimfxXim      *xim,
-                    IMCloseStruct *data)
+/* The program has kept the key back. It gets it now if no engine wants it. */
+static void
+on_key_filtered (NimfxServiceIC *ic,
+                 gboolean        handled,
+                 gpointer        user_data)
 {
-  g_debug (G_STRLOC ": XIM_CLOSE: connect_id: %u", data->connect_id);
+  g_autofree IMForwardEventStruct *data = user_data;
 
-  g_hash_table_foreach_remove (xim->ics, match_ic_connect_id,
-                               GUINT_TO_POINTER (data->connect_id));
-  if (xim->last_focused_icid != 0 &&
-      !g_hash_table_contains (xim->ics,
-                              GUINT_TO_POINTER (xim->last_focused_icid)))
-    xim->last_focused_icid = 0;
-
-  return 1;
+  if (!handled)
+    xi18n_forwardEvent (NIMFX_XIM_IC (ic)->xim, (XPointer) data);
 }
-/* FIXME */
+
+static gboolean
+nimfx_xim_forward_event (NimfxXim             *xim,
+                         IMForwardEventStruct *data)
+{
+  g_debug (G_STRLOC ": %s", G_STRFUNC);
+
+  NimfxXimIC      *xic    = get_ic (xim, data->icid);
+  const XKeyEvent *key    = &data->event.xkey;
+  KeySym           keysym = NoSymbol;
+
+  if (xic == NULL)
+    return FALSE;
+
+  /* The engines need all modifiers, also those that are already in the symbol. */
+  XkbLookupKeySym (xim->display, key->keycode, key->state, NULL, &keysym);
+
+  NimfxEvent event = {
+    .key = {
+      .type             = key->type == KeyPress ? NIMFX_EVENT_KEY_PRESS :
+                                                  NIMFX_EVENT_KEY_RELEASE,
+      .state            = key->state,
+      .keyval           = keysym,
+      .hardware_keycode = key->keycode
+    }
+  };
+
+  nimfx_service_ic_filter_event (NIMFX_SERVICE_IC (xic), &event, on_key_filtered,
+                                 g_memdup2 (data, sizeof *data));
+
+  return TRUE;
+}
+
+static gboolean
+nimfx_xim_set_ic_focus (NimfxXim            *xim,
+                        IMChangeFocusStruct *data)
+{
+  g_debug (G_STRLOC ": %s: icid: %d", G_STRFUNC, data->icid);
+
+  NimfxXimIC *xic = get_ic (xim, data->icid);
+
+  if (xic == NULL)
+    return FALSE;
+
+  /* The window may have moved. */
+  nimfx_xim_ic_update_cursor_location (xic);
+  nimfx_service_ic_focus_in (NIMFX_SERVICE_IC (xic));
+
+  return TRUE;
+}
+
+static gboolean
+nimfx_xim_unset_ic_focus (NimfxXim            *xim,
+                          IMChangeFocusStruct *data)
+{
+  g_debug (G_STRLOC ": %s: icid: %d", G_STRFUNC, data->icid);
+
+  NimfxXimIC *xic = get_ic (xim, data->icid);
+
+  if (xic == NULL)
+    return FALSE;
+
+  nimfx_service_ic_focus_out (NIMFX_SERVICE_IC (xic));
+
+  return TRUE;
+}
+
+static gboolean
+nimfx_xim_reset_ic (NimfxXim        *xim,
+                    IMResetICStruct *data)
+{
+  g_debug (G_STRLOC ": %s: icid: %d", G_STRFUNC, data->icid);
+
+  NimfxXimIC *xic = get_ic (xim, data->icid);
+
+  if (xic == NULL)
+    return FALSE;
+
+  nimfx_service_ic_reset (NIMFX_SERVICE_IC (xic));
+
+  return TRUE;
+}
+
+static gboolean
+belongs_to_connection (G_GNUC_UNUSED gpointer key,
+                       gpointer               value,
+                       gpointer               user_data)
+{
+  return NIMFX_XIM_IC (value)->connect_id == GPOINTER_TO_UINT (user_data);
+}
+
+static void
+nimfx_xim_remove_ics (NimfxXim *xim,
+                      guint16   connect_id)
+{
+  g_debug (G_STRLOC ": %s: connect_id: %d", G_STRFUNC, connect_id);
+
+  g_hash_table_foreach_remove (xim->ics, belongs_to_connection, GUINT_TO_POINTER (connect_id));
+}
+
+/* IMdkit calls this. */
 int
 on_incoming_message (NimfxXim   *xim,
                      IMProtocol *data)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  g_return_val_if_fail (data != NULL, True);
-
-  int retval;
+  g_debug (G_STRLOC ": %s: %d", G_STRFUNC, data->major_code);
 
   switch (data->major_code)
   {
     case XIM_OPEN:
-      g_debug (G_STRLOC ": XIM_OPEN: connect_id: %u", data->imopen.connect_id);
-      retval = 1;
-      break;
-    case XIM_CLOSE:
-      retval = nimfx_xim_close_im (xim, &data->imclose);
-      break;
     case XIM_PREEDIT_START_REPLY:
-      g_debug (G_STRLOC ": XIM_PREEDIT_START_REPLY");
-      retval = 1;
-      break;
+      return TRUE;
+    case XIM_CLOSE:
+    case XIM_DISCONNECT:
+      nimfx_xim_remove_ics (xim, data->any.connect_id);
+      return TRUE;
     case XIM_CREATE_IC:
-      retval = nimfx_xim_create_ic (xim, &data->changeic);
-      break;
+      return nimfx_xim_create_ic (xim, &data->changeic);
     case XIM_DESTROY_IC:
-      retval = nimfx_xim_destroy_ic (xim, &data->destroyic);
-      break;
+      return nimfx_xim_destroy_ic (xim, &data->destroyic);
     case XIM_SET_IC_VALUES:
-      retval = nimfx_xim_set_ic_values (xim, &data->changeic);
-      break;
+      return nimfx_xim_set_ic_values (xim, &data->changeic);
     case XIM_GET_IC_VALUES:
-      retval = nimfx_xim_get_ic_values (xim, &data->changeic);
-      break;
+      return nimfx_xim_get_ic_values (xim, &data->changeic);
     case XIM_FORWARD_EVENT:
-      retval = nimfx_xim_forward_event (xim, &data->forwardevent);
-      break;
+      return nimfx_xim_forward_event (xim, &data->forwardevent);
     case XIM_SET_IC_FOCUS:
-      retval = nimfx_xim_set_ic_focus (xim, &data->changefocus);
-      break;
+      return nimfx_xim_set_ic_focus (xim, &data->changefocus);
     case XIM_UNSET_IC_FOCUS:
-      retval = nimfx_xim_unset_ic_focus (xim, &data->changefocus);
-      break;
+      return nimfx_xim_unset_ic_focus (xim, &data->changefocus);
     case XIM_RESET_IC:
-      retval = nimfx_xim_reset_ic (xim, &data->resetic);
-      break;
+      return nimfx_xim_reset_ic (xim, &data->resetic);
     default:
-      g_warning (G_STRLOC ": %s: major op code %d not handled", G_STRFUNC,
-                 data->major_code);
-      retval = 0;
-      break;
+      g_warning ("A program sent an unknown XIM message: %d", data->major_code);
+      return FALSE;
   }
-
-  return retval;
 }
 
+/* Without this handler, Xlib exits when a window is gone. */
 static int
 on_xerror (Display     *display,
            XErrorEvent *error)
 {
-  gchar buf[64];
+  gchar text[64];
 
-  XGetErrorText (display, error->error_code, buf, 63);
+  XGetErrorText (display, error->error_code, text, sizeof text);
+  g_warning ("X error: %s, request %d.%d, resource 0x%lx", text,
+             error->request_code, error->minor_code, error->resourceid);
 
-  g_warning (G_STRLOC ": %s: %s", G_STRFUNC, buf);
-  g_warning ("type: %d",         error->type);
-  g_warning ("display name: %s", DisplayString (error->display));
-  g_warning ("serial: %lu",      error->serial);
-  g_warning ("error_code: %d",   error->error_code);
-  g_warning ("request_code: %d", error->request_code);
-  g_warning ("minor_code: %d",   error->minor_code);
-  g_warning ("resourceid: %lu",  error->resourceid);
-
-  return 1;
+  return 0;
 }
 
 typedef struct
@@ -473,129 +353,150 @@ typedef struct
   GPollFD   poll_fd;
 } NimfxXEventSource;
 
-static gboolean nimfx_xevent_source_prepare (GSource *source,
-                                             gint    *timeout)
+static gboolean
+nimfx_xevent_source_prepare (GSource *source,
+                             gint    *timeout)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  Display *display = ((NimfxXEventSource *) source)->xim->display;
   *timeout = -1;
-  return XPending (display) > 0;
-}
 
-static gboolean nimfx_xevent_source_check (GSource *source)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxXEventSource *display_source = (NimfxXEventSource *) source;
-
-  if (display_source->poll_fd.revents & G_IO_IN)
-    return XPending (display_source->xim->display) > 0;
-  else
-    return FALSE;
+  return XPending (((NimfxXEventSource *) source)->xim->display) > 0;
 }
 
 static gboolean
-nimfx_xevent_source_dispatch (GSource     *source,
+nimfx_xevent_source_check (GSource *source)
+{
+  NimfxXEventSource *xevent_source = (NimfxXEventSource *) source;
+
+  return (xevent_source->poll_fd.revents & G_IO_IN) &&
+         XPending (xevent_source->xim->display) > 0;
+}
+
+static void
+process_client_message (NimfxXim *xim,
+                        XEvent   *event)
+{
+  if (event->xclient.message_type == xim->_xconnect)
+    ReadXConnectMessage (xim, &event->xclient);
+  else if (event->xclient.message_type == xim->_protocol)
+    WaitXIMProtocol (xim, event);
+}
+
+/* The program is gone. */
+static void
+process_destroy_notify (NimfxXim *xim,
+                        Window    window)
+{
+  guint16 connect_id = Xi18nXFindConnection (xim, window);
+
+  if (connect_id == 0)
+    return;
+
+  nimfx_xim_remove_ics (xim, connect_id);
+  Xi18nXDisconnect (xim, connect_id);
+}
+
+static gboolean
+nimfx_xevent_source_dispatch (GSource                   *source,
                               G_GNUC_UNUSED GSourceFunc  callback,
                               G_GNUC_UNUSED gpointer     user_data)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxXim *xim = ((NimfxXEventSource*) source)->xim;
+  NimfxXim *xim = ((NimfxXEventSource *) source)->xim;
   XEvent    event;
 
   while (XPending (xim->display) > 0)
   {
     XNextEvent (xim->display, &event);
-    if (!XFilterEvent (&event, None))
-    {
-      switch (event.type)
-      {
-        case SelectionRequest:
-          WaitXSelectionRequest (xim, &event);
-          break;
-        case ClientMessage:
-          {
-            XClientMessageEvent cme = *(XClientMessageEvent *) &event;
 
-            if (cme.message_type == xim->_xconnect)
-              ReadXConnectMessage (xim, (XClientMessageEvent *) &event);
-            else if (cme.message_type == xim->_protocol)
-              WaitXIMProtocol (xim, &event);
-            else
-              g_warning (G_STRLOC ": %s: ClientMessage type: %ld not handled",
-                         G_STRFUNC, cme.message_type);
-          }
-          break;
-        case MappingNotify:
-          g_message (G_STRLOC ": %s: MappingNotify", G_STRFUNC);
-          break;
-        default:
-          g_warning (G_STRLOC ": %s: event type: %d not filtered",
-                     G_STRFUNC, event.type);
-          break;
-      }
+    /* This is also how IMdkit gets its events. */
+    if (XFilterEvent (&event, None))
+      continue;
+
+    switch (event.type)
+    {
+      case SelectionRequest:
+        WaitXSelectionRequest (xim, &event);
+        break;
+      case ClientMessage:
+        process_client_message (xim, &event);
+        break;
+      case DestroyNotify:
+        process_destroy_notify (xim, event.xdestroywindow.window);
+        break;
+      default:
+        break;
     }
   }
 
-  return TRUE;
-}
-
-static void nimfx_xevent_source_finalize (G_GNUC_UNUSED GSource *source)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
+  return G_SOURCE_CONTINUE;
 }
 
 static GSourceFuncs event_funcs = {
   .prepare  = nimfx_xevent_source_prepare,
   .check    = nimfx_xevent_source_check,
   .dispatch = nimfx_xevent_source_dispatch,
-  .finalize = nimfx_xevent_source_finalize,
 };
 
-static GSource *nimfx_xevent_source_new (NimfxXim *xim)
+static GSource *
+nimfx_xevent_source_new (NimfxXim *xim)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  GSource *source;
-  NimfxXEventSource *xevent_source;
+  GSource           *source        = g_source_new (&event_funcs, sizeof (NimfxXEventSource));
+  NimfxXEventSource *xevent_source = (NimfxXEventSource *) source;
 
-  source = g_source_new (&event_funcs, sizeof (NimfxXEventSource));
-  xevent_source = (NimfxXEventSource *) source;
-  xevent_source->xim = xim;
-
-  xevent_source->poll_fd.fd = ConnectionNumber (xevent_source->xim->display);
+  xevent_source->xim            = xim;
+  xevent_source->poll_fd.fd     = ConnectionNumber (xim->display);
   xevent_source->poll_fd.events = G_IO_IN;
   g_source_add_poll (source, &xevent_source->poll_fd);
-
   g_source_set_priority (source, G_PRIORITY_DEFAULT);
-  g_source_set_can_recurse (source, TRUE);
 
   return source;
 }
 
-static gboolean nimfx_xim_is_active (NimfxService *service)
+static const gchar *
+nimfx_xim_get_id (G_GNUC_UNUSED NimfxService *service)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  return NIMFX_XIM (service)->active;
+  return "nimfx-xim";
 }
 
-static gboolean nimfx_xim_start (NimfxService *service)
+static gboolean
+nimfx_xim_is_active (NimfxService *service)
+{
+  return NIMFX_XIM (service)->display != NULL;
+}
+
+static void
+close_display (NimfxXim *xim)
+{
+  g_clear_pointer (&xim->im_styles.supported_styles, g_free);
+  xim->im_styles.count_styles = 0;
+  g_clear_pointer (&xim->address.xim_attr, g_free);
+  g_clear_pointer (&xim->address.xic_attr, g_free);
+  xim->im_window = None; /* Goes away with the display */
+  g_clear_pointer (&xim->display, XCloseDisplay);
+}
+
+static gboolean
+nimfx_xim_start (NimfxService *service)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxXim *xim = NIMFX_XIM (service);
+  NimfxXim             *xim        = NIMFX_XIM (service);
+  XSetWindowAttributes  attributes = {
+    .event_mask        = KeyPressMask | KeyReleaseMask,
+    .override_redirect = True
+  };
 
-  if (xim->active)
+  if (xim->display)
     return TRUE;
 
   xim->display = XOpenDisplay (NULL);
 
   if (xim->display == NULL)
   {
-    g_warning (G_STRLOC ": %s: Can't open display", G_STRFUNC);
+    g_message ("There is no X server, so programs that need XIM cannot use Nimfx");
     return FALSE;
   }
 
@@ -666,54 +567,32 @@ static gboolean nimfx_xim_start (NimfxService *service)
  * styles.
  */
 
-  xim->im_styles.count_styles = 6;
-  xim->im_styles.supported_styles = g_malloc (sizeof (XIMStyle) * xim->im_styles.count_styles);
-  /* on-the-spot */
-  xim->im_styles.supported_styles[0] = XIMPreeditCallbacks | XIMStatusNothing;
-  xim->im_styles.supported_styles[1] = XIMPreeditCallbacks | XIMStatusNone;
-  /* over-the-spot */
-  xim->im_styles.supported_styles[2] = XIMPreeditPosition  | XIMStatusNothing;
-  xim->im_styles.supported_styles[3] = XIMPreeditPosition  | XIMStatusNone;
-  /* root-window */
-  xim->im_styles.supported_styles[4] = XIMPreeditNothing   | XIMStatusNothing;
-  xim->im_styles.supported_styles[5] = XIMPreeditNothing   | XIMStatusNone;
+  const XIMStyle styles[] = {
+    /* on-the-spot */
+    XIMPreeditCallbacks | XIMStatusNothing,
+    XIMPreeditCallbacks | XIMStatusNone,
+    /* over-the-spot */
+    XIMPreeditPosition  | XIMStatusNothing,
+    XIMPreeditPosition  | XIMStatusNone,
+    /* root-window */
+    XIMPreeditNothing   | XIMStatusNothing,
+    XIMPreeditNothing   | XIMStatusNone
+  };
 
-  xim->im_event_mask = KeyPressMask | KeyReleaseMask;
-
-  XSetWindowAttributes attrs;
-
-  attrs.event_mask = xim->im_event_mask;
-  attrs.override_redirect = True;
-
-  xim->im_window = XCreateWindow (xim->display, /* Display *display */
-                                  DefaultRootWindow (xim->display),  /* Window parent */
-                                  0, 0,         /* int x, y */
-                                  1, 1,         /* unsigned int width, height */
-                                  0,            /* unsigned int border_width */
-                                  0,            /* int depth */
-                                  InputOutput,  /* unsigned int class */
-                                  CopyFromParent, /* Visual *visual */
-                                  CWOverrideRedirect | CWEventMask, /* unsigned long valuemask */
-                                  &attrs);      /* XSetWindowAttributes *attributes */
-
-  if (G_BYTE_ORDER == G_LITTLE_ENDIAN)
-      xim->byte_order = 'l';
-  else
-      xim->byte_order = 'B';
-
+  xim->im_styles.count_styles     = G_N_ELEMENTS (styles);
+  xim->im_styles.supported_styles = g_memdup2 (styles, sizeof styles);
+  xim->im_event_mask              = attributes.event_mask;
+  xim->byte_order                 = G_BYTE_ORDER == G_LITTLE_ENDIAN ? 'l' : 'B';
+  xim->im_window                  = XCreateWindow (xim->display, DefaultRootWindow (xim->display),
+                                                   0, 0, 1, 1, 0, 0, InputOutput, CopyFromParent,
+                                                   CWOverrideRedirect | CWEventMask, &attributes);
   _Xi18nInitAttrList  (xim);
   _Xi18nInitExtension (xim);
 
   if (!xi18n_openIM (xim, xim->im_window))
   {
-    g_clear_pointer (&xim->im_styles.supported_styles, g_free);
-    xim->im_styles.count_styles = 0;
-    XDestroyWindow (xim->display, xim->im_window);
-    XCloseDisplay  (xim->display);
-    xim->im_window = 0;
-    xim->display = NULL;
-    g_warning (G_STRLOC ": %s: XIM is not started.", G_STRFUNC);
-
+    g_warning ("Another Nimfx server already serves the programs that need XIM");
+    close_display (xim);
     return FALSE;
   }
 
@@ -721,45 +600,26 @@ static gboolean nimfx_xim_start (NimfxService *service)
   g_source_attach (xim->xevent_source, NULL);
   XSetErrorHandler (on_xerror);
 
-  xim->active = TRUE;
-
   return TRUE;
 }
 
-static void nimfx_xim_stop (NimfxService *service)
+static void
+nimfx_xim_stop (NimfxService *service)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   NimfxXim *xim = NIMFX_XIM (service);
 
-  if (!xim->active)
+  if (xim->display == NULL)
     return;
 
-  if (xim->xevent_source)
-  {
-    g_source_destroy (xim->xevent_source);
-    g_source_unref   (xim->xevent_source);
-    xim->xevent_source = NULL;
-  }
+  g_source_destroy (xim->xevent_source);
+  g_clear_pointer (&xim->xevent_source, g_source_unref);
 
-  if (xim->im_window)
-  {
-    XDestroyWindow (xim->display, xim->im_window);
-    xim->im_window = 0;
-  }
-
-  g_clear_pointer (&xim->im_styles.supported_styles, g_free);
-  xim->im_styles.count_styles = 0;
-
+  /* The contexts still need the display. */
+  g_hash_table_remove_all (xim->ics);
   xi18n_closeIM (xim);
-
-  if (xim->display)
-  {
-    XCloseDisplay (xim->display);
-    xim->display = NULL;
-  }
-
-  xim->active = FALSE;
+  close_display (xim);
 }
 
 static void
@@ -767,25 +627,16 @@ nimfx_xim_init (NimfxXim *xim)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  xim->id  = g_strdup ("nimfx-xim");
-  xim->ics = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL,
-                                    (GDestroyNotify) g_object_unref);
+  xim->ics = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, g_object_unref);
 }
 
-static void nimfx_xim_finalize (GObject *object)
+static void
+nimfx_xim_finalize (GObject *object)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxService *service = NIMFX_SERVICE (object);
-  NimfxXim     *xim     = NIMFX_XIM (object);
-
-  if (nimfx_xim_is_active (service))
-    nimfx_xim_stop (service);
-
-  g_hash_table_unref (xim->ics);
-  g_free (xim->address.xim_attr);
-  g_free (xim->address.xic_attr);
-  g_free (xim->id);
+  nimfx_xim_stop (NIMFX_SERVICE (object));
+  g_hash_table_unref (NIMFX_XIM (object)->ics);
 
   G_OBJECT_CLASS (nimfx_xim_parent_class)->finalize (object);
 }
@@ -795,17 +646,14 @@ nimfx_xim_class_init (NimfxXimClass *class)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  GObjectClass      *object_class  = G_OBJECT_CLASS (class);
   NimfxServiceClass *service_class = NIMFX_SERVICE_CLASS (class);
 
-  service_class->get_id              = nimfx_xim_get_id;
-  service_class->start               = nimfx_xim_start;
-  service_class->stop                = nimfx_xim_stop;
-  service_class->is_active           = nimfx_xim_is_active;
-  service_class->change_engine       = nimfx_xim_change_engine;
-  service_class->change_engine_by_id = nimfx_xim_change_engine_by_id;
+  service_class->get_id    = nimfx_xim_get_id;
+  service_class->start     = nimfx_xim_start;
+  service_class->stop      = nimfx_xim_stop;
+  service_class->is_active = nimfx_xim_is_active;
 
-  object_class->finalize = nimfx_xim_finalize;
+  G_OBJECT_CLASS (class)->finalize = nimfx_xim_finalize;
 }
 
 static void
@@ -814,14 +662,16 @@ nimfx_xim_class_finalize (G_GNUC_UNUSED NimfxXimClass *class)
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 }
 
-void module_register_type (GTypeModule *type_module)
+void
+module_register_type (GTypeModule *type_module)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   nimfx_xim_register_type (type_module);
 }
 
-GType module_get_type ()
+GType
+module_get_type (void)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 

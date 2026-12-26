@@ -20,10 +20,11 @@
  */
 
 #include "config.h"
-#include <glib/gi18n.h>
 #include <gio/gio.h>
-#include "nimfx.h"
-#include "nimfx-utils-private.h"
+#include <glib/gi18n.h>
+#include <gmodule.h>
+#include <nimfx-modules.h>
+#include "nimfx-gnome-private.h"
 #include "nimfx-xkb-private.h"
 #include "nimfx-indicator-menu.h"
 
@@ -159,9 +160,7 @@ struct _NimfxIndicator
 {
   NimfxService parent_instance;
 
-  gchar             *id;
   gboolean           active;
-  gchar             *engine_id;
   gchar             *icon_name;
 
   GDBusConnection   *bus;
@@ -192,21 +191,12 @@ nimfx_indicator_activate_action (const gchar *action,
 {
   if (g_strcmp0 (action, "indicator.engine") == 0)
   {
-    NimfxServer *server = nimfx_server_get_default ();
-    gchar       *engine_id = NULL;
-    gchar       *method_id = NULL;
+    NimfxServer      *server    = nimfx_server_get_default ();
+    g_autofree gchar *engine_id = NULL;
+    g_autofree gchar *method_id = NULL;
 
-    if (server == NULL ||
-        !nimfx_indicator_parse_engine_method (target, &engine_id, &method_id))
-      return;
-
-    if (method_id == NULL)
-      nimfx_server_change_engine_by_id (server, engine_id);
-    else
+    if (server && nimfx_indicator_parse_engine_method (target, &engine_id, &method_id))
       nimfx_server_change_engine (server, engine_id, method_id);
-
-    g_free (engine_id);
-    g_free (method_id);
   }
   else if (g_strcmp0 (action, "indicator.settings") == 0)
   {
@@ -245,27 +235,13 @@ nimfx_indicator_set_icon (NimfxIndicator *indicator,
 
 static void
 on_engine_changed (G_GNUC_UNUSED NimfxServer *server,
-                   const gchar               *engine_id,
+                   G_GNUC_UNUSED const gchar *engine_id,
                    const gchar               *icon_name,
                    NimfxIndicator            *indicator)
 {
   g_debug (G_STRLOC ": %s: icon_name: %s", G_STRFUNC, icon_name);
 
-  g_free (indicator->engine_id);
-  indicator->engine_id = g_strdup (engine_id);
   nimfx_indicator_set_icon (indicator, icon_name);
-}
-
-static void
-on_engine_status_changed (G_GNUC_UNUSED NimfxServer *server,
-                          const gchar               *engine_id,
-                          const gchar               *icon_name,
-                          NimfxIndicator            *indicator)
-{
-  g_debug (G_STRLOC ": %s: icon_name: %s", G_STRFUNC, icon_name);
-
-  if (g_strcmp0 (indicator->engine_id, engine_id) == 0)
-    nimfx_indicator_set_icon (indicator, icon_name);
 }
 
 static GMenu *
@@ -858,14 +834,10 @@ on_xkb_timeout (gpointer user_data)
   return G_SOURCE_REMOVE;
 }
 
-const gchar *
-nimfx_indicator_get_id (NimfxService *service)
+static const gchar *
+nimfx_indicator_get_id (G_GNUC_UNUSED NimfxService *service)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  g_return_val_if_fail (NIMFX_IS_SERVICE (service), NULL);
-
-  return NIMFX_INDICATOR (service)->id;
+  return "nimfx-indicator";
 }
 
 static gboolean
@@ -903,8 +875,6 @@ nimfx_indicator_start (NimfxService *service)
   {
     g_signal_connect (server, "engine-changed",
                       G_CALLBACK (on_engine_changed), indicator);
-    g_signal_connect (server, "engine-status-changed",
-                      G_CALLBACK (on_engine_status_changed), indicator);
     g_signal_connect (server, "engine-loaded",
                       G_CALLBACK (on_engine_list_changed), indicator);
     g_signal_connect (server, "engine-unloaded",
@@ -998,7 +968,6 @@ nimfx_indicator_init (NimfxIndicator *indicator)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  indicator->id = g_strdup ("nimfx-indicator");
   indicator->icon_name = g_strdup ("nimfx-focus-out");
 }
 
@@ -1012,9 +981,7 @@ nimfx_indicator_finalize (GObject *object)
   if (indicator->active)
     nimfx_indicator_stop (NIMFX_SERVICE (indicator));
 
-  g_free (indicator->engine_id);
   g_free (indicator->icon_name);
-  g_free (indicator->id);
 
   G_OBJECT_CLASS (nimfx_indicator_parent_class)->finalize (object);
 }
@@ -1050,7 +1017,7 @@ module_register_type (GTypeModule *type_module)
 }
 
 GType
-module_get_type ()
+module_get_type (void)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 

@@ -1,5 +1,6 @@
 gsettings_SCHEMAS = org.nimfx.clients.gtk.gschema.xml
 @GSETTINGS_RULES@
+EXTRA_DIST = $(gsettings_SCHEMAS)
 
 AM_CFLAGS = \
 	$(EXTRA_CFLAGS) \
@@ -8,13 +9,15 @@ AM_CFLAGS = \
 	-DNIMFX_LOCALE_DIR=\"$(localedir)\" \
 	-DG_LOG_DOMAIN=\"nimfx\"
 
-noinst_HEADERS = nimfx-gtk-preedit.h nimfx-gtk-terminal.h
+noinst_HEADERS = nimfx-gtk-preedit.h nimfx-gtk-terminal.h test-type-module.h
 
 check_PROGRAMS = test-gtk-terminal
 test_gtk_terminal_SOURCES = test-gtk-terminal.c nimfx-gtk-terminal.h
 test_gtk_terminal_CFLAGS  = $(LIBNIMFX_DEPS_CFLAGS) $(AM_CFLAGS)
 test_gtk_terminal_LDADD   = $(LIBNIMFX_DEPS_LIBS)
 TESTS = $(check_PROGRAMS)
+
+context_test_CFLAGS = -DSCHEMA_SRCDIR=\"$(abs_srcdir)\"
 
 # for gtk3
 
@@ -27,10 +30,13 @@ im_nimfx_gtk3_la_CFLAGS   = $(IM_NIMFX_GTK3_DEPS_CFLAGS) $(AM_CFLAGS)
 im_nimfx_gtk3_la_LDFLAGS  = $(IM_NIMFX_GTK3_DEPS_LIBS) -avoid-version -module
 im_nimfx_gtk3_la_LIBADD   = $(top_builddir)/libnimfx/libnimfx.la
 
-check_PROGRAMS += test-gtk-preedit
+check_PROGRAMS += test-gtk-preedit test-gtk3-context
 test_gtk_preedit_SOURCES = test-gtk-preedit.c nimfx-gtk-preedit.h
 test_gtk_preedit_CFLAGS  = $(IM_NIMFX_GTK3_DEPS_CFLAGS) $(AM_CFLAGS)
-test_gtk_preedit_LDADD   = $(top_builddir)/libnimfx/libnimfx.la $(IM_NIMFX_GTK3_DEPS_LIBS)
+test_gtk_preedit_LDADD   = $(top_builddir)/libnimfx/libnimfx-protocol.la $(top_builddir)/libnimfx/libnimfx.la $(IM_NIMFX_GTK3_DEPS_LIBS)
+test_gtk3_context_SOURCES = test-gtk-context.c
+test_gtk3_context_CFLAGS  = $(IM_NIMFX_GTK3_DEPS_CFLAGS) $(AM_CFLAGS) $(context_test_CFLAGS)
+test_gtk3_context_LDADD   = $(test_gtk_preedit_LDADD)
 endif
 
 # for gtk4
@@ -44,10 +50,13 @@ libim_nimfx_gtk4_la_CFLAGS   = $(IM_NIMFX_GTK4_DEPS_CFLAGS) $(IM_NIMFX_GTK4_X11_
 libim_nimfx_gtk4_la_LDFLAGS  = $(IM_NIMFX_GTK4_DEPS_LIBS) $(IM_NIMFX_GTK4_X11_DEPS_LIBS) -avoid-version -module
 libim_nimfx_gtk4_la_LIBADD   = $(top_builddir)/libnimfx/libnimfx.la
 
-check_PROGRAMS += test-gtk4-im
+check_PROGRAMS += test-gtk4-im test-gtk4-context
 test_gtk4_im_SOURCES = test-gtk4-im.c nimfx-gtk-preedit.h
 test_gtk4_im_CFLAGS  = $(IM_NIMFX_GTK4_DEPS_CFLAGS) $(IM_NIMFX_GTK4_X11_DEPS_CFLAGS) $(AM_CFLAGS)
-test_gtk4_im_LDADD   = $(top_builddir)/libnimfx/libnimfx.la $(IM_NIMFX_GTK4_DEPS_LIBS) $(IM_NIMFX_GTK4_X11_DEPS_LIBS)
+test_gtk4_im_LDADD   = $(top_builddir)/libnimfx/libnimfx-protocol.la $(top_builddir)/libnimfx/libnimfx.la $(IM_NIMFX_GTK4_DEPS_LIBS) $(IM_NIMFX_GTK4_X11_DEPS_LIBS)
+test_gtk4_context_SOURCES = test-gtk-context.c
+test_gtk4_context_CFLAGS  = $(test_gtk4_im_CFLAGS) $(context_test_CFLAGS)
+test_gtk4_context_LDADD   = $(test_gtk4_im_LDADD)
 endif
 
 DISTCLEANFILES = Makefile.in

@@ -21,14 +21,25 @@
 
 #include "nimfx-profile-private.h"
 #include "nimfx-im.h"
-#include <string.h>
-#include "nimfx-marshalers-private.h"
-#include "nimfx-message-private.h"
-#include <errno.h>
-#include <glib/gstdio.h>
-#include <gio/gunixsocketaddress.h>
+#include "nimfx-protocol-private.h"
 #include "nimfx-utils.h"
-#include <stdlib.h>
+#include <errno.h>
+#include <gio/gio.h>
+#include <glib-unix.h>
+#include <poll.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+/* The server answers within milliseconds, and an engine that waits for another
+ * program gives up after one second. After this time the server hangs, and the
+ * program must go on without it. */
+#define REPLY_TIMEOUT_MS 1500
+
+/* Engines look at the text next to the cursor only. */
+#define MAX_SURROUNDING_CHARS 1000
 
 enum {
   PREEDIT_START,
@@ -41,473 +52,790 @@ enum {
   LAST_SIGNAL
 };
 
-static guint         im_signals[LAST_SIGNAL] = { 0 };
-static GMainContext *nimfx_im_context        = NULL;
-static GSource      *nimfx_im_socket_source  = NULL;
-static GSource      *nimfx_im_default_source = NULL;
-static GHashTable   *nimfx_im_table          = NULL;
-static NimfxResult  *nimfx_im_result         = NULL;
-static GSocket      *nimfx_im_socket         = NULL;
-static gchar        *nimfx_im_socket_path    = NULL;
-static GRecMutex     nimfx_im_mutex;
+static guint im_signals[LAST_SIGNAL] = { 0 };
+
+typedef enum
+{
+  DISCONNECTED,
+  GREETING, /* Waits for NIMFX_MESSAGE_HELLO_REPLY. */
+  READY
+} ConnectionState;
+
+/* All contexts of a program share one connection. The mutex protects everything
+ * here and the private data of the contexts. It is never held while handlers of
+ * the program run, because they call this library again. */
+static struct
+{
+  GMutex          mutex;
+  GHashTable     *contexts; /* icid, NimfxIM without a reference */
+  guint16         last_icid;
+  gchar          *path;
+  GFileMonitor   *monitor;
+
+  ConnectionState state;
+  NimfxChannel   *channel;
+  GSource        *source;
+  GSource        *output;
+  guint32         last_serial;
+  /* FALSE after the server did not answer in time. Until it answers again, keys
+   * go to the program at once. */
+  gboolean        patient;
+  /* Identity at connect time. The pathname can already name another server
+   * when the old one closes the connection. */
+  struct stat     socket_info;
+  gboolean        refused;
+} connection = { .patient = TRUE };
+
+typedef struct
+{
+  guint              type;
+  gchar             *text;
+  NimfxPreeditAttr **attrs;
+  gint               cursor_pos;
+  gint               offset;
+  gint               n_chars;
+} Action;
+
+/* The types in the protocol have 16 bits. */
+#define ACTION_KEEP_PREEDIT 0x10000
+#define ACTION_INVALID      0x10001
 
 struct _NimfxIMPrivate
 {
-  GObject parent_instance;
-
+  guint16            icid;
+  /* Any thread can read the socket. Only the caller or the default main loop
+   * delivers this context's actions, in the order in which they arrived. */
+  GQueue             actions;
+  GThread           *dispatching;
+  GCond              idle;
+  guint              source;
+  GWeakRef           self;
+  /* The preedit as the program has seen it. */
   gchar             *preedit_string;
   NimfxPreeditAttr **preedit_attrs;
   gint               cursor_pos;
-
-  guint16       id;
-  GFileMonitor *monitor;
-  gulong        monitor_handler;
-  uid_t         uid;
-  gboolean      created;
-  /* Set while a new server context receives its first messages. */
-  gboolean      creating;
-  /* Sent again to each new server context. */
-  gboolean      focused;
-  gboolean      use_preedit;
-  gboolean      password_mode;
-  /* Last location sent to the current server context. */
-  NimfxRectangle cursor_area;
-  gboolean       has_cursor_area;
+  gint               committing;
+  /* Sent to each new server context. */
+  gboolean           focused;
+  gboolean           use_preedit;
+  gboolean           password_mode;
+  gboolean           has_cursor_area;
+  NimfxRectangle     cursor_area;
+  /* The answer to retrieve-surrounding. */
+  gchar             *surrounding_text;
+  gint               surrounding_cursor;
 };
 
 G_DEFINE_TYPE_WITH_PRIVATE (NimfxIM, nimfx_im, G_TYPE_OBJECT);
 
-static uid_t
-get_login_uid (void)
+static void
+action_free (Action *action)
 {
-  g_autofree gchar *nptr = NULL;
-  gsize  length;
-  uid_t  uid;
-
-  if (!g_file_get_contents ("/proc/self/loginuid", &nptr, &length, NULL))
-    return -1;
-
-  errno = 0;
-  uid = strtol (nptr, NULL, 10);
-
-  if (errno)
-    return -1;
-  else
-    return uid;
+  g_free (action->text);
+  nimfx_preedit_attr_freev (action->attrs);
+  g_free (action);
 }
 
-static gboolean
-rectangle_equal (const NimfxRectangle *a, const NimfxRectangle *b)
+static Action *
+action_new (guint type)
 {
-  return a->x == b->x && a->y == b->y &&
-         a->width == b->width && a->height == b->height;
+  Action *action = g_new0 (Action, 1);
+
+  action->type = type;
+  return action;
 }
 
-static gboolean
-nimfx_im_is_connected ()
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
+static gboolean on_actions (gpointer id);
 
-  return nimfx_im_socket && g_socket_is_connected (nimfx_im_socket);
+static void
+schedule_actions (NimfxIM *im)
+{
+  /* A signal handler can run a nested main loop while it waits for us. */
+  if (im->priv->source)
+    return;
+
+  /* Run now. If a request holds the mutex, give the main loop time to sleep
+   * before it tries again. */
+  g_autoptr(GSource) source = g_timeout_source_new (10);
+  g_source_set_ready_time (source, 0);
+  g_source_set_callback (source, on_actions, GUINT_TO_POINTER (im->priv->icid), NULL);
+  im->priv->source = g_source_attach (source, NULL);
+}
+
+static NimfxPreeditAttr **
+read_preedit_attrs (NimfxReader *reader)
+{
+  gsize              n_attrs = reader->left / (3 * sizeof (guint32));
+  NimfxPreeditAttr **attrs   = g_new0 (NimfxPreeditAttr *, n_attrs + 1);
+
+  for (gsize i = 0; i < n_attrs; i++)
+  {
+    attrs[i] = g_new0 (NimfxPreeditAttr, 1);
+    attrs[i]->type        = nimfx_get_uint32 (reader);
+    attrs[i]->start_index = nimfx_get_uint32 (reader);
+    attrs[i]->end_index   = nimfx_get_uint32 (reader);
+  }
+
+  return attrs;
+}
+
+static void
+queue_actions (guint16 icid, NimfxReader *reader, gboolean asynchronous)
+{
+  NimfxIM    *im = g_hash_table_lookup (connection.contexts, GUINT_TO_POINTER (icid));
+  NimfxReader data;
+  guint16     type;
+
+  while (im && nimfx_get_action (reader, &type, &data))
+  {
+    Action *action = action_new (type);
+
+    switch (type)
+    {
+      case NIMFX_ACTION_PREEDIT_CHANGED:
+        action->text       = nimfx_get_text (&data);
+        action->cursor_pos = (gint) nimfx_get_uint32 (&data);
+        action->attrs      = read_preedit_attrs (&data);
+        break;
+      case NIMFX_ACTION_COMMIT:
+        action->text       = nimfx_get_text (&data);
+        break;
+      case NIMFX_ACTION_DELETE_SURROUNDING:
+        action->offset     = (gint) nimfx_get_uint32 (&data);
+        action->n_chars    = (gint) nimfx_get_uint32 (&data);
+        break;
+      default:
+        break;
+    }
+
+    if (data.failed)
+    {
+      g_warning ("The server sent an action of type %d that is not valid", type);
+      action->type = ACTION_INVALID;
+    }
+
+    g_queue_push_tail (&im->priv->actions, action);
+  }
+
+  if (im && asynchronous)
+    schedule_actions (im);
 }
 
 /* Profiled separately from the toolkit handlers that the emission runs. */
-#define EMIT_PROFILED(message, ...) G_STMT_START { \
-  NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_CLIENT_SIGNAL, (message)->header.type); \
+#define EMIT_PROFILED(type, ...) G_STMT_START { \
+  NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_CLIENT_SIGNAL, type); \
   g_signal_emit (__VA_ARGS__); \
 } G_STMT_END
 
+/* Takes ownership of the text and the attributes. */
 static void
-update_preedit_state (NimfxIM *im, const NimfxMessage *message)
+change_preedit (NimfxIM *im, gchar *text, NimfxPreeditAttr **attrs, gint cursor_pos)
 {
-  NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_CLIENT_STATE, message->header.type);
-  gint i;
-
-  g_free (im->priv->preedit_string);
-  im->priv->preedit_string = g_strndup (message->data,
-                                        message->header.data_len - 1 - sizeof (gint));
-
-  gint str_len = strlen (message->data);
-  gint n_attr = (message->header.data_len - str_len - 1 - sizeof (gint)) /
-                 sizeof (NimfxPreeditAttr);
-
-  nimfx_preedit_attr_freev (im->priv->preedit_attrs);
-  im->priv->preedit_attrs = g_malloc0_n (n_attr + 1, sizeof (NimfxPreeditAttr *));
-
-  for (i = 0; i < n_attr; i++)
-    im->priv->preedit_attrs[i] = g_memdup2 (message->data + str_len + 1 + i * sizeof (NimfxPreeditAttr),
-                                           sizeof (NimfxPreeditAttr));
-
-  im->priv->preedit_attrs[n_attr] = NULL;
-
-  memcpy (&im->priv->cursor_pos,
-          message->data + message->header.data_len - sizeof (gint),
-          sizeof (gint));
-}
-
-static gboolean
-dispatch_incoming_message (GSocket     *socket,
-                           GIOCondition condition)
-{
-  g_debug (G_STRLOC ": %s: socket fd:%d", G_STRFUNC, g_socket_get_fd (socket));
-
-  g_autoptr(NimfxMessage) message = NULL;
-  g_autoptr(GObject) context = NULL;
-
-  if (!(condition & (G_IO_HUP | G_IO_ERR)))
-    message = nimfx_recv_message (socket);
-
-  if (message == NULL)
   {
-    nimfx_im_result->cancelled = TRUE;
-    g_clear_pointer (&nimfx_im_result->reply, nimfx_message_unref);
-    nimfx_im_result->is_dispatched = TRUE;
-    g_debug (G_STRLOC ": %s: G_IO_HUP | G_IO_ERR", G_STRFUNC);
-    /* Because two GSource is created over one socket,
-     * when G_IO_HUP | G_IO_ERR, callback can run two times.
-     * the following code avoid that callback runs two times. */
-    GSource *source = g_main_current_source ();
-
-    if (source == nimfx_im_default_source)
-      g_source_destroy (nimfx_im_socket_source);
-    else if (source == nimfx_im_socket_source)
-      g_source_destroy (nimfx_im_default_source);
-
-    if (!g_socket_is_closed (socket))
-      g_socket_close (socket, NULL);
-
-    gpointer       im;
-    GHashTableIter iter;
-
-    g_hash_table_iter_init (&iter, nimfx_im_table);
-
-    while (g_hash_table_iter_next (&iter, NULL, &im))
-      NIMFX_IM (im)->priv->created = FALSE;
-
-    return G_SOURCE_REMOVE;
+    NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_CLIENT_STATE, NIMFX_ACTION_PREEDIT_CHANGED);
+    g_mutex_lock (&connection.mutex);
+    g_free (im->priv->preedit_string);
+    nimfx_preedit_attr_freev (im->priv->preedit_attrs);
+    im->priv->preedit_string = text;
+    im->priv->preedit_attrs  = attrs;
+    im->priv->cursor_pos     = cursor_pos;
+    g_mutex_unlock (&connection.mutex);
   }
 
-  NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_CLIENT_DISPATCH, message->header.type);
-  gboolean retval;
+  EMIT_PROFILED (NIMFX_ACTION_PREEDIT_CHANGED, im, im_signals[PREEDIT_CHANGED], 0);
+}
 
-  NimfxIM *im;
-  im = g_hash_table_lookup (nimfx_im_table,
-                            GUINT_TO_POINTER (message->header.icid));
+static void
+commit (NimfxIM *im, const gchar *text)
+{
+  g_atomic_int_inc (&im->priv->committing);
+  EMIT_PROFILED (NIMFX_ACTION_COMMIT, im, im_signals[COMMIT], 0, text);
+  g_atomic_int_add (&im->priv->committing, -1);
+}
 
-  switch (message->header.type)
+/* Queue both signals before changing the preedit. A handler of either signal
+ * can already type the next character on a new connection. */
+static void
+keep_preedit (NimfxIM *im)
+{
+  Action *last = action_new (NIMFX_ACTION_COMMIT);
+
+  last->text = g_strdup (im->priv->preedit_string);
+  g_queue_push_head (&im->priv->actions, last);
+  g_queue_push_head (&im->priv->actions, action_new (NIMFX_ACTION_PREEDIT_END));
+}
+
+/* A handler can call the library again. A different thread must first let
+ * the current handler finish, without blocking the other input fields. */
+static void
+lock_context (NimfxIM *im)
+{
+  g_mutex_lock (&connection.mutex);
+  while (im->priv->dispatching && im->priv->dispatching != g_thread_self ())
+    g_cond_wait (&im->priv->idle, &connection.mutex);
+}
+
+static void
+dispatch_and_unlock (NimfxIM *im)
+{
+  NimfxIMPrivate *priv = im->priv;
+  gboolean        outer = priv->dispatching == NULL;
+  Action         *action;
+
+  priv->dispatching = g_thread_self ();
+  while ((action = g_queue_pop_head (&priv->actions)))
   {
-    case NIMFX_MESSAGE_PREEDIT_START:
-    case NIMFX_MESSAGE_PREEDIT_END:
-    case NIMFX_MESSAGE_PREEDIT_CHANGED:
-    case NIMFX_MESSAGE_COMMIT:
-    case NIMFX_MESSAGE_RETRIEVE_SURROUNDING:
-    case NIMFX_MESSAGE_DELETE_SURROUNDING:
-    case NIMFX_MESSAGE_BEEP:
-      if (im == NULL)
+    gboolean handled = FALSE;
+
+    if (action->type == ACTION_KEEP_PREEDIT)
+    {
+      if (*priv->preedit_string == '\0')
       {
-        gboolean handled = FALSE;
-        gboolean boolean_reply = message->header.type == NIMFX_MESSAGE_RETRIEVE_SURROUNDING ||
-                                  message->header.type == NIMFX_MESSAGE_DELETE_SURROUNDING;
-        nimfx_send_message (socket, message->header.icid, message->header.type + 1,
-                            boolean_reply ? &handled : NULL,
-                            boolean_reply ? sizeof handled : 0, NULL);
-        return G_SOURCE_CONTINUE;
+        action_free (action);
+        continue;
       }
-      context = g_object_ref (G_OBJECT (im));
-      break;
-    default:
-      break;
+      keep_preedit (im);
+      action->type  = NIMFX_ACTION_PREEDIT_CHANGED;
+      action->text  = g_strdup ("");
+      action->attrs = g_new0 (NimfxPreeditAttr *, 1);
+    }
+
+    g_mutex_unlock (&connection.mutex);
+    switch (action->type)
+    {
+      case NIMFX_ACTION_PREEDIT_START:
+        EMIT_PROFILED (action->type, im, im_signals[PREEDIT_START], 0);
+        break;
+      case NIMFX_ACTION_PREEDIT_CHANGED:
+        change_preedit (im, g_steal_pointer (&action->text),
+                        g_steal_pointer (&action->attrs), action->cursor_pos);
+        break;
+      case NIMFX_ACTION_PREEDIT_END:
+        EMIT_PROFILED (action->type, im, im_signals[PREEDIT_END], 0);
+        break;
+      case NIMFX_ACTION_COMMIT:
+        commit (im, action->text);
+        break;
+      case NIMFX_ACTION_DELETE_SURROUNDING:
+        EMIT_PROFILED (action->type, im, im_signals[DELETE_SURROUNDING], 0,
+                       action->offset, action->n_chars, &handled);
+        break;
+      case NIMFX_ACTION_BEEP:
+        EMIT_PROFILED (action->type, im, im_signals[BEEP], 0);
+        break;
+      default:
+        g_debug ("Action %d is skipped", action->type);
+        break;
+    }
+
+    action_free (action);
+    g_mutex_lock (&connection.mutex);
   }
 
-  switch (message->header.type)
+  if (priv->source)
+    g_clear_handle_id (&priv->source, g_source_remove);
+
+  if (outer)
   {
-    /* signals */
-    case NIMFX_MESSAGE_PREEDIT_START:
-      EMIT_PROFILED (message, im, im_signals[PREEDIT_START], 0);
-      nimfx_send_message (socket, im->priv->id, NIMFX_MESSAGE_PREEDIT_START_REPLY,
-                          NULL, 0, NULL);
-      break;
-    case NIMFX_MESSAGE_PREEDIT_END:
-      EMIT_PROFILED (message, im, im_signals[PREEDIT_END], 0);
-      nimfx_send_message (socket, im->priv->id, NIMFX_MESSAGE_PREEDIT_END_REPLY,
-                          NULL, 0, NULL);
-      break;
-    case NIMFX_MESSAGE_PREEDIT_CHANGED:
-      update_preedit_state (im, message);
-      EMIT_PROFILED (message, im, im_signals[PREEDIT_CHANGED], 0);
-      nimfx_send_message (socket, im->priv->id,
-                          NIMFX_MESSAGE_PREEDIT_CHANGED_REPLY, NULL, 0, NULL);
-      break;
-    case NIMFX_MESSAGE_COMMIT:
-      EMIT_PROFILED (message, im, im_signals[COMMIT], 0, (const gchar *) message->data);
-      nimfx_send_message (socket, im->priv->id, NIMFX_MESSAGE_COMMIT_REPLY,
-                          NULL, 0, NULL);
-      break;
-    case NIMFX_MESSAGE_RETRIEVE_SURROUNDING:
-      EMIT_PROFILED (message, im, im_signals[RETRIEVE_SURROUNDING], 0, &retval);
-      nimfx_send_message (socket, im->priv->id,
-                          NIMFX_MESSAGE_RETRIEVE_SURROUNDING_REPLY,
-                          &retval, sizeof (gboolean), NULL);
-      break;
-    case NIMFX_MESSAGE_DELETE_SURROUNDING:
-      EMIT_PROFILED (message, im, im_signals[DELETE_SURROUNDING], 0,
-                     ((gint *) message->data)[0],
-                     ((gint *) message->data)[1], &retval);
-      nimfx_send_message (socket, im->priv->id,
-                          NIMFX_MESSAGE_DELETE_SURROUNDING_REPLY,
-                          &retval, sizeof (gboolean), NULL);
-      break;
-    case NIMFX_MESSAGE_BEEP:
-      EMIT_PROFILED (message, im, im_signals[BEEP], 0);
-      nimfx_send_message (socket, im->priv->id, NIMFX_MESSAGE_BEEP_REPLY,
-                          NULL, 0, NULL);
-      break;
-    /* reply */
-    case NIMFX_MESSAGE_CREATE_CONTEXT_REPLY:
-    case NIMFX_MESSAGE_DESTROY_CONTEXT_REPLY:
-    case NIMFX_MESSAGE_FILTER_EVENT_REPLY:
-    case NIMFX_MESSAGE_RESET_REPLY:
-    case NIMFX_MESSAGE_FOCUS_IN_REPLY:
-    case NIMFX_MESSAGE_FOCUS_OUT_REPLY:
-    case NIMFX_MESSAGE_SET_SURROUNDING_REPLY:
-    case NIMFX_MESSAGE_SET_CURSOR_LOCATION_REPLY:
-    case NIMFX_MESSAGE_SET_USE_PREEDIT_REPLY:
-    case NIMFX_MESSAGE_SET_PASSWORD_MODE_REPLY:
-      nimfx_result_push_reply (nimfx_im_result, message);
-      break;
-    default:
-      g_debug (G_STRLOC ": %s: Unknown message type: %d",
-               G_STRFUNC, message->header.type);
-      break;
+    priv->dispatching = NULL;
+    g_cond_broadcast (&priv->idle);
   }
-
-  return G_SOURCE_CONTINUE;
+  g_mutex_unlock (&connection.mutex);
 }
 
-/* g_source_set_callback only takes GSourceFunc, so the source carries the
-   socket it was created for. The condition is rechecked under the lock. */
 static gboolean
-on_incoming_message (gpointer user_data)
+on_actions (gpointer id)
 {
-  GSocket *socket = user_data;
-
-  if (!g_rec_mutex_trylock (&nimfx_im_mutex))
+  if (!g_mutex_trylock (&connection.mutex))
     return G_SOURCE_CONTINUE;
 
-  gboolean keep = G_SOURCE_REMOVE;
-  if (socket == nimfx_im_socket && nimfx_im_result)
+  NimfxIM *context = connection.contexts ? g_hash_table_lookup (connection.contexts, id) : NULL;
+  g_autoptr(GObject) retained = NULL;
+
+  if (context && !g_source_is_destroyed (g_main_current_source ()))
   {
-    GIOCondition condition = g_socket_is_closed (socket) ? G_IO_HUP :
-      g_socket_condition_check (socket, G_IO_IN | G_IO_HUP | G_IO_ERR);
-    keep = condition ? dispatch_incoming_message (socket, condition) :
-                       G_SOURCE_CONTINUE;
+    context->priv->source = 0;
+    /* A dispatcher on another thread drains the queue when its handler returns. */
+    if (!context->priv->dispatching || context->priv->dispatching == g_thread_self ())
+      retained = g_weak_ref_get (&context->priv->self);
   }
-  g_rec_mutex_unlock (&nimfx_im_mutex);
-  return keep;
+
+  if (retained)
+    dispatch_and_unlock (context);
+  else
+    g_mutex_unlock (&connection.mutex);
+
+  return G_SOURCE_REMOVE;
 }
 
-/* Returns when the server has gone to the background, before it listens. */
-static void
-nimfx_im_spawn_server (void)
+/* A program that sudo started uses the server of the user who logged in. In a
+ * container the login user can be someone else, or unknown. */
+static gboolean
+is_own_socket (const struct stat *info)
 {
-  g_autoptr(GError) error = NULL;
+  g_autofree gchar *text = NULL;
+  gchar            *end;
 
-  if (!g_spawn_command_line_sync ("nimfx", NULL, NULL, NULL, &error))
-    g_debug (G_STRLOC ": %s: %s", G_STRFUNC, error->message);
+  if (info->st_uid == geteuid ())
+    return TRUE;
+
+  if (!g_file_get_contents ("/proc/self/loginuid", &text, NULL, NULL))
+    return FALSE;
+
+  guint64 uid = g_ascii_strtoull (text, &end, 10);
+
+  return end != text && uid == info->st_uid;
 }
 
-/* Tries once and never waits, because toolkits call this from their main
- * thread. The socket monitor and focus-in try again for a server that is still
- * starting. */
-static void
-nimfx_im_connect (NimfxIM *im, gboolean spawn_server)
+/* The functions from here on are called with the mutex. */
+
+typedef struct
 {
-  g_rec_mutex_lock (&nimfx_im_mutex);
+  guint32     serial;
+  gboolean    answered;
+  NimfxStatus status;
+} Request;
 
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
+static gboolean
+on_output (G_GNUC_UNUSED gint         fd,
+           G_GNUC_UNUSED GIOCondition condition,
+           G_GNUC_UNUSED gpointer     user_data)
+{
+  if (!g_mutex_trylock (&connection.mutex))
+    return G_SOURCE_CONTINUE;
 
-  if (!nimfx_im_is_connected ())
+  gboolean pending = FALSE;
+  if (!g_source_is_destroyed (g_main_current_source ()))
   {
-    GSocketAddress *address;
-    GStatBuf        info;
-    GError         *error = NULL;
+    pending = nimfx_channel_flush (connection.channel) &&
+              nimfx_channel_has_output (connection.channel);
+    if (!pending)
+      g_clear_pointer (&connection.output, g_source_unref);
+  }
 
-    if (nimfx_im_socket)
+  g_mutex_unlock (&connection.mutex);
+  return pending;
+}
+
+static void
+remove_source (GSource *source)
+{
+  g_source_destroy (source);
+  g_source_unref (source);
+}
+
+static void
+watch_output (void)
+{
+  if (connection.output || !nimfx_channel_has_output (connection.channel))
+    return;
+
+  connection.output = g_unix_fd_source_new (connection.channel->fd, G_IO_OUT);
+  g_source_set_callback (connection.output, G_SOURCE_FUNC (on_output), NULL, NULL);
+  g_source_attach (connection.output, NULL);
+}
+
+static void
+send_message (GByteArray *message)
+{
+  /* Cursor and focus changes have no reply to wait for. */
+  if (nimfx_channel_send (connection.channel, message))
+    watch_output ();
+}
+
+static void
+send_simple (NimfxIM *im, guint16 type, guint32 serial)
+{
+  send_message (nimfx_message_new (type, im->priv->icid, serial));
+}
+
+static void
+send_flag (NimfxIM *im, guint16 type, guint32 serial, gboolean value)
+{
+  GByteArray *message = nimfx_message_new (type, im->priv->icid, serial);
+
+  nimfx_put_uint32 (message, value);
+  send_message (message);
+}
+
+static void
+send_cursor_location (NimfxIM *im)
+{
+  GByteArray *message = nimfx_message_new (NIMFX_MESSAGE_SET_CURSOR_LOCATION,
+                                           im->priv->icid, 0);
+
+  nimfx_put_uint32 (message, im->priv->cursor_area.x);
+  nimfx_put_uint32 (message, im->priv->cursor_area.y);
+  nimfx_put_uint32 (message, im->priv->cursor_area.width);
+  nimfx_put_uint32 (message, im->priv->cursor_area.height);
+  send_message (message);
+}
+
+/* Gives the server a new context with everything that this one was told. */
+static void
+create_context (NimfxIM *im)
+{
+  send_simple (im, NIMFX_MESSAGE_CREATE_CONTEXT, 0);
+
+  if (!im->priv->use_preedit)
+    send_flag (im, NIMFX_MESSAGE_SET_USE_PREEDIT, 0, FALSE);
+  if (im->priv->password_mode)
+    send_flag (im, NIMFX_MESSAGE_SET_PASSWORD_MODE, 0, TRUE);
+  if (im->priv->has_cursor_area)
+    send_cursor_location (im);
+  if (im->priv->focused)
+    send_simple (im, NIMFX_MESSAGE_FOCUS_IN, 0);
+}
+
+static void
+disconnect_from_server (void)
+{
+  GHashTableIter iter;
+  gpointer       im;
+
+  g_clear_pointer (&connection.source, remove_source);
+  g_clear_pointer (&connection.output, remove_source);
+  g_clear_pointer (&connection.channel, nimfx_channel_free);
+
+  if (connection.state == READY)
+  {
+    g_hash_table_iter_init (&iter, connection.contexts);
+    while (g_hash_table_iter_next (&iter, NULL, &im))
     {
-      if (nimfx_im_socket_source)
-      {
-        g_source_destroy (nimfx_im_socket_source);
-        g_source_unref   (nimfx_im_socket_source);
-        nimfx_im_socket_source = NULL;
-      }
-
-      if (nimfx_im_default_source)
-      {
-        g_source_destroy (nimfx_im_default_source);
-        g_source_unref   (nimfx_im_default_source);
-        nimfx_im_default_source = NULL;
-      }
-
-      g_object_unref (nimfx_im_socket);
-      nimfx_im_socket = NULL;
+      NimfxIM *context = im;
+      g_queue_push_tail (&context->priv->actions, action_new (ACTION_KEEP_PREEDIT));
+      schedule_actions (context);
     }
+  }
 
-    nimfx_im_socket = g_socket_new (G_SOCKET_FAMILY_UNIX, G_SOCKET_TYPE_STREAM,
-                                    G_SOCKET_PROTOCOL_DEFAULT, &error);
-    if (nimfx_im_socket == NULL)
+  connection.state = DISCONNECTED;
+}
+
+static gboolean
+same_socket (const struct stat *info)
+{
+  return info->st_dev          == connection.socket_info.st_dev &&
+         info->st_ino          == connection.socket_info.st_ino &&
+         info->st_ctim.tv_sec  == connection.socket_info.st_ctim.tv_sec &&
+         info->st_ctim.tv_nsec == connection.socket_info.st_ctim.tv_nsec;
+}
+
+/* This program and the server come from different versions of Nimfx. */
+static void
+refuse_server (void)
+{
+  struct stat info;
+
+  connection.refused = stat (connection.path, &info) == 0 && same_socket (&info);
+  disconnect_from_server ();
+
+  if (connection.refused)
+    g_warning ("Nimfx was updated. To type with Nimfx in this program, "
+               "log out and log in again.");
+}
+
+static void
+handle_hello_reply (NimfxReader *body)
+{
+  guint16 version = nimfx_get_uint16 (body);
+
+  if (body->failed ||
+      version < NIMFX_PROTOCOL_MIN_VERSION || version > NIMFX_PROTOCOL_MAX_VERSION)
+  {
+    refuse_server ();
+    return;
+  }
+
+  GHashTableIter iter;
+  gpointer       im;
+
+  connection.state   = READY;
+  connection.patient = TRUE;
+
+  g_hash_table_iter_init (&iter, connection.contexts);
+  while (g_hash_table_iter_next (&iter, NULL, &im))
+    create_context (im);
+}
+
+/* Handles what has arrived. The request is NULL if nobody waits for an answer. */
+static void
+handle_incoming (Request *request)
+{
+  NimfxMessage *message;
+
+  nimfx_channel_receive (connection.channel);
+
+  while (connection.channel && (message = nimfx_channel_take (connection.channel)))
+  {
+    NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_CLIENT_DISPATCH, message->type);
+
+    if (connection.state == GREETING && message->type == NIMFX_MESSAGE_HELLO_REPLY)
     {
-      g_warning (G_STRLOC ": %s: %s", G_STRFUNC,
-                 error ? error->message : "Failed to create socket");
-      g_clear_error (&error);
-      g_rec_mutex_unlock (&nimfx_im_mutex);
-      return;
+      handle_hello_reply (&message->body);
     }
-    address = g_unix_socket_address_new_with_type (nimfx_im_socket_path, -1,
-                                                   G_UNIX_SOCKET_ADDRESS_PATH);
-
-    gboolean exists = g_stat (nimfx_im_socket_path, &info) == 0;
-
-    if (exists && im->priv->uid != info.st_uid)
+    else if (connection.state == READY && message->type == NIMFX_MESSAGE_EVENT)
     {
-      g_debug (G_STRLOC ": %s: Can't authenticate", G_STRFUNC);
+      queue_actions (message->icid, &message->body, TRUE);
     }
-    else if (!exists || !g_socket_connect (nimfx_im_socket, address, NULL, &error))
+    else if (connection.state == READY && message->type == NIMFX_MESSAGE_REPLY &&
+             request && message->serial == request->serial)
     {
-      g_debug (G_STRLOC ": %s: %s", G_STRFUNC, error ? error->message : "No socket");
-      g_clear_error (&error);
-      if (spawn_server)
-        nimfx_im_spawn_server ();
-    }
-
-    g_object_unref (address);
-
-    if (nimfx_im_is_connected ())
-    {
-      if (nimfx_im_result->cancelled)
-      {
-        g_clear_pointer (&nimfx_im_result, nimfx_result_unref);
-        nimfx_im_result = nimfx_result_new ();
-      }
-      /* when g_main_context_iteration(), iterate only socket */
-      nimfx_im_socket_source = g_socket_create_source (nimfx_im_socket, G_IO_IN, NULL);
-      g_source_set_can_recurse (nimfx_im_socket_source, TRUE);
-      g_source_set_callback (nimfx_im_socket_source, on_incoming_message,
-                             g_object_ref (nimfx_im_socket), g_object_unref);
-      g_source_attach (nimfx_im_socket_source, nimfx_im_context);
-
-      nimfx_im_default_source = g_socket_create_source (nimfx_im_socket, G_IO_IN, NULL);
-      g_source_set_can_recurse (nimfx_im_default_source, TRUE);
-      g_source_set_callback (nimfx_im_default_source, on_incoming_message,
-                             g_object_ref (nimfx_im_socket), g_object_unref);
-      g_source_attach (nimfx_im_default_source, NULL);
+      request->answered = TRUE;
+      request->status   = nimfx_get_uint32 (&message->body);
+      queue_actions (message->icid, &message->body, FALSE);
     }
     else
     {
-      g_debug (G_STRLOC ": %s: Couldn't connect to nimfx server", G_STRFUNC);
+      g_debug ("A message of type %d is skipped", message->type);
     }
+
+    nimfx_message_free (message);
   }
 
-  g_rec_mutex_unlock (&nimfx_im_mutex);
+  if (connection.channel == NULL || !connection.channel->broken)
+    return;
+
+  /* A server from before the greeting does not know our first message and closes
+   * the connection. */
+  if (connection.state == GREETING)
+    refuse_server ();
+  else
+    disconnect_from_server ();
 }
 
-/* Called with nimfx_im_mutex held. The result can outlive a reconnect. */
 static gboolean
-nimfx_im_request (NimfxIM *im, NimfxMessageType type, gpointer data,
-                  gsize size, GDestroyNotify destroy)
+on_incoming (G_GNUC_UNUSED gint         fd,
+             G_GNUC_UNUSED GIOCondition condition,
+             G_GNUC_UNUSED gpointer     user_data)
 {
-  NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_CLIENT_REQUEST, type);
-  g_autoptr(NimfxResult) result = nimfx_result_ref (nimfx_im_result);
-  if (!nimfx_send_message (nimfx_im_socket, im->priv->id, type, data, size, destroy))
-  {
-    result->cancelled = TRUE;
+  /* The thread that has the mutex reads this message itself. */
+  if (!g_mutex_trylock (&connection.mutex))
+    return G_SOURCE_CONTINUE;
+
+  if (!g_source_is_destroyed (g_main_current_source ()))
+    handle_incoming (NULL);
+
+  g_mutex_unlock (&connection.mutex);
+  return G_SOURCE_CONTINUE;
+}
+
+/* Sends HELLO and does not wait for the answer. Returns FALSE if no server is
+ * there. */
+static gboolean
+connect_to_server (void)
+{
+  struct sockaddr_un address = { .sun_family = AF_UNIX };
+  struct stat        info;
+
+  if (connection.state != DISCONNECTED)
+    return TRUE;
+
+  /* A handler can dispose of the last context while a function still uses it. */
+  if (connection.path == NULL)
     return FALSE;
-  }
-  g_autoptr(NimfxMessage) reply =
-    nimfx_result_wait_reply (result, nimfx_im_context, im->priv->id, type + 1);
-  if (result->cancelled || reply == NULL)
+
+  if (g_strlcpy (address.sun_path, connection.path, sizeof address.sun_path) >=
+      sizeof address.sun_path || stat (connection.path, &info) != 0)
     return FALSE;
-  if (type == NIMFX_MESSAGE_FILTER_EVENT)
+
+  if (!is_own_socket (&info))
   {
-    gboolean handled;
-    memcpy (&handled, reply->data, sizeof handled);
-    return handled;
+    g_debug ("%s belongs to another user", connection.path);
+    return TRUE;
   }
+
+  if (connection.refused && same_socket (&info))
+    return TRUE;
+
+  gint fd = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+
+  if (fd < 0)
+  {
+    g_warning ("Cannot create a socket: %s", g_strerror (errno));
+    return TRUE;
+  }
+
+  if (connect (fd, (struct sockaddr *) &address, sizeof address) != 0)
+  {
+    gint error = errno;
+
+    g_debug ("Cannot connect to %s: %s", connection.path, g_strerror (error));
+    close (fd);
+
+    /* EAGAIN means that a server is there, but takes no more connections. */
+    return error == EAGAIN;
+  }
+
+  GByteArray *hello = nimfx_message_new (NIMFX_MESSAGE_HELLO, 0, NIMFX_PROTOCOL_MAGIC);
+
+  nimfx_put_uint16 (hello, NIMFX_PROTOCOL_MIN_VERSION);
+  nimfx_put_uint16 (hello, NIMFX_PROTOCOL_MAX_VERSION);
+
+  if (!same_socket (&info))
+    connection.patient = TRUE;
+  connection.socket_info = info;
+  connection.refused = FALSE;
+  connection.channel = nimfx_channel_new (fd);
+  connection.state   = GREETING;
+  send_message (hello);
+
+  connection.source = g_unix_fd_source_new (fd, G_IO_IN | G_IO_HUP | G_IO_ERR);
+  g_source_set_callback (connection.source, G_SOURCE_FUNC (on_incoming), NULL, NULL);
+  g_source_set_can_recurse (connection.source, TRUE);
+  g_source_attach (connection.source, NULL);
+
   return TRUE;
 }
 
+/* Waits for the answer to the request, or for the greeting if request is NULL.
+ * The program stands still here, so this never takes longer than the timeout. */
 static void
-nimfx_im_create_context (NimfxIM *im)
+wait_for_server (Request *request)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
+  NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_WAIT, 0);
+  gint64 deadline = g_get_monotonic_time () + REPLY_TIMEOUT_MS * G_TIME_SPAN_MILLISECOND;
 
-  g_rec_mutex_lock (&nimfx_im_mutex);
-  im->priv->creating = TRUE;
-  /* A new server context has no cursor location yet. */
-  im->priv->has_cursor_area = FALSE;
-  im->priv->created = nimfx_im_request (im, NIMFX_MESSAGE_CREATE_CONTEXT, NULL, 0, NULL);
-  if (im->priv->created && !im->priv->use_preedit)
-    nimfx_im_request (im, NIMFX_MESSAGE_SET_USE_PREEDIT,
-                      &im->priv->use_preedit, sizeof (gboolean), NULL);
-  if (im->priv->created && im->priv->password_mode)
-    nimfx_im_request (im, NIMFX_MESSAGE_SET_PASSWORD_MODE,
-                      &im->priv->password_mode, sizeof (gboolean), NULL);
-  im->priv->creating = FALSE;
-  if (im->priv->created && im->priv->focused)
-    nimfx_im_request (im, NIMFX_MESSAGE_FOCUS_IN, NULL, 0, NULL);
-  g_rec_mutex_unlock (&nimfx_im_mutex);
+  /* This thread polls for writes until it gets the reply. A second watch
+   * would keep waking the main loop on a socket that is already writable. */
+  g_clear_pointer (&connection.output, remove_source);
+  while (connection.channel &&
+         (request ? !request->answered : connection.state == GREETING))
+  {
+    gint64        left    = deadline - g_get_monotonic_time ();
+    struct pollfd poll_fd = { .fd = connection.channel->fd, .events = POLLIN };
+
+    if (left <= 0)
+    {
+      g_warning ("The input method server does not answer");
+      connection.patient = FALSE;
+
+      /* Its late answers belong to no request any more. The new connection
+       * shows when the server works again. */
+      if (request)
+      {
+        disconnect_from_server ();
+        connect_to_server ();
+      }
+
+      break;
+    }
+
+    if (nimfx_channel_has_output (connection.channel))
+      poll_fd.events |= POLLOUT;
+
+    if (poll (&poll_fd, 1, (left + 999) / 1000) <= 0)
+      continue;
+
+    if (poll_fd.revents & POLLOUT)
+      nimfx_channel_flush (connection.channel);
+    if (poll_fd.revents & ~POLLOUT)
+      handle_incoming (request);
+  }
+
+  if (connection.channel)
+    watch_output ();
 }
 
-/* Called with nimfx_im_mutex held. */
-static void
-nimfx_im_ensure_context (NimfxIM *im, gboolean spawn_server)
+/* Without a running main loop, the old connection can still look ready.
+ * Drain it before sending a key. Once sent, a key cannot safely be retried. */
+static gboolean
+connection_ended (void)
 {
-  /* A request can run signal handlers of other contexts, which may focus this
-   * one. nimfx_im_create_context() sends that focus when it is done. */
-  if (im->priv->creating)
-    return;
+  struct pollfd fd = { .fd = connection.channel->fd };
 
-  if (!nimfx_im_is_connected ())
-    nimfx_im_connect (im, spawn_server);
+  return connection.channel->broken || (poll (&fd, 1, 0) > 0 && (fd.revents & (POLLHUP | POLLERR)));
+}
 
-  if (nimfx_im_is_connected () && !im->priv->created)
-    nimfx_im_create_context (im);
+static gboolean
+prepare_connection (gboolean wait_for_greeting)
+{
+  while (connection.channel && connection_ended ())
+    handle_incoming (NULL);
+
+  connect_to_server ();
+
+  if (connection.state == GREETING)
+  {
+    handle_incoming (NULL);
+    if (wait_for_greeting && connection.patient)
+      wait_for_server (NULL);
+  }
+
+  return connection.state == READY;
+}
+
+/* Starts a request that the server answers. Requests with the serial number 0
+ * get no answer. */
+static Request
+request_new (void)
+{
+  if (++connection.last_serial == 0)
+    connection.last_serial = 1;
+
+  return (Request) { .serial = connection.last_serial, .status = NIMFX_STATUS_NOT_HANDLED };
 }
 
 static void
-on_changed (G_GNUC_UNUSED GFileMonitor     *monitor,
-            G_GNUC_UNUSED GFile            *file,
-            G_GNUC_UNUSED GFile            *other_file,
-            GFileMonitorEvent event_type,
-            gpointer          user_data)
+spawn_server (void)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
+  g_autoptr(GError) error = NULL;
 
-  g_autoptr(GObject) retained = g_weak_ref_get (user_data);
-  if (retained == NULL)
-    return;
-  NimfxIM *im = NIMFX_IM (retained);
-  g_rec_mutex_lock (&nimfx_im_mutex);
+  /* Returns when the server has gone to the background, before it listens. */
+  if (!g_spawn_command_line_sync ("nimfx", NULL, NULL, NULL, &error))
+    g_debug ("Cannot start the server: %s", error->message);
+}
 
+static void
+on_socket_file_changed (G_GNUC_UNUSED GFileMonitor *monitor,
+                        G_GNUC_UNUSED GFile        *file,
+                        G_GNUC_UNUSED GFile        *other_file,
+                        GFileMonitorEvent           event_type,
+                        G_GNUC_UNUSED gpointer      user_data)
+{
   /* The file appears before the server listens on it. The server then sets the
    * file mode, so the second event covers a connection that came too early. */
-  if (event_type == G_FILE_MONITOR_EVENT_CREATED ||
-      event_type == G_FILE_MONITOR_EVENT_ATTRIBUTE_CHANGED)
-    nimfx_im_ensure_context (im, FALSE);
-  g_rec_mutex_unlock (&nimfx_im_mutex);
+  if (event_type != G_FILE_MONITOR_EVENT_CREATED &&
+      event_type != G_FILE_MONITOR_EVENT_ATTRIBUTE_CHANGED)
+    return;
+
+  g_mutex_lock (&connection.mutex);
+
+  /* The last context can go while this waits for the mutex. */
+  if (connection.monitor)
+    connect_to_server ();
+
+  g_mutex_unlock (&connection.mutex);
+}
+
+/* The functions from here on are called without the mutex. */
+
+/* Sends a request without a body and waits for its answer. */
+static void
+request_simple (NimfxIM *im, guint16 type)
+{
+  Request request = request_new ();
+
+  NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_CLIENT_REQUEST, type);
+  send_simple (im, type, request.serial);
+  wait_for_server (&request);
 }
 
 static void
-monitor_target_free (gpointer data, G_GNUC_UNUSED GClosure *closure)
+request_flag (NimfxIM *im, guint16 type, gboolean value)
 {
-  g_weak_ref_clear (data);
-  g_free (data);
+  Request request = request_new ();
+
+  NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_CLIENT_REQUEST, type);
+  send_flag (im, type, request.serial, value);
+  wait_for_server (&request);
 }
 
 /**
  * nimfx_im_focus_out:
  * @im: a #NimfxIM
  *
- * Notifies the input method that the caller has lost focus.
+ * Notifies the input method that the caller has lost focus. The input method
+ * commits the text that is being composed before this function returns.
  */
 void
 nimfx_im_focus_out (NimfxIM *im)
@@ -516,17 +844,13 @@ nimfx_im_focus_out (NimfxIM *im)
 
   g_return_if_fail (NIMFX_IS_IM (im));
 
-  g_rec_mutex_lock (&nimfx_im_mutex);
-  im->priv->focused = FALSE;
-  if (!nimfx_im_is_connected ())
-  {
-    g_rec_mutex_unlock (&nimfx_im_mutex);
-    return;
-  }
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (im));
-  nimfx_im_request (im, NIMFX_MESSAGE_FOCUS_OUT,
-                     NULL, 0, NULL);
-  g_rec_mutex_unlock (&nimfx_im_mutex);
+
+  lock_context (im);
+  im->priv->focused = FALSE;
+  if (prepare_connection (FALSE))
+    request_simple (im, NIMFX_MESSAGE_FOCUS_OUT);
+  dispatch_and_unlock (im);
 }
 
 /**
@@ -544,22 +868,21 @@ nimfx_im_set_cursor_location (NimfxIM              *im,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
+  g_return_if_fail (NIMFX_IS_IM (im));
   g_return_if_fail (area != NULL);
-  g_rec_mutex_lock (&nimfx_im_mutex);
-  if (!NIMFX_IS_IM (im) || !nimfx_im_is_connected () ||
-      (im->priv->has_cursor_area && rectangle_equal (&im->priv->cursor_area, area)))
-  {
-    g_rec_mutex_unlock (&nimfx_im_mutex);
-    return;
-  }
+
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (im));
-  /* Record before the request: nested dispatch can send a newer location. */
-  im->priv->cursor_area     = *area;
-  im->priv->has_cursor_area = TRUE;
-  if (!nimfx_im_request (im, NIMFX_MESSAGE_SET_CURSOR_LOCATION,
-                         (gchar *) area, sizeof (NimfxRectangle), NULL))
-    im->priv->has_cursor_area = FALSE;
-  g_rec_mutex_unlock (&nimfx_im_mutex);
+
+  g_mutex_lock (&connection.mutex);
+  if (!im->priv->has_cursor_area ||
+      memcmp (&im->priv->cursor_area, area, sizeof *area) != 0)
+  {
+    im->priv->cursor_area     = *area;
+    im->priv->has_cursor_area = TRUE;
+    if (connection.state == READY)
+      send_cursor_location (im);
+  }
+  g_mutex_unlock (&connection.mutex);
 }
 
 /**
@@ -578,17 +901,17 @@ nimfx_im_set_use_preedit (NimfxIM  *im,
 
   g_return_if_fail (NIMFX_IS_IM (im));
 
-  g_rec_mutex_lock (&nimfx_im_mutex);
-  im->priv->use_preedit = use_preedit;
-  if (!nimfx_im_is_connected ())
-  {
-    g_rec_mutex_unlock (&nimfx_im_mutex);
-    return;
-  }
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (im));
-  nimfx_im_request (im, NIMFX_MESSAGE_SET_USE_PREEDIT,
-                     (gchar *) &use_preedit, sizeof (gboolean), NULL);
-  g_rec_mutex_unlock (&nimfx_im_mutex);
+
+  use_preedit = !!use_preedit;
+  lock_context (im);
+  if (im->priv->use_preedit != use_preedit)
+  {
+    im->priv->use_preedit = use_preedit;
+    if (connection.state == READY)
+      request_flag (im, NIMFX_MESSAGE_SET_USE_PREEDIT, use_preedit);
+  }
+  dispatch_and_unlock (im);
 }
 
 /**
@@ -608,19 +931,18 @@ nimfx_im_set_password_mode (NimfxIM  *im,
 
   g_return_if_fail (NIMFX_IS_IM (im));
 
+  g_autoptr(GObject) retained = g_object_ref (G_OBJECT (im));
+
   password_mode = !!password_mode;
-  g_rec_mutex_lock (&nimfx_im_mutex);
+  lock_context (im);
   /* Toolkits call this on every focus change, so skip needless requests. */
   if (im->priv->password_mode != password_mode)
   {
-    g_autoptr(GObject) retained = g_object_ref (G_OBJECT (im));
     im->priv->password_mode = password_mode;
-    /* A context that does not exist yet gets the mode when it is created. */
-    if (nimfx_im_is_connected () && im->priv->created)
-      nimfx_im_request (im, NIMFX_MESSAGE_SET_PASSWORD_MODE,
-                        &password_mode, sizeof (gboolean), NULL);
+    if (connection.state == READY)
+      request_flag (im, NIMFX_MESSAGE_SET_PASSWORD_MODE, password_mode);
   }
-  g_rec_mutex_unlock (&nimfx_im_mutex);
+  dispatch_and_unlock (im);
 }
 
 /**
@@ -630,9 +952,9 @@ nimfx_im_set_password_mode (NimfxIM  *im,
  * @len: the byte length of @text, or -1 if @text is nul-terminated.
  * @cursor_index: the character index of the cursor within @text.
  *
- * Sets surrounding text to input method. This function is expected to be
- * called in response to NimfxIM::retrieve-surrounding which is emitted by
- * nimfx_engine_emit_retrieve_surrounding().
+ * Sets surrounding text to input method. Call this function in a handler of
+ * #NimfxIM::retrieve-surrounding, and return %TRUE from that handler. At other
+ * times the input method does not use the text.
  */
 void
 nimfx_im_set_surrounding (NimfxIM    *im,
@@ -642,28 +964,26 @@ nimfx_im_set_surrounding (NimfxIM    *im,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
+  g_return_if_fail (NIMFX_IS_IM (im));
   g_return_if_fail (text != NULL);
   g_return_if_fail (len >= -1);
-  gsize str_len = len == -1 ? strlen (text) : (gsize) len;
-  g_return_if_fail (str_len <= G_MAXUINT16 - 1 - 2 * sizeof (gint));
 
-  gchar *data = g_malloc0 (str_len + 1 + 2 * sizeof (gint));
-  memcpy (data, text, str_len);
-
-  memcpy (data + str_len + 1, &len, sizeof len);
-  memcpy (data + str_len + 1 + sizeof len, &cursor_index, sizeof cursor_index);
-
-  g_rec_mutex_lock (&nimfx_im_mutex);
-  if (!NIMFX_IS_IM (im) || !nimfx_im_is_connected ())
+  if (!g_utf8_validate (text, len, NULL))
   {
-    g_rec_mutex_unlock (&nimfx_im_mutex);
-    g_free (data);
+    g_debug ("The surrounding text is not valid");
     return;
   }
-  g_autoptr(GObject) retained = g_object_ref (G_OBJECT (im));
-  nimfx_im_request (im, NIMFX_MESSAGE_SET_SURROUNDING,
-                     data, str_len + 1 + 2 * sizeof (gint), g_free);
-  g_rec_mutex_unlock (&nimfx_im_mutex);
+
+  glong n_chars = g_utf8_strlen (text, len);
+  glong cursor  = CLAMP (cursor_index, 0, n_chars);
+  glong start   = MAX (cursor - MAX_SURROUNDING_CHARS, 0);
+  glong end     = MIN (cursor + MAX_SURROUNDING_CHARS, n_chars);
+
+  g_mutex_lock (&connection.mutex);
+  g_free (im->priv->surrounding_text);
+  im->priv->surrounding_text   = g_utf8_substring (text, start, end);
+  im->priv->surrounding_cursor = cursor - start;
+  g_mutex_unlock (&connection.mutex);
 }
 
 /**
@@ -679,14 +999,14 @@ nimfx_im_focus_in (NimfxIM *im)
 
   g_return_if_fail (NIMFX_IS_IM (im));
 
-  g_rec_mutex_lock (&nimfx_im_mutex);
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (im));
+
+  lock_context (im);
+  if (prepare_connection (FALSE))
+    send_simple (im, NIMFX_MESSAGE_FOCUS_IN, 0);
+  /* A new connection sends this after the greeting. */
   im->priv->focused = TRUE;
-  if (nimfx_im_is_connected () && im->priv->created && !im->priv->creating)
-    nimfx_im_request (im, NIMFX_MESSAGE_FOCUS_IN, NULL, 0, NULL);
-  else
-    nimfx_im_ensure_context (im, FALSE);
-  g_rec_mutex_unlock (&nimfx_im_mutex);
+  dispatch_and_unlock (im);
 }
 
 /**
@@ -713,7 +1033,8 @@ nimfx_im_get_preedit_string (NimfxIM            *im,
   g_debug (G_STRLOC ":%s", G_STRFUNC);
 
   g_return_if_fail (NIMFX_IS_IM (im));
-  g_rec_mutex_lock (&nimfx_im_mutex);
+
+  g_mutex_lock (&connection.mutex);
 
   if (str)
     *str = g_strdup (im->priv->preedit_string);
@@ -723,29 +1044,96 @@ nimfx_im_get_preedit_string (NimfxIM            *im,
 
   if (cursor_pos)
     *cursor_pos = im->priv->cursor_pos;
-  g_rec_mutex_unlock (&nimfx_im_mutex);
+
+  g_mutex_unlock (&connection.mutex);
 }
 
 /**
  * nimfx_im_reset:
  * @im: a #NimfxIM
  *
- * Reset the input method.
+ * Reset the input method. The input method commits the text that is being
+ * composed before this function returns.
  */
 void
 nimfx_im_reset (NimfxIM *im)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  g_rec_mutex_lock (&nimfx_im_mutex);
-  if (!NIMFX_IS_IM (im) || !nimfx_im_is_connected ())
-  {
-    g_rec_mutex_unlock (&nimfx_im_mutex);
+  g_return_if_fail (NIMFX_IS_IM (im));
+
+  /* Many programs reset the input method each time they get a text. By then the
+   * next syllable has already begun, and it must stay in the preedit. */
+  if (g_atomic_int_get (&im->priv->committing) > 0)
     return;
-  }
+
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (im));
-  nimfx_im_request (im, NIMFX_MESSAGE_RESET, NULL, 0, NULL);
-  g_rec_mutex_unlock (&nimfx_im_mutex);
+
+  lock_context (im);
+  if (prepare_connection (FALSE))
+    request_simple (im, NIMFX_MESSAGE_RESET);
+  dispatch_and_unlock (im);
+}
+
+static NimfxStatus
+filter_event (NimfxIM          *im,
+              const NimfxEvent *event,
+              NimfxSurrounding  surrounding)
+{
+  NimfxStatus status = NIMFX_STATUS_NOT_HANDLED;
+
+  {
+    NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_CLIENT_LOCK, 0);
+    lock_context (im);
+  }
+
+  if (prepare_connection (TRUE))
+  {
+    NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_CLIENT_REQUEST, NIMFX_MESSAGE_FILTER_EVENT);
+    Request     request = request_new ();
+    GByteArray *message = nimfx_message_new (NIMFX_MESSAGE_FILTER_EVENT,
+                                             im->priv->icid, request.serial);
+
+    /* The handler can return TRUE and give no text. */
+    if (surrounding == NIMFX_SURROUNDING_TEXT && im->priv->surrounding_text == NULL)
+      surrounding = NIMFX_SURROUNDING_NONE;
+
+    nimfx_put_uint32 (message, event->key.type);
+    nimfx_put_uint32 (message, event->key.state);
+    nimfx_put_uint32 (message, event->key.keyval);
+    nimfx_put_uint32 (message, event->key.hardware_keycode);
+    nimfx_put_uint32 (message, surrounding);
+
+    if (surrounding == NIMFX_SURROUNDING_TEXT)
+    {
+      nimfx_put_text   (message, im->priv->surrounding_text);
+      nimfx_put_uint32 (message, im->priv->surrounding_cursor);
+      g_clear_pointer  (&im->priv->surrounding_text, g_free);
+    }
+
+    send_message (message);
+    wait_for_server (&request);
+    status = request.status;
+  }
+
+  dispatch_and_unlock (im);
+
+  return status;
+}
+
+/* Asks the program for the text around the cursor. */
+static NimfxSurrounding
+retrieve_surrounding (NimfxIM *im)
+{
+  gboolean handled = FALSE;
+
+  g_mutex_lock (&connection.mutex);
+  g_clear_pointer (&im->priv->surrounding_text, g_free);
+  g_mutex_unlock (&connection.mutex);
+
+  EMIT_PROFILED (NIMFX_MESSAGE_FILTER_EVENT, im, im_signals[RETRIEVE_SURROUNDING], 0, &handled);
+
+  return handled ? NIMFX_SURROUNDING_TEXT : NIMFX_SURROUNDING_NONE;
 }
 
 /**
@@ -753,7 +1141,8 @@ nimfx_im_reset (NimfxIM *im)
  * @im: a #NimfxIM
  * @event: a #NimfxEvent
  *
- * Let the input method handle the @event.
+ * Let the input method handle the @event. If the input method hangs, this
+ * function returns %FALSE after a short time.
  *
  * Returns: %TRUE if the input method handled the @event.
  */
@@ -764,26 +1153,29 @@ nimfx_im_filter_event (NimfxIM    *im,
   NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_CLIENT_FILTER, event ? event->key.type : -1);
   g_debug (G_STRLOC ":%s", G_STRFUNC);
 
-  {
-    NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_CLIENT_LOCK, 0);
-    g_rec_mutex_lock (&nimfx_im_mutex);
-  }
-  if (!NIMFX_IS_IM (im) || !nimfx_im_is_connected ())
-  {
-    g_rec_mutex_unlock (&nimfx_im_mutex);
-    return FALSE;
-  }
+  g_return_val_if_fail (NIMFX_IS_IM (im), FALSE);
+  g_return_val_if_fail (event != NULL, FALSE);
+
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (im));
-  gboolean handled = nimfx_im_request (im, NIMFX_MESSAGE_FILTER_EVENT,
-                                       event, sizeof (NimfxEvent), NULL);
-  g_rec_mutex_unlock (&nimfx_im_mutex);
-  return handled;
+
+  NimfxStatus status = filter_event (im, event, NIMFX_SURROUNDING_UNKNOWN);
+
+  if (status == NIMFX_STATUS_NEEDS_SURROUNDING)
+    status = filter_event (im, event, retrieve_surrounding (im));
+
+  return status == NIMFX_STATUS_HANDLED;
 }
 
 /**
  * nimfx_im_new:
  *
- * Creates a new #NimfxIM.
+ * Creates a new #NimfxIM. This function starts the input method server if it
+ * does not run, and does not wait for it.
+ *
+ * Several threads can use input contexts at the same time, but each thread needs its
+ * own. Most signals are emitted while a function of this library runs. After a click on
+ * a candidate, for example, no function runs, and the thread with the default main
+ * context emits them.
  *
  * Returns: a new #NimfxIM
  */
@@ -801,65 +1193,91 @@ nimfx_im_init (NimfxIM *im)
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   im->priv = nimfx_im_get_instance_private (im);
-  im->priv->use_preedit = TRUE;
+  g_weak_ref_init (&im->priv->self, im);
+  g_cond_init (&im->priv->idle);
+  im->priv->use_preedit    = TRUE;
+  im->priv->preedit_string = g_strdup ("");
+  im->priv->preedit_attrs  = g_new0 (NimfxPreeditAttr *, 1);
 
-  static guint16 next_id = 0;
-  guint16 id;
+  g_mutex_lock (&connection.mutex);
 
-  g_rec_mutex_lock (&nimfx_im_mutex);
-
-  if ((im->priv->uid = get_login_uid ()) == (uid_t) -1)
-    im->priv->uid = getuid ();
-
-  if (!nimfx_im_socket_path)
-    nimfx_im_socket_path = nimfx_get_socket_path ();
-
-  if (nimfx_im_context == NULL)
-    nimfx_im_context = g_main_context_new ();
-  else
-    g_main_context_ref (nimfx_im_context);
-
-  if (nimfx_im_result == NULL)
-    nimfx_im_result = nimfx_result_new ();
-
-  if (nimfx_im_table == NULL)
-    nimfx_im_table = g_hash_table_new_full (g_direct_hash, g_direct_equal,
-                                            NULL, NULL);
-
-  if (im->priv->monitor == NULL)
+  if (connection.contexts == NULL)
   {
-    GFile *file;
+    connection.contexts = g_hash_table_new (g_direct_hash, g_direct_equal);
+    connection.path     = nimfx_get_socket_path ();
 
-    file = g_file_new_for_path (nimfx_im_socket_path);
-    im->priv->monitor = g_file_monitor_file (file, G_FILE_MONITOR_NONE, NULL, NULL);
-    if (im->priv->monitor)
+    g_autoptr(GFile) file = g_file_new_for_path (connection.path);
+
+    connection.monitor = g_file_monitor_file (file, G_FILE_MONITOR_NONE, NULL, NULL);
+    if (connection.monitor)
     {
-      /* Set an explicit millisecond debounce limit rather than G_PRIORITY_LOW. */
-      g_file_monitor_set_rate_limit (im->priv->monitor, 250);
-      GWeakRef *target = g_new0 (GWeakRef, 1);
-      g_weak_ref_init (target, im);
-      im->priv->monitor_handler = g_signal_connect_data (im->priv->monitor, "changed",
-                                G_CALLBACK (on_changed), target, monitor_target_free, 0);
+      g_file_monitor_set_rate_limit (connection.monitor, 250);
+      g_signal_connect (connection.monitor, "changed",
+                        G_CALLBACK (on_socket_file_changed), NULL);
     }
-
-    g_object_unref (file);
   }
 
-  im->priv->preedit_string = g_strdup ("");
-  im->priv->preedit_attrs  = g_malloc0_n (1, sizeof (NimfxPreeditAttr *));
+  if (g_hash_table_size (connection.contexts) == G_MAXUINT16)
+  {
+    g_critical ("This program has too many input contexts");
+    g_mutex_unlock (&connection.mutex);
+    return;
+  }
 
-  do {
-    id = next_id++;
-  } while (id == 0 || g_hash_table_contains (nimfx_im_table,
-                                             GUINT_TO_POINTER (id)));
+  do
+    im->priv->icid = ++connection.last_icid;
+  while (im->priv->icid == 0 ||
+         g_hash_table_contains (connection.contexts, GUINT_TO_POINTER (im->priv->icid)));
 
-  im->priv->id = id;
+  g_hash_table_insert (connection.contexts, GUINT_TO_POINTER (im->priv->icid), im);
 
-  g_hash_table_insert (nimfx_im_table, GUINT_TO_POINTER (im->priv->id), im);
+  if (connection.state == READY)
+    create_context (im);
+  else if (!connect_to_server ())
+    spawn_server ();
 
-  nimfx_im_ensure_context (im, TRUE);
+  g_mutex_unlock (&connection.mutex);
+}
 
-  g_rec_mutex_unlock (&nimfx_im_mutex);
+static void
+nimfx_im_dispose (GObject *object)
+{
+  g_debug (G_STRLOC ": %s", G_STRFUNC);
+
+  NimfxIM *im = NIMFX_IM (object);
+
+  g_mutex_lock (&connection.mutex);
+
+  if (connection.contexts &&
+      g_hash_table_lookup (connection.contexts, GUINT_TO_POINTER (im->priv->icid)) == im)
+  {
+    if (im->priv->source)
+      g_clear_handle_id (&im->priv->source, g_source_remove);
+    g_queue_clear_full (&im->priv->actions, (GDestroyNotify) action_free);
+    g_hash_table_remove (connection.contexts, GUINT_TO_POINTER (im->priv->icid));
+
+    if (connection.state == READY)
+      send_simple (im, NIMFX_MESSAGE_DESTROY_CONTEXT, 0);
+
+    if (g_hash_table_size (connection.contexts) == 0)
+    {
+      disconnect_from_server ();
+      g_clear_pointer (&connection.contexts, g_hash_table_unref);
+      g_clear_pointer (&connection.path, g_free);
+
+      if (connection.monitor)
+      {
+        g_signal_handlers_disconnect_by_func (connection.monitor,
+                                              on_socket_file_changed, NULL);
+        g_file_monitor_cancel (connection.monitor);
+        g_clear_object (&connection.monitor);
+      }
+    }
+  }
+
+  g_mutex_unlock (&connection.mutex);
+
+  G_OBJECT_CLASS (nimfx_im_parent_class)->dispose (object);
 }
 
 static void
@@ -869,60 +1287,11 @@ nimfx_im_finalize (GObject *object)
 
   NimfxIM *im = NIMFX_IM (object);
 
-  g_rec_mutex_lock (&nimfx_im_mutex);
-
-  g_hash_table_remove (nimfx_im_table, GUINT_TO_POINTER (im->priv->id));
-  if (im->priv->monitor)
-  {
-    g_signal_handler_disconnect (im->priv->monitor, im->priv->monitor_handler);
-    g_file_monitor_cancel (im->priv->monitor);
-  }
-
-  if (nimfx_im_is_connected () && im->priv->created)
-  {
-    nimfx_im_request (im, NIMFX_MESSAGE_DESTROY_CONTEXT, NULL, 0, NULL);
-  }
-
-  g_main_context_unref (nimfx_im_context);
-
-  if (im->priv->monitor)
-    g_object_unref (im->priv->monitor);
-
-  if (g_hash_table_size (nimfx_im_table) == 0)
-  {
-    g_hash_table_unref (nimfx_im_table);
-    nimfx_result_unref (nimfx_im_result);
-
-    if (nimfx_im_socket)
-      g_object_unref (nimfx_im_socket);
-
-    if (nimfx_im_socket_source)
-      g_source_destroy (nimfx_im_socket_source);
-
-    if (nimfx_im_socket_source)
-      g_source_unref   (nimfx_im_socket_source);
-
-    if (nimfx_im_default_source)
-      g_source_destroy (nimfx_im_default_source);
-
-    if (nimfx_im_default_source)
-      g_source_unref   (nimfx_im_default_source);
-
-    g_free (nimfx_im_socket_path);
-
-    nimfx_im_socket         = NULL;
-    nimfx_im_socket_source  = NULL;
-    nimfx_im_default_source = NULL;
-    nimfx_im_context        = NULL;
-    nimfx_im_result         = NULL;
-    nimfx_im_table          = NULL;
-    nimfx_im_socket_path    = NULL;
-  }
-
   g_free (im->priv->preedit_string);
   nimfx_preedit_attr_freev (im->priv->preedit_attrs);
-
-  g_rec_mutex_unlock (&nimfx_im_mutex);
+  g_free (im->priv->surrounding_text);
+  g_cond_clear (&im->priv->idle);
+  g_weak_ref_clear (&im->priv->self);
 
   G_OBJECT_CLASS (nimfx_im_parent_class)->finalize (object);
 }
@@ -934,6 +1303,7 @@ nimfx_im_class_init (NimfxIMClass *klass)
 
   GObjectClass *object_class = G_OBJECT_CLASS (klass);
 
+  object_class->dispose  = nimfx_im_dispose;
   object_class->finalize = nimfx_im_finalize;
 
   /**
@@ -948,8 +1318,7 @@ nimfx_im_class_init (NimfxIMClass *klass)
                   G_TYPE_FROM_CLASS (klass),
                   G_SIGNAL_RUN_LAST,
                   G_STRUCT_OFFSET (NimfxIMClass, preedit_start),
-                  NULL, NULL,
-                  nimfx_cclosure_marshal_VOID__VOID,
+                  NULL, NULL, NULL,
                   G_TYPE_NONE, 0);
 
   /**
@@ -964,8 +1333,7 @@ nimfx_im_class_init (NimfxIMClass *klass)
                   G_TYPE_FROM_CLASS (klass),
                   G_SIGNAL_RUN_LAST,
                   G_STRUCT_OFFSET (NimfxIMClass, preedit_end),
-                  NULL, NULL,
-                  nimfx_cclosure_marshal_VOID__VOID,
+                  NULL, NULL, NULL,
                   G_TYPE_NONE, 0);
 
   /**
@@ -980,8 +1348,7 @@ nimfx_im_class_init (NimfxIMClass *klass)
                   G_TYPE_FROM_CLASS (klass),
                   G_SIGNAL_RUN_LAST,
                   G_STRUCT_OFFSET (NimfxIMClass, preedit_changed),
-                  NULL, NULL,
-                  nimfx_cclosure_marshal_VOID__VOID,
+                  NULL, NULL, NULL,
                   G_TYPE_NONE, 0);
 
   /**
@@ -997,8 +1364,7 @@ nimfx_im_class_init (NimfxIMClass *klass)
                   G_OBJECT_CLASS_TYPE (klass),
                   G_SIGNAL_RUN_LAST,
                   G_STRUCT_OFFSET (NimfxIMClass, commit),
-                  NULL, NULL,
-                  nimfx_cclosure_marshal_VOID__STRING,
+                  NULL, NULL, NULL,
                   G_TYPE_NONE, 1,
                   G_TYPE_STRING);
 
@@ -1018,8 +1384,7 @@ nimfx_im_class_init (NimfxIMClass *klass)
                   G_TYPE_FROM_CLASS (klass),
                   G_SIGNAL_RUN_LAST,
                   G_STRUCT_OFFSET (NimfxIMClass, retrieve_surrounding),
-                  g_signal_accumulator_true_handled, NULL,
-                  nimfx_cclosure_marshal_BOOLEAN__VOID,
+                  g_signal_accumulator_true_handled, NULL, NULL,
                   G_TYPE_BOOLEAN, 0);
 
   /**
@@ -1039,8 +1404,7 @@ nimfx_im_class_init (NimfxIMClass *klass)
                   G_TYPE_FROM_CLASS (klass),
                   G_SIGNAL_RUN_LAST,
                   G_STRUCT_OFFSET (NimfxIMClass, delete_surrounding),
-                  g_signal_accumulator_true_handled, NULL,
-                  nimfx_cclosure_marshal_BOOLEAN__INT_INT,
+                  g_signal_accumulator_true_handled, NULL, NULL,
                   G_TYPE_BOOLEAN, 2,
                   G_TYPE_INT,
                   G_TYPE_INT);
@@ -1057,7 +1421,6 @@ nimfx_im_class_init (NimfxIMClass *klass)
                   G_TYPE_FROM_CLASS (klass),
                   G_SIGNAL_RUN_LAST,
                   G_STRUCT_OFFSET (NimfxIMClass, beep),
-                  NULL, NULL,
-                  nimfx_cclosure_marshal_VOID__VOID,
+                  NULL, NULL, NULL,
                   G_TYPE_NONE, 0);
 }

@@ -56,14 +56,16 @@ nimfx_wayland_surrounding_is_valid (const char *text, uint32_t cursor)
   return TRUE;
 }
 
-/* Compute UTF-8 byte lengths around the cursor for input-method-v2 delete. */
+/* Converts a range in characters, relative to the cursor, to the bytes before and
+ * after the cursor. The protocols cannot delete a text that does not touch the
+ * cursor. */
 static inline gboolean
-nimfx_wayland_v2_delete_lengths (const gchar *text,
-                                 guint        cursor_bytes,
-                                 gint         offset_chars,
-                                 gint         n_chars,
-                                 uint32_t    *before_length,
-                                 uint32_t    *after_length)
+nimfx_wayland_get_delete_lengths (const gchar *text,
+                                  guint        cursor_bytes,
+                                  gint         offset_chars,
+                                  gint         n_chars,
+                                  uint32_t    *before_length,
+                                  uint32_t    *after_length)
 {
   const gchar *cursor;
   const gchar *start;
@@ -87,10 +89,8 @@ nimfx_wayland_v2_delete_lengths (const gchar *text,
   start = g_utf8_offset_to_pointer (text, cursor_index + offset_chars);
   end   = g_utf8_offset_to_pointer (start, n_chars);
 
-  if (before_length != NULL)
-    *before_length = (uint32_t) (cursor - start);
-  if (after_length != NULL)
-    *after_length = (uint32_t) (end - cursor);
+  *before_length = (uint32_t) (cursor - start);
+  *after_length  = (uint32_t) (end - cursor);
 
   return TRUE;
 }

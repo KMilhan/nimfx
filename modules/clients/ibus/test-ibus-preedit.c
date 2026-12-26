@@ -17,11 +17,10 @@
  * along with this program;  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "nimfx-ibus-preedit.h"
-#include "nimfx-message-private.h"
-#include <gio/gunixsocketaddress.h>
-#include <glib/gstdio.h>
-#include <string.h>
+#define main nimfx_ibus_main
+#include "nimfx-ibus.c"
+#undef main
+#include "nimfx-test-server.h"
 
 static void
 test_ibus_preedit_character_offsets (void)
@@ -114,58 +113,6 @@ test_ibus_preedit_clamping_and_filtering (void)
   g_object_unref (text);
 }
 
-static gchar *socket_path;
-
-typedef struct
-{
-  GSocket *listener;
-  GThread *thread;
-} FakeIBusServer;
-
-static gpointer
-serve_ibus (gpointer data)
-{
-  FakeIBusServer *server = data;
-  GSocket *conn = g_socket_accept (server->listener, NULL, NULL);
-  g_assert_nonnull (conn);
-
-  NimfxMessage *message;
-  while ((message = nimfx_recv_message (conn)))
-  {
-    guint16 icid = message->header.icid;
-    NimfxMessageType type = message->header.type;
-    nimfx_message_unref (message);
-    g_assert_true (nimfx_send_message (conn, icid, type + 1, NULL, 0, NULL));
-  }
-
-  g_object_unref (conn);
-  return NULL;
-}
-
-static FakeIBusServer *
-start_ibus_server (void)
-{
-  FakeIBusServer *server = g_new0 (FakeIBusServer, 1);
-  g_autoptr(GSocketAddress) address =
-    g_unix_socket_address_new_with_type (socket_path, -1,
-                                         G_UNIX_SOCKET_ADDRESS_PATH);
-  server->listener = g_socket_new (G_SOCKET_FAMILY_UNIX, G_SOCKET_TYPE_STREAM,
-                                   G_SOCKET_PROTOCOL_DEFAULT, NULL);
-  g_assert_true (g_socket_bind (server->listener, address, FALSE, NULL));
-  g_assert_true (g_socket_listen (server->listener, NULL));
-  server->thread = g_thread_new ("fake-ibus-server", serve_ibus, server);
-  return server;
-}
-
-static void
-stop_ibus_server (FakeIBusServer *server)
-{
-  g_thread_join (server->thread);
-  g_object_unref (server->listener);
-  g_assert_cmpint (g_unlink (socket_path), ==, 0);
-  g_free (server);
-}
-
 static void
 on_void_signal (G_GNUC_UNUSED NimfxIM *im, gpointer user_data)
 {
@@ -204,7 +151,7 @@ on_delete_signal (G_GNUC_UNUSED NimfxIM *im,
 static void
 test_ibus_clear_im_disconnects_signals (void)
 {
-  FakeIBusServer *server = start_ibus_server ();
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
   NimfxIM *im = nimfx_im_new ();
   NimfxIM *retained = g_object_ref (im);
   guint owner_calls = 0;
@@ -238,19 +185,58 @@ test_ibus_clear_im_disconnects_signals (void)
   nimfx_ibus_clear_im (NULL, &owner_calls);
 
   g_object_unref (retained);
-  stop_ibus_server (server);
+  test_server_stop (server);
+}
+
+static void
+set_surrounding_text (IBusEngine  *engine,
+                      const gchar *string)
+{
+  IBusText *text = g_object_ref_sink (ibus_text_new_from_string (string));
+
+  IBUS_ENGINE_GET_CLASS (engine)->set_surrounding_text (engine, text, 1, 1);
+  g_object_unref (text);
+}
+
+/* The Hanja key asks for the text around the cursor each time. */
+static void
+test_ibus_surrounding_text (void)
+{
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+  IBusEngine *engine = g_object_new (nimfx_ibus_engine_get_type (), "engine-name", "nimfx",
+                                     "object-path", "/nimfx", NULL);
+  NimfxIM    *im     = ((NimfxIBusEngine *) engine)->im;
+  NimfxEvent  key    = { .key = { NIMFX_EVENT_KEY_PRESS, 0, '?', 0 } };
+  IBusText   *text   = NULL;
+  guint       cursor = 0, anchor = 0;
+
+  /* There is no bus here. IBus leaks a text that it cannot send. */
+  g_signal_handlers_disconnect_by_func (im, commit, engine);
+  for (gint i = 0; i < 2; i++)
+    g_test_expect_message ("IBUS", G_LOG_LEVEL_CRITICAL, "*connection != NULL*");
+
+  engine->client_capabilities = IBUS_CAP_SURROUNDING_TEXT;
+  set_surrounding_text (engine, "가나");
+  g_assert_true (nimfx_im_filter_event (im, &key));
+
+  ibus_engine_get_surrounding_text (engine, &text, &cursor, &anchor);
+  g_test_assert_expected_messages ();
+  g_assert_cmpstr (ibus_text_get_text (text), ==, "가나");
+  g_object_add_weak_pointer (G_OBJECT (text), (gpointer *) &text);
+  g_object_unref (text);
+
+  /* Nobody keeps the old text. */
+  set_surrounding_text (engine, "다");
+  g_assert_null (text);
+
+  g_object_unref (engine);
+  test_server_stop (server);
 }
 
 int
 main (int argc, char **argv)
 {
-  g_autofree gchar *runtime = g_dir_make_tmp ("nimfx-test-ibus-preedit-XXXXXX", NULL);
-  g_assert_nonnull (runtime);
-  g_setenv ("XDG_RUNTIME_DIR", runtime, TRUE);
-  g_autofree gchar *directory = g_build_filename (runtime, "nimfx", NULL);
-  g_assert_cmpint (g_mkdir (directory, 0700), ==, 0);
-  socket_path = g_build_filename (directory, "socket", NULL);
-
+  test_server_init ();
   g_test_init (&argc, &argv, NULL);
   g_test_add_func ("/ibus/preedit/character-offsets",
                    test_ibus_preedit_character_offsets);
@@ -258,10 +244,9 @@ main (int argc, char **argv)
                    test_ibus_preedit_clamping_and_filtering);
   g_test_add_func ("/ibus/dispose/disconnects-signals",
                    test_ibus_clear_im_disconnects_signals);
-  gint status = g_test_run ();
+  g_test_add_func ("/ibus/surrounding-text", test_ibus_surrounding_text);
 
-  g_rmdir (directory);
-  g_rmdir (runtime);
-  g_free (socket_path);
+  gint status = g_test_run ();
+  test_server_exit ();
   return status;
 }

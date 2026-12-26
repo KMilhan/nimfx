@@ -1,499 +1,841 @@
-/* NimfxIM client behavior against a private in-process server. */
-#include "nimfx.h"
-#include "nimfx-message-private.h"
-#include <gio/gunixsocketaddress.h>
-#include <glib/gstdio.h>
-#include <string.h>
-#include <unistd.h>
+/* -*- Mode: C; indent-tabs-mode: nil; c-basic-offset: 2; tab-width: 2 -*- */
 
+
+/* NimfxIM in a program */
+
+#include "nimfx-test-server.h"
+
+/* Longer than any call takes on a busy machine, and well below the time that a program
+ * waits for a server that hangs */
+#define PROMPT_TIME (G_TIME_SPAN_SECOND / 2)
+
+/* What the program sees */
 typedef struct
 {
-  GSocket *listener;
-  GSocket *connection;
-  GThread *thread;
-  GMutex   lock;
-  GArray  *cursor_areas;
-  guint    created;
-  guint    focus_ins;
-  gboolean use_preedit;
-  gboolean password_mode;
-  guint    password_mode_count;
-  /* Sends a commit to the first context before it answers this message type
-   * of a later context. */
-  NimfxMessageType interrupted_type;
-  guint16  first_icid;
-  gboolean interleave_filter_event;
-  gboolean got_retrieve_reply;
-  gboolean got_set_surrounding;
-} FakeServer;
+  NimfxIM     *im;
+  GString     *log;
+  const gchar *text;   /* for the server, with the cursor in the middle */
+  guint        asked;
+} Program;
 
-static gchar *socket_path;
-
-static gpointer
-serve (gpointer data)
-{
-  FakeServer *server = data;
-  GSocket *connection = g_socket_accept (server->listener, NULL, NULL);
-  g_assert_nonnull (connection);
-  g_mutex_lock (&server->lock);
-  server->connection = g_object_ref (connection);
-  g_mutex_unlock (&server->lock);
-
-  NimfxMessage *message;
-  gboolean pending_filter_reply = FALSE;
-  guint16  pending_filter_icid = 0;
-
-  while ((message = nimfx_recv_message (connection)))
-  {
-    gboolean handled = FALSE;
-    gboolean boolean_reply = message->header.type == NIMFX_MESSAGE_FILTER_EVENT;
-    gboolean send_reply = TRUE;
-    g_mutex_lock (&server->lock);
-    if (message->header.type == NIMFX_MESSAGE_CREATE_CONTEXT)
-    {
-      if (server->created++ == 0)
-        server->first_icid = message->header.icid;
-    }
-    else if (message->header.type == NIMFX_MESSAGE_FOCUS_IN)
-      server->focus_ins++;
-    else if (message->header.type == NIMFX_MESSAGE_SET_USE_PREEDIT)
-      memcpy (&server->use_preedit, message->data, sizeof server->use_preedit);
-    else if (message->header.type == NIMFX_MESSAGE_SET_PASSWORD_MODE)
-    {
-      memcpy (&server->password_mode, message->data, sizeof server->password_mode);
-      server->password_mode_count++;
-    }
-    else if (message->header.type == NIMFX_MESSAGE_SET_CURSOR_LOCATION)
-      g_array_append_vals (server->cursor_areas, message->data, 1);
-    else if (message->header.type == NIMFX_MESSAGE_RETRIEVE_SURROUNDING_REPLY)
-      server->got_retrieve_reply = TRUE;
-    else if (message->header.type == NIMFX_MESSAGE_SET_SURROUNDING)
-      server->got_set_surrounding = TRUE;
-    g_mutex_unlock (&server->lock);
-
-    if (message->header.type == server->interrupted_type &&
-        message->header.icid != server->first_icid)
-      g_assert_true (nimfx_send_message (connection, server->first_icid,
-                                         NIMFX_MESSAGE_COMMIT, "a", 2, NULL));
-
-    if (message->header.type == NIMFX_MESSAGE_COMMIT_REPLY)
-    {
-      send_reply = FALSE;
-    }
-    else if (server->interleave_filter_event &&
-        message->header.type == NIMFX_MESSAGE_FILTER_EVENT)
-    {
-      pending_filter_reply = TRUE;
-      pending_filter_icid = message->header.icid;
-      send_reply = FALSE;
-      g_assert_true (nimfx_send_message (connection, message->header.icid,
-                                         NIMFX_MESSAGE_RETRIEVE_SURROUNDING,
-                                         NULL, 0, NULL));
-    }
-    else if (message->header.type == NIMFX_MESSAGE_RETRIEVE_SURROUNDING_REPLY)
-    {
-      send_reply = FALSE;
-    }
-    else if (pending_filter_reply &&
-             message->header.type == NIMFX_MESSAGE_SET_SURROUNDING)
-    {
-      /* Deliver outer FILTER_EVENT_REPLY before inner SET_SURROUNDING_REPLY. */
-      gboolean filter_handled = TRUE;
-      g_assert_true (nimfx_send_message (connection, pending_filter_icid,
-                                         NIMFX_MESSAGE_FILTER_EVENT_REPLY,
-                                         &filter_handled, sizeof filter_handled, NULL));
-      pending_filter_reply = FALSE;
-    }
-
-    if (send_reply)
-      g_assert_true (nimfx_send_message (connection, message->header.icid,
-                                         message->header.type + 1,
-                                         boolean_reply ? &handled : NULL,
-                                         boolean_reply ? sizeof handled : 0, NULL));
-    nimfx_message_unref (message);
-  }
-  g_object_unref (connection);
-  return NULL;
-}
-
-static FakeServer *
-fake_server_start (void)
-{
-  FakeServer *server = g_new0 (FakeServer, 1);
-  g_autoptr(GSocketAddress) address =
-    g_unix_socket_address_new_with_type (socket_path, -1, G_UNIX_SOCKET_ADDRESS_PATH);
-  g_mutex_init (&server->lock);
-  server->use_preedit = TRUE;
-  server->interrupted_type = NIMFX_MESSAGE_NONE;
-  server->cursor_areas = g_array_new (FALSE, FALSE, sizeof (NimfxRectangle));
-  server->listener = g_socket_new (G_SOCKET_FAMILY_UNIX, G_SOCKET_TYPE_STREAM,
-                                   G_SOCKET_PROTOCOL_DEFAULT, NULL);
-  g_assert_true (g_socket_bind (server->listener, address, FALSE, NULL));
-  g_assert_true (g_socket_listen (server->listener, NULL));
-  server->thread = g_thread_new ("fake-nimfx", serve, server);
-  return server;
-}
-
-/* Joins after the client closes, or after shutdown() forces a disconnect. */
 static void
-fake_server_stop (FakeServer *server, gboolean disconnect)
+on_preedit_start (G_GNUC_UNUSED NimfxIM *im,
+                  Program               *program)
 {
-  if (disconnect)
-  {
-    g_mutex_lock (&server->lock);
-    g_assert_true (g_socket_shutdown (server->connection, TRUE, TRUE, NULL));
-    g_mutex_unlock (&server->lock);
-  }
-  g_thread_join (server->thread);
-  g_clear_object (&server->connection);
-  g_object_unref (server->listener);
-  g_assert_cmpint (g_unlink (socket_path), ==, 0);
-  g_array_unref (server->cursor_areas);
-  g_mutex_clear (&server->lock);
-  g_free (server);
-}
-
-static guint
-cursor_count (FakeServer *server)
-{
-  g_mutex_lock (&server->lock);
-  guint count = server->cursor_areas->len;
-  g_mutex_unlock (&server->lock);
-  return count;
+  g_string_append (program->log, "start ");
 }
 
 static void
-assert_last_cursor (FakeServer *server, const NimfxRectangle *expected)
+on_preedit_changed (NimfxIM *im,
+                    Program *program)
 {
-  g_mutex_lock (&server->lock);
-  g_assert_cmpuint (server->cursor_areas->len, >, 0);
-  NimfxRectangle last = g_array_index (server->cursor_areas, NimfxRectangle,
-                                       server->cursor_areas->len - 1);
-  g_mutex_unlock (&server->lock);
-  g_assert_cmpmem (&last, sizeof last, expected, sizeof *expected);
-}
+  g_autofree gchar  *text  = NULL;
+  NimfxPreeditAttr **attrs = NULL;
+  gint               cursor;
 
-/* The client connects when its socket monitor sees the new server. */
-static void
-wait_for_context (FakeServer *server)
-{
-  gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
-  for (;;)
-  {
-    g_mutex_lock (&server->lock);
-    gboolean created = server->created == 1;
-    g_mutex_unlock (&server->lock);
-    if (created)
-      break;
-    g_assert_cmpint (g_get_monotonic_time (), <, deadline);
-    g_main_context_iteration (NULL, FALSE);
-    g_usleep (10 * G_TIME_SPAN_MILLISECOND);
-  }
+  nimfx_im_get_preedit_string (im, &text, &attrs, &cursor);
+  g_assert_cmpint (cursor, ==, g_utf8_strlen (text, -1));
+  if (*text)
+    g_assert_cmpint (attrs[0]->end_index, ==, cursor);
+  nimfx_preedit_attr_freev (attrs);
+  g_string_append_printf (program->log, "preedit(%s) ", text);
 }
 
 static void
-assert_client_state (FakeServer *server, guint focus_ins, gboolean use_preedit)
+on_preedit_end (G_GNUC_UNUSED NimfxIM *im,
+                Program               *program)
 {
-  g_mutex_lock (&server->lock);
-  g_assert_cmpuint (server->created, ==, 1);
-  g_assert_cmpuint (server->focus_ins, ==, focus_ins);
-  g_assert_cmpint (server->use_preedit, ==, use_preedit);
-  g_mutex_unlock (&server->lock);
+  g_string_append (program->log, "end ");
 }
 
 static void
-test_unchanged_cursor_location_is_sent_once (void)
+on_commit (G_GNUC_UNUSED NimfxIM *im,
+           const gchar           *text,
+           Program               *program)
 {
-  const NimfxRectangle first  = { 10, 20, 0, 18 };
-  const NimfxRectangle second = { 24, 20, 0, 18 };
-  FakeServer *server = fake_server_start ();
-  NimfxIM *im = nimfx_im_new ();
-
-  nimfx_im_set_cursor_location (im, &first);
-  nimfx_im_set_cursor_location (im, &first);
-  g_assert_cmpuint (cursor_count (server), ==, 1);
-  assert_last_cursor (server, &first);
-
-  nimfx_im_set_cursor_location (im, &second);
-  nimfx_im_set_cursor_location (im, &second);
-  nimfx_im_set_cursor_location (im, &first);
-  g_assert_cmpuint (cursor_count (server), ==, 3);
-  assert_last_cursor (server, &first);
-
-  g_object_unref (im);
-  fake_server_stop (server, FALSE);
-}
-
-static void
-test_reconnect_resends_cursor_location (void)
-{
-  const NimfxRectangle area = { 10, 20, 0, 18 };
-  FakeServer *server = fake_server_start ();
-  NimfxIM *im = nimfx_im_new ();
-  nimfx_im_set_cursor_location (im, &area);
-  g_assert_cmpuint (cursor_count (server), ==, 1);
-
-  /* Let the client observe the hangup before the socket file reappears. */
-  fake_server_stop (server, TRUE);
-  while (g_main_context_iteration (NULL, FALSE))
-    ;
-
-  server = fake_server_start ();
-  wait_for_context (server);
-
-  nimfx_im_set_cursor_location (im, &area);
-  g_assert_cmpuint (cursor_count (server), ==, 1);
-  assert_last_cursor (server, &area);
-
-  g_object_unref (im);
-  fake_server_stop (server, FALSE);
-}
-
-/* GNOME gives an IBus engine 4 seconds to start, and at login the server can
- * need most of that. */
-static void
-test_new_does_not_wait_for_the_server (void)
-{
-  gint64 start = g_get_monotonic_time ();
-  NimfxIM *im = nimfx_im_new ();
-  g_assert_cmpint (g_get_monotonic_time () - start, <, G_TIME_SPAN_SECOND / 2);
-
-  NimfxEvent event = { 0 };
-  event.key.type = NIMFX_EVENT_KEY_PRESS;
-  g_assert_false (nimfx_im_filter_event (im, &event));
-  g_object_unref (im);
-}
-
-static void
-test_late_server_receives_client_state (void)
-{
-  NimfxIM *im = nimfx_im_new ();
-  nimfx_im_set_use_preedit (im, FALSE);
-  nimfx_im_focus_in (im);
-
-  FakeServer *server = fake_server_start ();
-  wait_for_context (server);
-  assert_client_state (server, 1, FALSE);
-
-  g_object_unref (im);
-  fake_server_stop (server, FALSE);
-}
-
-static void
-test_late_server_ignores_lost_focus (void)
-{
-  NimfxIM *im = nimfx_im_new ();
-  nimfx_im_focus_in (im);
-  nimfx_im_focus_out (im);
-
-  FakeServer *server = fake_server_start ();
-  wait_for_context (server);
-  assert_client_state (server, 0, TRUE);
-
-  g_object_unref (im);
-  fake_server_stop (server, FALSE);
-}
-
-/* A toolkit that does not run the GLib main loop gets no monitor events. */
-static void
-test_focus_in_connects_without_main_loop (void)
-{
-  NimfxIM *im = nimfx_im_new ();
-  FakeServer *server = fake_server_start ();
-  nimfx_im_focus_in (im);
-  assert_client_state (server, 1, TRUE);
-
-  g_object_unref (im);
-  fake_server_stop (server, FALSE);
-}
-
-static void
-assert_password_mode (FakeServer *server, gboolean password_mode, guint count)
-{
-  g_mutex_lock (&server->lock);
-  g_assert_cmpint (server->password_mode, ==, password_mode);
-  g_assert_cmpuint (server->password_mode_count, ==, count);
-  g_mutex_unlock (&server->lock);
-}
-
-static void
-test_password_mode_is_sent_on_change (void)
-{
-  FakeServer *server = fake_server_start ();
-  NimfxIM *im = nimfx_im_new ();
-
-  nimfx_im_set_password_mode (im, FALSE);
-  assert_password_mode (server, FALSE, 0);
-  nimfx_im_set_password_mode (im, TRUE);
-  nimfx_im_set_password_mode (im, TRUE);
-  assert_password_mode (server, TRUE, 1);
-  nimfx_im_set_password_mode (im, FALSE);
-  assert_password_mode (server, FALSE, 2);
-
-  g_object_unref (im);
-  fake_server_stop (server, FALSE);
-}
-
-/* The daemon can start or restart while a password field has the focus. */
-static void
-test_late_server_receives_password_mode (void)
-{
-  NimfxIM *im = nimfx_im_new ();
-  nimfx_im_set_password_mode (im, TRUE);
-  nimfx_im_focus_in (im);
-
-  for (guint i = 0; i < 2; i++)
-  {
-    FakeServer *server = fake_server_start ();
-    wait_for_context (server);
-    assert_client_state (server, 1, TRUE);
-    assert_password_mode (server, TRUE, 1);
-    fake_server_stop (server, TRUE);
-    while (g_main_context_iteration (NULL, FALSE))
-      ;
-  }
-
-  g_object_unref (im);
-}
-
-static void
-focus_other (G_GNUC_UNUSED NimfxIM *im, G_GNUC_UNUSED const gchar *text, gpointer other)
-{
-  nimfx_im_focus_in (other);
-}
-
-/* A handler of one context focuses another that is still being created. */
-static void
-test_focus_in_during_creation_is_sent_once (gconstpointer type)
-{
-  NimfxIM *first = nimfx_im_new ();
-  NimfxIM *second = nimfx_im_new ();
-  nimfx_im_set_use_preedit (second, FALSE);
-  g_signal_connect (first, "commit", G_CALLBACK (focus_other), second);
-
-  FakeServer *server = fake_server_start ();
-  g_mutex_lock (&server->lock);
-  server->interrupted_type = GPOINTER_TO_INT (type);
-  g_mutex_unlock (&server->lock);
-  nimfx_im_focus_in (first);
-  nimfx_im_focus_out (first);
-
-  gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
-  guint focus_ins = 0;
-  while (focus_ins < 2)
-  {
-    g_assert_cmpint (g_get_monotonic_time (), <, deadline);
-    g_main_context_iteration (NULL, FALSE);
-    g_usleep (10 * G_TIME_SPAN_MILLISECOND);
-    g_mutex_lock (&server->lock);
-    focus_ins = server->focus_ins;
-    g_mutex_unlock (&server->lock);
-  }
-  g_mutex_lock (&server->lock);
-  g_assert_cmpuint (server->created, ==, 2);
-  g_assert_cmpuint (server->focus_ins, ==, 2);
-  g_assert_false (server->use_preedit);
-  g_mutex_unlock (&server->lock);
-
-  g_object_unref (second);
-  g_object_unref (first);
-  fake_server_stop (server, FALSE);
+  g_string_append_printf (program->log, "commit(%s) ", text);
 }
 
 static gboolean
-on_retrieve_surrounding (NimfxIM *im, gpointer user_data)
+on_retrieve_surrounding (NimfxIM *im,
+                         Program *program)
 {
-  gboolean *called = user_data;
-  *called = TRUE;
-  nimfx_im_set_surrounding (im, "hello", -1, 5);
+  program->asked++;
+  if (program->text == NULL)
+    return FALSE;
+
+  nimfx_im_set_surrounding (im, program->text, -1, g_utf8_strlen (program->text, -1) / 2);
+  return TRUE;
+}
+
+static Program *
+program_new (void)
+{
+  Program *program = g_new0 (Program, 1);
+
+  program->im  = nimfx_im_new ();
+  program->log = g_string_new (NULL);
+  g_signal_connect (program->im, "preedit-start",   G_CALLBACK (on_preedit_start),   program);
+  g_signal_connect (program->im, "preedit-changed", G_CALLBACK (on_preedit_changed), program);
+  g_signal_connect (program->im, "preedit-end",     G_CALLBACK (on_preedit_end),     program);
+  g_signal_connect (program->im, "commit",          G_CALLBACK (on_commit),          program);
+  g_signal_connect (program->im, "retrieve-surrounding",
+                    G_CALLBACK (on_retrieve_surrounding), program);
+
+  return program;
+}
+
+static void
+program_free (Program *program)
+{
+  g_clear_object (&program->im);
+  g_string_free (program->log, TRUE);
+  g_free (program);
+}
+
+static gboolean
+press (Program *program,
+       gchar    key)
+{
+  NimfxEvent event = { .key = { NIMFX_EVENT_KEY_PRESS, 0, key, 0 } };
+
+  return nimfx_im_filter_event (program->im, &event);
+}
+
+#define assert_seen(program, expected) G_STMT_START { \
+  g_assert_cmpstr (g_strchomp ((program)->log->str), ==, expected); \
+  g_string_truncate ((program)->log, 0); \
+} G_STMT_END
+
+static void
+run_main_loop (void)
+{
+  while (g_main_context_iteration (NULL, FALSE))
+    ;
+}
+
+/* A program that has the focus and is connected */
+static Program *
+program_with_focus (TestServer *server)
+{
+  Program *program = program_new ();
+
+  nimfx_im_focus_in (program->im);
+  test_server_assert_requests (server, "hello A.create A.focus-in", TRUE);
+
+  return program;
+}
+
+/* A program without a GLib main loop, such as one that uses Qt without GLib, must
+ * work as well. */
+static void
+test_one_answer_for_each_key (void)
+{
+  TestServer *server  = test_server_start (TEST_SERVER_NORMAL);
+  Program    *program = program_new ();
+
+  nimfx_im_focus_in (program->im);
+  g_assert_false (press (program, ' '));
+  g_assert_true (press (program, 'a'));
+  assert_seen (program, "start preedit(a)");
+  g_assert_true (press (program, 'b'));
+  g_assert_true (press (program, ' '));
+  assert_seen (program, "preedit(ab) commit(ab) preedit() end");
+  test_server_assert_requests (server, "hello A.create A.focus-in "
+                                       "A.key( ) A.key(a) A.key(b) A.key( )", FALSE);
+
+  press (program, 'c');
+  nimfx_im_reset (program->im);
+  press (program, 'd');
+  nimfx_im_focus_out (program->im);
+  assert_seen (program, "start preedit(c) commit(c) preedit() end "
+                        "start preedit(d) commit(d) preedit() end");
+  test_server_assert_requests (server, "A.key(c) A.reset A.key(d) A.focus-out", FALSE);
+
+  program_free (program);
+  test_server_stop (server);
+}
+
+static void
+test_unchanged_values_are_sent_once (void)
+{
+  const NimfxRectangle first   = { 10, 20, 0, 18 };
+  const NimfxRectangle second  = { 24, 20, 0, 18 };
+  TestServer          *server  = test_server_start (TEST_SERVER_NORMAL);
+  Program             *program = program_with_focus (server);
+
+  nimfx_im_set_cursor_location (program->im, &first);
+  nimfx_im_set_cursor_location (program->im, &first);
+  nimfx_im_set_cursor_location (program->im, &second);
+  nimfx_im_set_cursor_location (program->im, &second);
+  nimfx_im_set_cursor_location (program->im, &first);
+  test_server_assert_requests (server, "A.cursor(10) A.cursor(24) A.cursor(10)", FALSE);
+
+  /* Toolkits set this with each focus change. */
+  nimfx_im_set_password_mode (program->im, FALSE);
+  nimfx_im_set_password_mode (program->im, TRUE);
+  nimfx_im_set_password_mode (program->im, 2);
+  nimfx_im_set_password_mode (program->im, FALSE);
+  test_server_assert_requests (server, "A.password(1) A.password(0)", FALSE);
+  nimfx_im_set_use_preedit (program->im, TRUE);
+  nimfx_im_set_use_preedit (program->im, FALSE);
+  nimfx_im_set_use_preedit (program->im, FALSE);
+  test_server_assert_requests (server, "A.use-preedit(0)", FALSE);
+
+  program_free (program);
+  test_server_stop (server);
+}
+
+/* GNOME gives an IBus engine 4 seconds to start, and at login the server can need
+ * most of that. */
+static void
+test_no_wait_without_a_server (void)
+{
+  gint64   start   = g_get_monotonic_time ();
+  Program *program = program_new ();
+
+  nimfx_im_focus_in (program->im);
+  g_assert_false (press (program, 'a'));
+  nimfx_im_reset (program->im);
+  nimfx_im_focus_out (program->im);
+  g_assert_cmpint (g_get_monotonic_time () - start, <, PROMPT_TIME);
+  assert_seen (program, "");
+
+  program_free (program);
+}
+
+/* The server can start late, or start again after a crash or an update. */
+static void
+test_new_server_gets_the_state (void)
+{
+  const NimfxRectangle area     = { 10, 20, 0, 18 };
+  Program             *program  = program_new ();
+  Program             *inactive = program_new ();
+
+  nimfx_im_set_use_preedit (program->im, FALSE);
+  nimfx_im_set_password_mode (program->im, TRUE);
+  nimfx_im_set_cursor_location (program->im, &area);
+  nimfx_im_focus_in (program->im);
+  nimfx_im_focus_in (inactive->im);
+  nimfx_im_focus_out (inactive->im);
+
+  for (guint i = 0; i < 2; i++)
+  {
+    TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+    gint64    deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
+    guint          len = 0;
+
+    /* The order of the contexts is not defined. */
+    while (len < strlen ("hello A.create A.use-preedit(0) A.password(1) A.cursor(10) "
+                         "A.focus-in B.create "))
+    {
+      g_assert_cmpint (g_get_monotonic_time (), <, deadline);
+      g_main_context_iteration (NULL, FALSE);
+      g_usleep (1000);
+      g_mutex_lock (&server->mutex);
+      len = server->log->len;
+      g_mutex_unlock (&server->mutex);
+    }
+    g_mutex_lock (&server->mutex);
+    g_assert_true (g_str_equal (server->log->str,
+                                "hello A.create A.use-preedit(0) A.password(1) A.cursor(10) "
+                                "A.focus-in B.create ") ||
+                   g_str_equal (server->log->str,
+                                "hello A.create B.create B.use-preedit(0) B.password(1) "
+                                "B.cursor(10) B.focus-in "));
+    g_mutex_unlock (&server->mutex);
+    test_server_stop (server);
+    run_main_loop ();
+  }
+
+  program_free (program);
+  program_free (inactive);
+}
+
+static void
+test_surrounding_text (void)
+{
+  TestServer       *server  = test_server_start (TEST_SERVER_NORMAL);
+  Program          *program = program_with_focus (server);
+  g_autoptr(GString) longer = g_string_new (NULL);
+
+  while (longer->len < 15000)
+    g_string_append (longer, "가나다라마");
+
+  /* Most keys do not need it. */
+  press (program, 'a');
+  press (program, ' ');
+  g_assert_cmpuint (program->asked, ==, 0);
+  g_string_truncate (program->log, 0);
+
+  g_assert_true (press (program, '?'));
+  assert_seen (program, "commit(none)");
+  program->text = "가나다라";
+  press (program, '?');
+  assert_seen (program, "commit(4,2)");
+  program->text = "";
+  press (program, '?');
+  assert_seen (program, "commit(0,0)");
+  program->text = longer->str;
+  press (program, '?');
+  assert_seen (program, "commit(2000,1000)");
+  g_assert_cmpuint (program->asked, ==, 4);
+
+  program_free (program);
+  test_server_stop (server);
+}
+
+static void
+test_events_and_unknown_actions (void)
+{
+  TestServer *server   = test_server_start (TEST_SERVER_NORMAL);
+  Program    *program  = program_with_focus (server);
+  gint64      deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
+
+  /* For example a click on a candidate */
+  g_assert_false (press (program, '+'));
+  while (program->log->len == 0 && g_get_monotonic_time () < deadline)
+  {
+    g_main_context_iteration (NULL, FALSE);
+    g_usleep (1000);
+  }
+  assert_seen (program, "commit(later)");
+
+  g_assert_true (press (program, 'a'));
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*not valid*");
+  g_assert_true (press (program, '*'));
+  g_test_assert_expected_messages ();
+  assert_seen (program, "start preedit(a) commit(ok)");
+
+  program_free (program);
+  test_server_stop (server);
+}
+
+static void
+reset_in_handler (NimfxIM                    *im,
+                  G_GNUC_UNUSED const gchar *text,
+                  G_GNUC_UNUSED gpointer     user_data)
+{
+  nimfx_im_reset (im);
+}
+
+static void
+focus_out_in_handler (NimfxIM                    *im,
+                      G_GNUC_UNUSED const gchar *text,
+                      G_GNUC_UNUSED gpointer     user_data)
+{
+  nimfx_im_focus_out (im);
+}
+
+static void
+type_in_other_program (G_GNUC_UNUSED NimfxIM     *im,
+                       G_GNUC_UNUSED const gchar *text,
+                       Program                   *other)
+{
+  nimfx_im_focus_in (other->im);
+  g_assert_true (press (other, 'x'));
+}
+
+static gboolean
+dispose_in_handler (NimfxIM                *im,
+                    G_GNUC_UNUSED gpointer  user_data)
+{
+  g_object_run_dispose (G_OBJECT (im));
+
   return TRUE;
 }
 
 static void
-test_interleaved_out_of_order_replies (void)
+drop_program (G_GNUC_UNUSED NimfxIM     *im,
+              G_GNUC_UNUSED const gchar *text,
+              Program                   *program)
 {
-  FakeServer *server = fake_server_start ();
-  server->interleave_filter_event = TRUE;
-  NimfxIM *im = nimfx_im_new ();
-  gboolean retrieve_called = FALSE;
+  g_clear_object (&program->im);
+}
 
-  g_signal_connect (im, "retrieve-surrounding",
-                    G_CALLBACK (on_retrieve_surrounding), &retrieve_called);
+/* The handlers of a program call this library again. */
+static void
+test_calls_from_handlers (void)
+{
+  TestServer *server  = test_server_start (TEST_SERVER_NORMAL);
+  Program    *program = program_with_focus (server);
+  Program    *other   = program_new ();
+  gulong      handler;
 
-  g_autofree gchar *preedit = NULL;
-  NimfxPreeditAttr **attrs = NULL;
-  gint cursor_pos = -1;
-  nimfx_im_get_preedit_string (im, &preedit, &attrs, &cursor_pos);
-  g_assert_cmpstr (preedit, ==, "");
-  g_assert_nonnull (attrs);
-  g_assert_null (attrs[0]);
-  nimfx_preedit_attr_freev (attrs);
+  test_server_assert_requests (server, "B.create", FALSE);
 
-  NimfxEvent event = { 0 };
-  event.key.type = NIMFX_EVENT_KEY_PRESS;
-  g_assert_true (nimfx_im_filter_event (im, &event));
-  g_assert_true (retrieve_called);
+  /* Many programs do this. It must not end the next composition. */
+  handler = g_signal_connect (program->im, "commit", G_CALLBACK (reset_in_handler), NULL);
+  press (program, 'a');
+  press (program, ' ');
+  assert_seen (program, "start preedit(a) commit(a) preedit() end");
+  test_server_assert_requests (server, "A.key(a) A.key( )", FALSE);
+  g_signal_handler_disconnect (program->im, handler);
 
-  g_mutex_lock (&server->lock);
-  gboolean got_set_surrounding = server->got_set_surrounding;
-  g_mutex_unlock (&server->lock);
-  g_assert_true (got_set_surrounding);
+  /* What is left of the first answer comes before the second answer. */
+  handler = g_signal_connect (program->im, "commit", G_CALLBACK (focus_out_in_handler), NULL);
+  press (program, 'a');
+  press (program, ' ');
+  assert_seen (program, "start preedit(a) commit(a) preedit() end");
+  test_server_assert_requests (server, "A.key(a) A.key( ) A.focus-out", FALSE);
+  g_signal_handler_disconnect (program->im, handler);
 
-  g_object_unref (im);
-  fake_server_stop (server, FALSE);
+  handler = g_signal_connect (program->im, "commit", G_CALLBACK (type_in_other_program), other);
+  press (program, 'a');
+  press (program, ' ');
+  assert_seen (program, "start preedit(a) commit(a) preedit() end");
+  assert_seen (other, "start preedit(x)");
+  test_server_assert_requests (server, "A.key(a) A.key( ) B.focus-in B.key(x)", FALSE);
+  g_signal_handler_disconnect (program->im, handler);
+
+  g_signal_connect (program->im, "commit", G_CALLBACK (drop_program), program);
+  press (program, 'a');
+  press (program, ' ');
+  g_assert_null (program->im);
+  test_server_assert_requests (server, "A.key(a) A.key( ) A.destroy", FALSE);
+
+  /* This is the last context, so the connection goes with it. */
+  g_signal_handlers_disconnect_by_func (other->im, on_retrieve_surrounding, other);
+  g_signal_connect (other->im, "retrieve-surrounding", G_CALLBACK (dispose_in_handler), NULL);
+  g_assert_false (press (other, '?'));
+  test_server_assert_requests (server, "B.key(?) B.destroy", FALSE);
+
+  program_free (program);
+  program_free (other);
+  test_server_stop (server);
+}
+
+/* The program must not hang with the server, and must not lose the text. */
+static void
+test_server_hangs (void)
+{
+  TestServer *server  = test_server_start (TEST_SERVER_NORMAL);
+  Program    *program = program_with_focus (server);
+
+  press (program, 'a');
+  test_server_assert_requests (server, "A.key(a)", FALSE);
+  g_string_truncate (program->log, 0);
+  g_atomic_int_set (&server->behavior, TEST_SERVER_HANGS);
+  g_usleep (20000);
+
+  gint64 start = g_get_monotonic_time ();
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*does not answer*");
+  g_assert_false (press (program, 'b'));
+  g_test_assert_expected_messages ();
+  g_assert_cmpint (g_get_monotonic_time () - start, >, G_TIME_SPAN_SECOND);
+  g_assert_cmpint (g_get_monotonic_time () - start, <, 2 * G_TIME_SPAN_SECOND);
+  assert_seen (program, "preedit() end commit(a)");
+
+  /* Only once */
+  start = g_get_monotonic_time ();
+  g_assert_false (press (program, 'c'));
+  nimfx_im_reset (program->im);
+  nimfx_im_focus_out (program->im);
+  nimfx_im_focus_in (program->im);
+  nimfx_im_set_password_mode (program->im, TRUE);
+  g_assert_cmpint (g_get_monotonic_time () - start, <, PROMPT_TIME);
+  assert_seen (program, "");
+
+  /* The old answers must not be taken for answers to new keys. */
+  g_atomic_int_set (&server->behavior, TEST_SERVER_NORMAL);
+  test_server_assert_requests (server, "A.key(b) hello A.create A.password(1) A.focus-in", TRUE);
+  g_assert_false (press (program, ' '));
+  g_assert_true (press (program, 'd'));
+  assert_seen (program, "start preedit(d)");
+
+  program_free (program);
+  test_server_stop (server);
+}
+
+static void
+test_server_hangs_from_the_start (void)
+{
+  TestServer *server  = test_server_start (TEST_SERVER_HANGS);
+  Program    *program = program_new ();
+  gint64      start   = g_get_monotonic_time ();
+
+  nimfx_im_focus_in (program->im);
+  g_assert_cmpint (g_get_monotonic_time () - start, <, PROMPT_TIME);
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*does not answer*");
+  g_assert_false (press (program, 'a'));
+  g_test_assert_expected_messages ();
+  g_assert_cmpint (g_get_monotonic_time () - start, <, 2 * G_TIME_SPAN_SECOND);
+  start = g_get_monotonic_time ();
+  g_assert_false (press (program, 'a'));
+  g_assert_cmpint (g_get_monotonic_time () - start, <, PROMPT_TIME);
+
+  g_atomic_int_set (&server->behavior, TEST_SERVER_NORMAL);
+  test_server_assert_requests (server, "hello A.create A.focus-in", TRUE);
+  g_assert_true (press (program, 'a'));
+
+  program_free (program);
+  test_server_stop (server);
+}
+
+typedef struct
+{
+  Program    *program;
+  TestServer *server;
+} NewServer;
+
+static void
+type_with_new_server (NimfxIM                    *im,
+                      G_GNUC_UNUSED const gchar *text,
+                      NewServer                  *new_server)
+{
+  g_signal_handlers_disconnect_by_func (im, type_with_new_server, new_server);
+  new_server->server = test_server_start (TEST_SERVER_NORMAL);
+  g_assert_true (press (new_server->program, 'c'));
+}
+
+static void
+test_server_ends_while_composing (void)
+{
+  TestServer       *server     = test_server_start (TEST_SERVER_NORMAL);
+  Program          *program    = program_with_focus (server);
+  NewServer         new_server = { program, NULL };
+  g_autofree gchar *text       = NULL;
+
+  press (program, 'a');
+  test_server_stop (server);
+  g_assert_false (press (program, 'b'));
+  assert_seen (program, "start preedit(a) preedit() end commit(a)");
+
+  server = test_server_start (TEST_SERVER_NORMAL);
+  test_server_assert_requests (server, "hello A.create A.focus-in", TRUE);
+  g_assert_true (press (program, 'c'));
+  assert_seen (program, "start preedit(c)");
+
+  /* The handler for the text of the old server already types the next one. */
+  test_server_stop (server);
+  g_signal_connect (program->im, "commit", G_CALLBACK (type_with_new_server), &new_server);
+  g_assert_false (press (program, 'b'));
+  assert_seen (program, "preedit() end commit(c) start preedit(c)");
+  nimfx_im_get_preedit_string (program->im, &text, NULL, NULL);
+  g_assert_cmpstr (text, ==, "c");
+
+  program_free (program);
+  test_server_stop (new_server.server);
+}
+
+/* An update replaces the server or the library, but not both in programs that run. */
+static void
+test_versions_do_not_match (gconstpointer behavior)
+{
+  TestServer *server  = test_server_start (GPOINTER_TO_INT (behavior));
+  Program    *program = program_new ();
+  gint64      start   = g_get_monotonic_time ();
+
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*log out and log in again*");
+  g_assert_false (press (program, 'a'));
+  g_test_assert_expected_messages ();
+
+  /* It neither tries nor warns again and again. */
+  for (guint i = 0; i < 10; i++)
+    g_assert_false (press (program, 'a'));
+  nimfx_im_focus_in (program->im);
+  run_main_loop ();
+  g_assert_cmpint (g_get_monotonic_time () - start, <, G_TIME_SPAN_SECOND);
+  test_server_assert_requests (server, "hello", TRUE);
+  test_server_stop (server);
+
+  /* Until another server comes. */
+  server = test_server_start (TEST_SERVER_NORMAL);
+  test_server_assert_requests (server, "hello A.create A.focus-in", TRUE);
+  g_assert_true (press (program, 'a'));
+
+  program_free (program);
+  test_server_stop (server);
+}
+
+/* The program was busy when the old socket closed. The next key belongs to
+ * the server that already listens on the new socket. */
+static void
+test_replaced_socket (gconstpointer data)
+{
+  gboolean    greeting = GPOINTER_TO_INT (data);
+  TestServer *server   = test_server_start (greeting ? TEST_SERVER_HANGS : TEST_SERVER_NORMAL);
+  Program    *program  = greeting ? program_new () : program_with_focus (server);
+
+  test_server_stop (server);
+  server = test_server_start (TEST_SERVER_NORMAL);
+  g_assert_true (press (program, 'a'));
+  g_assert_true (press (program, 'b'));
+  assert_seen (program, "start preedit(a) preedit(ab)");
+
+  /* An earlier send can also have detected the closed socket. */
+  test_server_stop (server);
+  NimfxRectangle area = { 5, 10, 1, 16 };
+  nimfx_im_set_cursor_location (program->im, &area);
+  server = test_server_start (TEST_SERVER_NORMAL);
+  g_assert_true (press (program, 'c'));
+  assert_seen (program, "preedit() end commit(ab) start preedit(c)");
+
+  program_free (program);
+  test_server_stop (server);
+}
+
+static void
+fill_output (TestServer *server, Program *program)
+{
+  g_atomic_int_set (&server->behavior, TEST_SERVER_HANGS);
+  g_usleep (20000);
+  for (gint i = 1; i <= 2000; i++)
+  {
+    NimfxRectangle area = { i, 10, 1, 16 };
+    nimfx_im_set_cursor_location (program->im, &area);
+  }
+}
+
+static void
+test_pending_output (void)
+{
+  TestServer *server  = test_server_start (TEST_SERVER_NORMAL);
+  Program    *program = program_with_focus (server);
+
+  fill_output (server, program);
+  g_atomic_int_set (&server->behavior, TEST_SERVER_NORMAL);
+
+  /* No further library call helps the main loop send the last cursor position. */
+  gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
+  gboolean delivered = FALSE;
+  while (!delivered && g_get_monotonic_time () < deadline)
+  {
+    g_main_context_iteration (NULL, FALSE);
+    g_usleep (1000);
+    g_mutex_lock (&server->mutex);
+    delivered = g_str_has_suffix (server->log->str, "A.cursor(2000) ");
+    g_mutex_unlock (&server->mutex);
+  }
+  g_assert_true (delivered);
+
+  program_free (program);
+  test_server_stop (server);
+}
+
+static void
+wait_in_handler (NimfxIM *im, TestServer *server)
+{
+  g_signal_handlers_disconnect_by_func (im, wait_in_handler, server);
+  test_server_stop (server);
+  run_main_loop ();
+
+  g_autofree gchar *text = NULL;
+  nimfx_im_get_preedit_string (im, &text, NULL, NULL);
+  g_assert_cmpstr (text, ==, "");
+}
+
+/* A modal dialog can keep the handler on the stack during a restart. */
+static void
+test_nested_main_loop (void)
+{
+  TestServer *server  = test_server_start (TEST_SERVER_NORMAL);
+  Program    *program = program_with_focus (server);
+
+  g_signal_connect (program->im, "preedit-changed", G_CALLBACK (wait_in_handler), server);
+  g_assert_true (press (program, 'a'));
+  assert_seen (program, "start preedit(a) preedit() end commit(a)");
+  program_free (program);
+}
+
+static void
+type_after_preedit_end (NimfxIM *im, NewServer *next)
+{
+  g_signal_handlers_disconnect_by_func (im, type_after_preedit_end, next);
+  next->server = test_server_start (TEST_SERVER_NORMAL);
+  g_assert_true (press (next->program, 'z'));
+  g_assert_true (press (next->program, ' '));
+}
+
+static void
+test_reentry_during_recovery (void)
+{
+  TestServer *server  = test_server_start (TEST_SERVER_NORMAL);
+  Program    *program = program_with_focus (server);
+  NewServer   next    = { program, NULL };
+
+  g_assert_true (press (program, 'a'));
+  g_signal_connect (program->im, "preedit-end", G_CALLBACK (type_after_preedit_end), &next);
+  test_server_stop (server);
+  g_assert_false (press (program, 'b'));
+  assert_seen (program, "start preedit(a) preedit() end commit(a) "
+                        "start preedit(z) commit(z) preedit() end");
+  program_free (program);
+  test_server_stop (next.server);
+}
+
+static TestServer *event_server;
+
+static NimfxStatus
+send_candidate (guint32 key, G_GNUC_UNUSED GByteArray *reply)
+{
+  g_assert_cmpuint (key, ==, '!');
+  GByteArray *event = nimfx_message_new (NIMFX_MESSAGE_EVENT, event_server->icids[0], 0);
+  test_server_put_text (event, NIMFX_ACTION_COMMIT, "candidate");
+  nimfx_channel_send (event_server->channel, event);
+  return NIMFX_STATUS_HANDLED;
+}
+
+static gpointer
+read_in_thread (gpointer data)
+{
+  return GINT_TO_POINTER (press (data, '!'));
+}
+
+static gint waiting;
+
+static NimfxStatus
+delay_reply (guint32 key, G_GNUC_UNUSED GByteArray *reply)
+{
+  g_assert_cmpuint (key, ==, '!');
+  g_atomic_int_set (&waiting, TRUE);
+  while (g_atomic_int_get (&waiting))
+    g_usleep (1000);
+  return NIMFX_STATUS_HANDLED;
+}
+
+static void
+test_output_during_request (void)
+{
+  test_server_answer_key = delay_reply;
+  TestServer *server  = test_server_start (TEST_SERVER_NORMAL);
+  Program    *program = program_with_focus (server);
+
+  fill_output (server, program);
+  GThread *thread = g_thread_new ("reader", read_in_thread, program);
+  g_atomic_int_set (&server->behavior, TEST_SERVER_NORMAL);
+  gint64 deadline = g_get_monotonic_time () + G_TIME_SPAN_SECOND;
+  while (!g_atomic_int_get (&waiting) && g_get_monotonic_time () < deadline)
+    g_usleep (1000);
+  g_assert_true (g_atomic_int_get (&waiting));
+
+  /* The server has read all the requests. The writable socket must no longer
+   * wake the main loop while the other thread waits for its reply. */
+  guint turns = 0;
+  while (turns < 100 && g_main_context_iteration (NULL, FALSE))
+    turns++;
+
+  g_atomic_int_set (&waiting, FALSE);
+  g_assert_true (GPOINTER_TO_INT (g_thread_join (thread)));
+  g_assert_cmpuint (turns, <, 100);
+  program_free (program);
+  test_server_stop (server);
+  test_server_answer_key = NULL;
+}
+
+/* Another thread reads a message for this input field. It must not run this
+ * field's handlers, even when the connection ends. */
+static void
+test_other_reader (gconstpointer data)
+{
+  gboolean    restart = GPOINTER_TO_INT (data);
+  TestServer *server  = test_server_start (TEST_SERVER_NORMAL);
+  Program    *program = program_with_focus (server);
+  Program    *other   = program_new ();
+
+  test_server_assert_requests (server, "B.create", FALSE);
+  if (restart)
+  {
+    g_assert_true (press (program, 'b'));
+    assert_seen (program, "start preedit(b)");
+    test_server_stop (server);
+  }
+  else
+  {
+    event_server = server;
+    test_server_answer_key = send_candidate;
+  }
+
+  GThread *thread = g_thread_new ("reader", read_in_thread, other);
+  g_assert_cmpint (GPOINTER_TO_INT (g_thread_join (thread)), ==, !restart);
+  assert_seen (program, "");
+
+  if (restart)
+    server = test_server_start (TEST_SERVER_NORMAL);
+
+  g_assert_true (press (program, 'z'));
+  g_assert_true (press (program, ' '));
+  run_main_loop ();
+  if (restart)
+    assert_seen (program, "preedit() end commit(b) start preedit(z) commit(z) preedit() end");
+  else
+    assert_seen (program, "commit(candidate) start preedit(z) commit(z) preedit() end");
+
+  program_free (program);
+  program_free (other);
+  test_server_stop (server);
+  test_server_answer_key = NULL;
+  event_server = NULL;
+}
+
+#define N_THREADS 4
+
+static gpointer
+type_in_thread (gpointer data)
+{
+  Program *program = data;
+
+  for (guint i = 0; i < 200; i++)
+  {
+    g_assert_true (press (program, 'a' + i % 26));
+    g_assert_true (press (program, ' '));
+    g_autofree gchar *expected = g_strdup_printf ("start preedit(%c) commit(%c) preedit() end",
+                                                  'a' + i % 26, 'a' + i % 26);
+    assert_seen (program, expected);
+  }
+
+  return NULL;
+}
+
+static void
+test_threads (void)
+{
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+  Program    *programs[N_THREADS];
+  GThread    *threads[N_THREADS];
+
+  for (guint i = 0; i < N_THREADS; i++)
+    programs[i] = program_new ();
+  for (guint i = 0; i < N_THREADS; i++)
+    threads[i] = g_thread_new ("typing", type_in_thread, programs[i]);
+  for (guint i = 0; i < N_THREADS; i++)
+    g_thread_join (threads[i]);
+  for (guint i = 0; i < N_THREADS; i++)
+    program_free (programs[i]);
+
+  test_server_stop (server);
 }
 
 int
 main (int argc, char **argv)
 {
-  /* Read once by GLib; set before any runtime-directory lookup. */
-  g_autofree gchar *runtime = g_dir_make_tmp ("nimfx-test-im-XXXXXX", NULL);
-  g_assert_nonnull (runtime);
-  g_setenv ("XDG_RUNTIME_DIR", runtime, TRUE);
-  g_autofree gchar *directory = g_build_filename (runtime, "nimfx", NULL);
-  g_assert_cmpint (g_mkdir (directory, 0700), ==, 0);
-  socket_path = g_build_filename (directory, "socket", NULL);
-
-  /* Stands in for a server that has started but does not listen yet. */
-  g_autofree gchar *stub = g_build_filename (runtime, "nimfx-stub", NULL);
-  g_autofree gchar *stub_nimfx = g_build_filename (stub, "nimfx", NULL);
-  g_autofree gchar *true_path = g_find_program_in_path ("true");
-  g_assert_nonnull (true_path);
-  g_assert_cmpint (g_mkdir (stub, 0700), ==, 0);
-  g_assert_cmpint (symlink (true_path, stub_nimfx), ==, 0);
-  g_setenv ("PATH", stub, TRUE);
-
+  test_server_init ();
   g_test_init (&argc, &argv, NULL);
-  g_test_add_func ("/im/unchanged-cursor-location-is-sent-once",
-                   test_unchanged_cursor_location_is_sent_once);
-  g_test_add_func ("/im/reconnect-resends-cursor-location",
-                   test_reconnect_resends_cursor_location);
-  g_test_add_func ("/im/new-does-not-wait-for-the-server",
-                   test_new_does_not_wait_for_the_server);
-  g_test_add_func ("/im/late-server-receives-client-state",
-                   test_late_server_receives_client_state);
-  g_test_add_func ("/im/late-server-ignores-lost-focus",
-                   test_late_server_ignores_lost_focus);
-  g_test_add_func ("/im/focus-in-connects-without-main-loop",
-                   test_focus_in_connects_without_main_loop);
-  g_test_add_func ("/im/password-mode-is-sent-on-change",
-                   test_password_mode_is_sent_on_change);
-  g_test_add_func ("/im/late-server-receives-password-mode",
-                   test_late_server_receives_password_mode);
-  g_test_add_data_func ("/im/focus-in-while-context-is-created",
-                        GINT_TO_POINTER (NIMFX_MESSAGE_CREATE_CONTEXT),
-                        test_focus_in_during_creation_is_sent_once);
-  g_test_add_data_func ("/im/focus-in-while-preedit-mode-is-sent",
-                        GINT_TO_POINTER (NIMFX_MESSAGE_SET_USE_PREEDIT),
-                        test_focus_in_during_creation_is_sent_once);
-  g_test_add_func ("/im/interleaved-out-of-order-replies",
-                   test_interleaved_out_of_order_replies);
+  g_test_add_func ("/im/one-answer-for-each-key", test_one_answer_for_each_key);
+  g_test_add_func ("/im/unchanged-values-are-sent-once", test_unchanged_values_are_sent_once);
+  g_test_add_func ("/im/no-wait-without-a-server", test_no_wait_without_a_server);
+  g_test_add_func ("/im/new-server-gets-the-state", test_new_server_gets_the_state);
+  g_test_add_func ("/im/surrounding-text", test_surrounding_text);
+  g_test_add_func ("/im/events-and-unknown-actions", test_events_and_unknown_actions);
+  g_test_add_func ("/im/calls-from-handlers", test_calls_from_handlers);
+  g_test_add_func ("/im/server-hangs", test_server_hangs);
+  g_test_add_func ("/im/server-hangs-from-the-start", test_server_hangs_from_the_start);
+  g_test_add_func ("/im/server-ends-while-composing", test_server_ends_while_composing);
+  g_test_add_data_func ("/im/server-from-before-the-greeting",
+                        GINT_TO_POINTER (TEST_SERVER_BEFORE_GREETING), test_versions_do_not_match);
+  g_test_add_data_func ("/im/server-of-another-version",
+                        GINT_TO_POINTER (TEST_SERVER_OTHER_VERSION), test_versions_do_not_match);
+  g_test_add_data_func ("/im/replaced-during-greeting", GINT_TO_POINTER (TRUE), test_replaced_socket);
+  g_test_add_data_func ("/im/replaced-while-ready", GINT_TO_POINTER (FALSE), test_replaced_socket);
+  g_test_add_func ("/im/output-during-request", test_output_during_request);
+  g_test_add_func ("/im/pending-output", test_pending_output);
+  g_test_add_func ("/im/nested-main-loop", test_nested_main_loop);
+  g_test_add_func ("/im/reentry-during-recovery", test_reentry_during_recovery);
+  g_test_add_data_func ("/im/other-reader-event", GINT_TO_POINTER (FALSE), test_other_reader);
+  g_test_add_data_func ("/im/other-reader-restart", GINT_TO_POINTER (TRUE), test_other_reader);
+  g_test_add_func ("/im/threads", test_threads);
   gint status = g_test_run ();
 
-  g_unlink (stub_nimfx);
-  g_rmdir (stub);
-  g_rmdir (directory);
-  g_rmdir (runtime);
-  g_free (socket_path);
+  test_server_exit ();
   return status;
 }

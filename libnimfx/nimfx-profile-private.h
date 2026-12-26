@@ -8,6 +8,7 @@
 
 #ifdef NIMFX_ENABLE_PROFILING
 #include <glib.h>
+#include "nimfx-macros.h"
 
 typedef enum
 {
@@ -40,9 +41,13 @@ typedef struct
   guint index;
 } NimfxProfileScope;
 
+NIMFX_BEGIN_DECLS
+
 void nimfx_profile_begin (NimfxProfileScope *scope, NimfxProfilePoint point, gint detail);
 void nimfx_profile_end   (NimfxProfileScope *scope);
 void nimfx_profile_flush (void);
+
+NIMFX_END_DECLS
 
 G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC (NimfxProfileScope, nimfx_profile_end)
 

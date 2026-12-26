@@ -7,6 +7,11 @@
       <summary>schema name for nimfx-settings</summary>
       <description>This key is intended for nimfx-settings.</description>
     </key>
+    <key type="as" name="hidden-languages">
+      <default>['ja']</default>
+      <summary>languages of this engine</summary>
+      <description>DO NOT EDIT MANUALLY</description>
+    </key>
     <key type="b" name="active-engine">
       <default>true</default>
       <summary>Active engine</summary>

@@ -1,4 +1,4 @@
-SUBDIRS = wayland preedit-window candidate nim
+SUBDIRS = nim popup wayland
 
 if ENABLE_X11
   SUBDIRS += indicator xim

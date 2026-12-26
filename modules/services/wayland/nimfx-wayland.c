@@ -27,11 +27,12 @@
  */
 
 #include "config.h"
-#include <unistd.h>
-#include "nimfx-wayland-helpers.h"
-#include "nimfx-wayland-ic.h"
 #include "nimfx-wayland.h"
-#include "nimfx-service.h"
+#include <errno.h>
+#include <gmodule.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include "text-input-unstable-v1-client-protocol.h"
 
 /* zwp_text_input_v3 values: change_cause for external client text changes,
@@ -46,10 +47,25 @@
 #define NIMFX_WAYLAND_REPEAT_RATE  25
 #define NIMFX_WAYLAND_REPEAT_DELAY 600
 
+/* In milliseconds */
+#define NIMFX_WAYLAND_END_TIMEOUT 200
+
 /* WL_KEYBOARD_KEY_STATE_REPEATED, which needs libwayland 1.24. */
 #define NIMFX_WAYLAND_KEY_STATE_REPEATED 2
 
 G_DEFINE_DYNAMIC_TYPE (NimfxWayland, nimfx_wayland, NIMFX_TYPE_SERVICE);
+
+/* A key on its way through the input method */
+typedef struct
+{
+  NimfxWayland         *wayland;
+  uint32_t              serial;
+  uint32_t              time;
+  uint32_t              key;
+  uint32_t              state;
+  NimfxWaylandModifiers modifiers;     /* When the key came */
+  gboolean              is_own_repeat; /* The compositor did not send it. */
+} KeyEvent;
 
 typedef struct
 {
@@ -76,34 +92,36 @@ nimfx_wayland_source_prepare (GSource *base,
   if (source->wayland == NULL || source->wayland->display == NULL)
     return FALSE;
 
-  if (source->reading)
-    return FALSE;
+  /* This sends everything that has changed since the last time. */
+  if (source->wayland->wic)
+    nimfx_wayland_ic_flush (source->wayland->wic);
 
-  if (wl_display_prepare_read (source->wayland->display) != 0)
+  /* A source with a higher priority can come between this and the check. */
+  if (!source->reading && wl_display_prepare_read (source->wayland->display) != 0)
     return TRUE;
 
   source->reading = TRUE;
 
-  if (wl_display_flush (source->wayland->display) < 0)
+  if (wl_display_flush (source->wayland->display) >= 0)
   {
-    if (errno == EAGAIN)
-    {
-      source->poll_fd.events |= G_IO_OUT;
-    }
-    else
-    {
-      source->poll_fd.events &= ~G_IO_OUT;
-      wl_display_cancel_read (source->wayland->display);
-      source->reading = FALSE;
-      source->fatal = TRUE;
-      g_critical (G_STRLOC ": %s: wl_display_flush() failed: %s", G_STRFUNC,
-                  g_strerror (errno));
-      return TRUE;
-    }
+    source->poll_fd.events &= ~G_IO_OUT;
+  }
+  else if (errno == EAGAIN)
+  {
+    source->poll_fd.events |= G_IO_OUT;
   }
   else
   {
     source->poll_fd.events &= ~G_IO_OUT;
+
+    /* After EPIPE, the next read still gets the reason from the compositor. */
+    if (errno != EPIPE)
+    {
+      wl_display_cancel_read (source->wayland->display);
+      source->reading = FALSE;
+      source->fatal   = TRUE;
+      return TRUE;
+    }
   }
 
   return FALSE;
@@ -112,12 +130,7 @@ nimfx_wayland_source_prepare (GSource *base,
 static void
 nimfx_wayland_stop_repeat (NimfxWayland *wayland)
 {
-  if (wayland->repeat_source_id != 0)
-  {
-    g_source_remove (wayland->repeat_source_id);
-    wayland->repeat_source_id = 0;
-  }
-
+  g_clear_handle_id (&wayland->repeat_source_id, g_source_remove);
   wayland->repeat_key = 0;
 }
 
@@ -150,18 +163,7 @@ nimfx_wayland_reset_keymap (NimfxWayland *wayland)
   nimfx_wayland_stop_repeat (wayland);
   g_clear_pointer (&wayland->state, xkb_state_unref);
   g_clear_pointer (&wayland->keymap, xkb_keymap_unref);
-  wayland->modifiers = 0;
-  wayland->shift_mask = 0;
-  wayland->lock_mask = 0;
-  wayland->control_mask = 0;
-  wayland->mod1_mask = 0;
-  wayland->mod2_mask = 0;
-  wayland->mod3_mask = 0;
-  wayland->mod4_mask = 0;
-  wayland->mod5_mask = 0;
-  wayland->super_mask = 0;
-  wayland->hyper_mask = 0;
-  wayland->meta_mask = 0;
+  wayland->mod_masks = (NimfxWaylandModMasks) {0};
 }
 
 static void
@@ -180,10 +182,27 @@ nimfx_wayland_clear_context (NimfxWayland *wayland)
   g_clear_pointer (&wayland->keyboard, wl_keyboard_destroy);
   g_clear_pointer (&wayland->context, zwp_input_method_context_v1_destroy);
   g_clear_pointer (&wayland->keyboard_grab_v2, zwp_input_method_keyboard_grab_v2_release);
-  wayland->v2_active = FALSE;
   nimfx_wayland_reset_keymap (wayland);
-  g_clear_pointer (&wayland->surrounding_text, g_free);
-  wayland->surrounding_cursor = 0;
+  wayland->v2_active      = FALSE;
+  wayland->modifiers      = (NimfxWaylandModifiers) {0};
+  wayland->sent_modifiers = (NimfxWaylandModifiers) {0};
+}
+
+/* A compositor does not read the last requests if it sees that the connection is
+ * closed. So this closes only one direction and waits until the compositor has read
+ * everything. KWin itself waits for the end of the input method, hence the limit. */
+static void
+nimfx_wayland_finish_requests (struct wl_display *display)
+{
+  GPollFD poll_fd = { .fd = wl_display_get_fd (display), .events = G_IO_OUT };
+
+  while (wl_display_flush (display) < 0)
+    if (errno != EAGAIN || g_poll (&poll_fd, 1, NIMFX_WAYLAND_END_TIMEOUT) <= 0)
+      return;
+
+  poll_fd.events = 0; /* Reports the end only */
+  if (shutdown (poll_fd.fd, SHUT_WR) == 0)
+    g_poll (&poll_fd, 1, NIMFX_WAYLAND_END_TIMEOUT);
 }
 
 static void
@@ -204,16 +223,18 @@ nimfx_wayland_stop (NimfxService *service)
     g_clear_pointer (&wayland->event_source, g_source_unref);
   }
 
+  if (wayland->wic)
+    nimfx_wayland_ic_flush (wayland->wic);
   nimfx_wayland_clear_context (wayland);
   nimfx_wayland_clear_pending_v2 (wayland);
   wayland->pending_active = FALSE;
   wayland->pending_activate = FALSE;
   wayland->pending_password = FALSE;
-  wayland->v2_suppress_send = FALSE;
   wayland->vk_has_keymap = FALSE;
   wayland->serial = 0;
 
   g_clear_object (&wayland->wic);
+  g_clear_object (&wayland->popup);
   g_clear_pointer (&wayland->xkb_context, xkb_context_unref);
   g_clear_pointer (&wayland->forwarded_keys, g_hash_table_unref);
   g_clear_pointer (&wayland->virtual_keyboard, zwp_virtual_keyboard_v1_destroy);
@@ -223,8 +244,10 @@ nimfx_wayland_stop (NimfxService *service)
   g_clear_pointer (&wayland->seat, wl_seat_destroy);
   g_clear_pointer (&wayland->input_method, zwp_input_method_v1_destroy);
   g_clear_pointer (&wayland->registry, wl_registry_destroy);
+
+  if (wayland->display)
+    nimfx_wayland_finish_requests (wayland->display);
   g_clear_pointer (&wayland->display, wl_display_disconnect);
-  wayland->active = FALSE;
 }
 
 static gboolean
@@ -249,10 +272,9 @@ nimfx_wayland_source_check (GSource *base)
     {
       if (wl_display_read_events (source->wayland->display) < 0)
       {
-        g_critical (G_STRLOC ": %s: wl_display_read_events() failed: %s",
-                    G_STRFUNC, g_strerror (errno));
-        nimfx_wayland_stop (NIMFX_SERVICE (source->wayland));
-        return FALSE;
+        source->fatal = TRUE;
+        source->poll_fd.revents = 0;
+        return TRUE;
       }
     }
     else
@@ -278,6 +300,18 @@ nimfx_wayland_source_check (GSource *base)
   return (revents & (G_IO_IN | G_IO_ERR | G_IO_HUP)) != 0;
 }
 
+static void
+report_lost_connection (struct wl_display *display)
+{
+  gint error = wl_display_get_error (display);
+
+  /* When the user logs out, the compositor can end before this server does. */
+  if (error == EPIPE || error == ECONNRESET)
+    g_message ("The compositor has ended");
+  else if (error != 0)
+    g_critical ("The connection to the compositor failed: %s", g_strerror (error));
+}
+
 static gboolean
 nimfx_wayland_source_dispatch (GSource                    *base,
                                G_GNUC_UNUSED GSourceFunc   callback,
@@ -290,29 +324,19 @@ nimfx_wayland_source_dispatch (GSource                    *base,
   if (source->wayland == NULL || source->wayland->display == NULL)
     return G_SOURCE_REMOVE;
 
+  if (!source->fatal && wl_display_dispatch_pending (source->wayland->display) < 0)
+    source->fatal = TRUE;
+
   if (source->fatal)
   {
-    nimfx_wayland_stop (NIMFX_SERVICE (source->wayland));
-    return G_SOURCE_REMOVE;
-  }
-
-  if (wl_display_dispatch_pending (source->wayland->display) < 0)
-  {
-    g_critical (G_STRLOC ": %s: wl_display_dispatch_pending() failed: %s",
-                G_STRFUNC, g_strerror (errno));
-    nimfx_wayland_stop (NIMFX_SERVICE (source->wayland));
-    return G_SOURCE_REMOVE;
-  }
-
-  if (source->fatal && source->wayland != NULL)
-  {
+    report_lost_connection (source->wayland->display);
     nimfx_wayland_stop (NIMFX_SERVICE (source->wayland));
     return G_SOURCE_REMOVE;
   }
 
   source->poll_fd.revents = 0;
 
-  return TRUE;
+  return G_SOURCE_CONTINUE;
 }
 
 static void
@@ -335,7 +359,7 @@ static GSourceFuncs event_funcs = {
   .finalize = nimfx_wayland_source_finalize,
 };
 
-GSource *
+static GSource *
 nimfx_wayland_source_new (NimfxWayland *wayland)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
@@ -351,9 +375,6 @@ nimfx_wayland_source_new (NimfxWayland *wayland)
   wl_source->poll_fd.events = G_IO_IN | G_IO_ERR | G_IO_HUP;
   g_source_add_poll (source, &wl_source->poll_fd);
 
-  g_source_set_priority (source, G_PRIORITY_DEFAULT);
-  g_source_set_can_recurse (source, TRUE);
-
   return source;
 }
 
@@ -364,7 +385,6 @@ nimfx_wayland_load_keymap (NimfxWayland *wayland,
                            int32_t       fd,
                            uint32_t      size)
 {
-  NimfxWaylandModMasks masks;
   char   *map_str;
   size_t  keymap_len;
 
@@ -407,87 +427,9 @@ nimfx_wayland_load_keymap (NimfxWayland *wayland,
     return FALSE;
   }
 
-  nimfx_wayland_mod_masks_init (&masks, wayland->keymap);
-  wayland->shift_mask   = masks.shift_mask;
-  wayland->lock_mask    = masks.lock_mask;
-  wayland->control_mask = masks.control_mask;
-  wayland->mod1_mask    = masks.mod1_mask;
-  wayland->mod2_mask    = masks.mod2_mask;
-  wayland->mod3_mask    = masks.mod3_mask;
-  wayland->mod4_mask    = masks.mod4_mask;
-  wayland->mod5_mask    = masks.mod5_mask;
-  wayland->super_mask   = masks.super_mask;
-  wayland->hyper_mask   = masks.hyper_mask;
-  wayland->meta_mask    = masks.meta_mask;
+  nimfx_wayland_mod_masks_init (&wayland->mod_masks, wayland->keymap);
 
   return TRUE;
-}
-
-static void
-nimfx_wayland_update_modifiers (NimfxWayland *wayland,
-                                uint32_t      mods_depressed,
-                                uint32_t      mods_latched,
-                                uint32_t      mods_locked,
-                                uint32_t      group)
-{
-  NimfxWaylandModMasks masks;
-
-  xkb_state_update_mask (wayland->state, mods_depressed,
-                         mods_latched, mods_locked, 0, 0, group);
-  masks = (NimfxWaylandModMasks) {
-    .shift_mask   = wayland->shift_mask,
-    .lock_mask    = wayland->lock_mask,
-    .control_mask = wayland->control_mask,
-    .mod1_mask    = wayland->mod1_mask,
-    .mod2_mask    = wayland->mod2_mask,
-    .mod3_mask    = wayland->mod3_mask,
-    .mod4_mask    = wayland->mod4_mask,
-    .mod5_mask    = wayland->mod5_mask,
-    .super_mask   = wayland->super_mask,
-    .hyper_mask   = wayland->hyper_mask,
-    .meta_mask    = wayland->meta_mask,
-  };
-  wayland->modifiers = nimfx_wayland_modifiers_from_xkb_state (wayland->state,
-                                                               &masks);
-}
-
-static gboolean
-nimfx_wayland_filter_key (NimfxWayland *wayland,
-                          uint32_t      key,
-                          uint32_t      state_w)
-{
-  uint32_t                     code;
-  xkb_keysym_t                 sym;
-  enum wl_keyboard_key_state   state = state_w;
-  guint32                      modifiers;
-  NimfxEvent                  *event;
-  gboolean                     handled;
-
-  code = key + 8;
-  /* Unlike xkb_state_key_get_syms(), this applies Caps Lock capitalization. */
-  sym = xkb_state_key_get_one_sym (wayland->state, code);
-
-  event = nimfx_event_new (NIMFX_EVENT_NOTHING);
-
-  modifiers = wayland->modifiers;
-  if (state == WL_KEYBOARD_KEY_STATE_RELEASED)
-  {
-    modifiers |= NIMFX_RELEASE_MASK;
-    event->key.type = NIMFX_EVENT_KEY_RELEASE;
-  }
-  else
-  {
-    event->key.type = NIMFX_EVENT_KEY_PRESS;
-  }
-
-  event->key.state = modifiers;
-  event->key.keyval = sym;
-  event->key.hardware_keycode = code;
-
-  handled = nimfx_service_ic_filter_event (NIMFX_SERVICE_IC (wayland->wic), event);
-  nimfx_event_free (event);
-
-  return handled;
 }
 
 static gboolean
@@ -496,28 +438,83 @@ nimfx_wayland_is_focused (NimfxWayland *wayland)
   return wayland->context != NULL || wayland->v2_active;
 }
 
+static gboolean
+nimfx_wayland_can_forward (NimfxWayland *wayland)
+{
+  return wayland->context != NULL ||
+         (wayland->virtual_keyboard != NULL && wayland->vk_has_keymap);
+}
+
+/* Tells the client about the modifiers unless it knows them. */
+static void
+nimfx_wayland_send_modifiers (NimfxWayland                *wayland,
+                              const NimfxWaylandModifiers *modifiers)
+{
+  const NimfxWaylandModifiers *sent = &wayland->sent_modifiers;
+
+  if (!modifiers->is_known || !nimfx_wayland_can_forward (wayland) ||
+      (sent->is_known &&
+       sent->depressed == modifiers->depressed && sent->latched == modifiers->latched &&
+       sent->locked == modifiers->locked && sent->group == modifiers->group))
+    return;
+
+  if (wayland->context != NULL)
+    zwp_input_method_context_v1_modifiers (wayland->context, modifiers->serial,
+                                           modifiers->depressed, modifiers->latched,
+                                           modifiers->locked, modifiers->group);
+  else
+    zwp_virtual_keyboard_v1_modifiers (wayland->virtual_keyboard,
+                                       modifiers->depressed, modifiers->latched,
+                                       modifiers->locked, modifiers->group);
+
+  wayland->sent_modifiers = *modifiers;
+}
+
+static void
+nimfx_wayland_update_modifiers (NimfxWayland *wayland,
+                                uint32_t      serial,
+                                uint32_t      mods_depressed,
+                                uint32_t      mods_latched,
+                                uint32_t      mods_locked,
+                                uint32_t      group)
+{
+  if (wayland->state == NULL || !nimfx_wayland_is_focused (wayland))
+    return;
+
+  wayland->modifiers = (NimfxWaylandModifiers) { TRUE, serial, mods_depressed, mods_latched,
+                                                 mods_locked, group };
+  xkb_state_update_mask (wayland->state, mods_depressed, mods_latched, mods_locked,
+                         0, 0, group);
+
+  /* Keys that still wait for an answer go to the client first. */
+  if (wayland->n_waiting_keys == 0)
+    nimfx_wayland_send_modifiers (wayland, &wayland->modifiers);
+}
+
 /* Hands a key back to the client. */
 static void
-nimfx_wayland_forward_key (NimfxWayland *wayland,
-                           uint32_t      serial,
-                           uint32_t      time,
-                           uint32_t      key,
-                           uint32_t      state)
+nimfx_wayland_forward_key (NimfxWayland   *wayland,
+                           const KeyEvent *event,
+                           uint32_t        state)
 {
-  if (wayland->context == NULL &&
-      (wayland->virtual_keyboard == NULL || !wayland->vk_has_keymap))
+  if (!nimfx_wayland_can_forward (wayland))
     return;
 
   if (state == WL_KEYBOARD_KEY_STATE_RELEASED)
-    g_hash_table_remove (wayland->forwarded_keys, GUINT_TO_POINTER (key));
+    g_hash_table_remove (wayland->forwarded_keys, GUINT_TO_POINTER (event->key));
   else
-    g_hash_table_insert (wayland->forwarded_keys, GUINT_TO_POINTER (key),
-                         GUINT_TO_POINTER (time));
+    g_hash_table_insert (wayland->forwarded_keys, GUINT_TO_POINTER (event->key),
+                         GUINT_TO_POINTER (event->time));
+
+  /* The text and the modifiers from before this key */
+  nimfx_wayland_ic_flush (wayland->wic);
+  nimfx_wayland_send_modifiers (wayland, &event->modifiers);
 
   if (wayland->context != NULL)
-    zwp_input_method_context_v1_key (wayland->context, serial, time, key, state);
+    zwp_input_method_context_v1_key (wayland->context, event->serial, event->time,
+                                     event->key, state);
   else
-    zwp_virtual_keyboard_v1_key (wayland->virtual_keyboard, time, key, state);
+    zwp_virtual_keyboard_v1_key (wayland->virtual_keyboard, event->time, event->key, state);
 }
 
 static gboolean
@@ -527,63 +524,158 @@ nimfx_wayland_is_forwarded (NimfxWayland *wayland,
   return g_hash_table_contains (wayland->forwarded_keys, GUINT_TO_POINTER (key));
 }
 
+static void on_key_filtered (NimfxServiceIC *ic,
+                             gboolean        handled,
+                             gpointer        user_data);
+
+static void
+nimfx_wayland_filter_key (NimfxWayland *wayland,
+                          uint32_t      serial,
+                          uint32_t      time,
+                          uint32_t      key,
+                          uint32_t      state,
+                          gboolean      is_own_repeat)
+{
+  NimfxServiceIC *ic         = NIMFX_SERVICE_IC (wayland->wic);
+  KeyEvent       *key_event  = g_new (KeyEvent, 1);
+  gboolean        is_release = state == WL_KEYBOARD_KEY_STATE_RELEASED;
+  uint32_t        code       = key + 8;
+  NimfxEvent      event      = { .key = {
+    .type             = is_release ? NIMFX_EVENT_KEY_RELEASE : NIMFX_EVENT_KEY_PRESS,
+    .state            = nimfx_wayland_modifiers_from_xkb_state (wayland->state,
+                                                                &wayland->mod_masks) |
+                        (is_release ? NIMFX_RELEASE_MASK : 0),
+    /* Unlike xkb_state_key_get_syms(), this applies Caps Lock capitalization. */
+    .keyval           = xkb_state_key_get_one_sym (wayland->state, code),
+    .hardware_keycode = code
+  } };
+
+  *key_event = (KeyEvent) { wayland, serial, time, key, state, wayland->modifiers, is_own_repeat };
+
+  /* The tray can have changed it. */
+  if (wayland->n_waiting_keys == 0)
+    wayland->engine_id = g_intern_string (nimfx_service_ic_get_engine_id (ic));
+
+  if (nimfx_service_ic_needs_surrounding (ic, &event))
+  {
+    const gchar *text   = wayland->wic->surrounding_text;
+    const gchar *cursor = text ? text + wayland->wic->surrounding_cursor : NULL;
+
+    nimfx_service_ic_set_surrounding (ic, text, -1,
+                                      text ? g_utf8_pointer_to_offset (text, cursor) : 0);
+  }
+
+  if (state == NIMFX_WAYLAND_KEY_STATE_REPEATED || is_own_repeat)
+    event.key.type = NIMFX_EVENT_KEY_REPEAT;
+
+  wayland->n_waiting_keys++;
+  nimfx_service_ic_filter_event (ic, &event, on_key_filtered, key_event);
+}
+
 static gboolean
 on_key_repeat (gpointer user_data)
 {
   NimfxWayland *wayland = user_data;
-  uint32_t      key = wayland->repeat_key;
-  guint         interval;
 
   /* GLib removes this source on return. */
   wayland->repeat_source_id = 0;
+  nimfx_wayland_filter_key (wayland, wayland->repeat_serial, wayland->repeat_time,
+                            wayland->repeat_key, WL_KEYBOARD_KEY_STATE_PRESSED, TRUE);
 
-  if (key == 0 || wayland->state == NULL || !nimfx_wayland_is_focused (wayland))
-    return G_SOURCE_REMOVE;
-
-  if (!nimfx_wayland_filter_key (wayland, key, WL_KEYBOARD_KEY_STATE_PRESSED) &&
-      nimfx_wayland_is_focused (wayland))
-  {
-    /* The engine is done with the key, for example after Backspace emptied the
-     * preedit. Send full strokes faster than the client's own repeat starts. */
-    if (nimfx_wayland_is_forwarded (wayland, key))
-      nimfx_wayland_forward_key (wayland, wayland->repeat_serial,
-                                 wayland->repeat_time, key,
-                                 WL_KEYBOARD_KEY_STATE_RELEASED);
-    nimfx_wayland_forward_key (wayland, wayland->repeat_serial,
-                               wayland->repeat_time, key,
-                               WL_KEYBOARD_KEY_STATE_PRESSED);
-  }
-
-  /* Filtering may have stopped the repeat. */
-  if (wayland->repeat_key != key || wayland->repeat_rate <= 0)
-    return G_SOURCE_REMOVE;
-
-  interval = MAX (1000 / wayland->repeat_rate, 1);
-  wayland->repeat_time += interval;
-  wayland->repeat_source_id = g_timeout_add_full (G_PRIORITY_LOW, interval,
-                                                  on_key_repeat, wayland, NULL);
   return G_SOURCE_REMOVE;
 }
 
+/* The next repeat waits for the answer to the last one, so that a slow engine does
+ * not get more keys than it can handle. */
 static void
-nimfx_wayland_start_repeat (NimfxWayland *wayland,
-                            uint32_t      serial,
-                            uint32_t      time,
-                            uint32_t      key)
+nimfx_wayland_schedule_repeat (NimfxWayland *wayland,
+                               guint         delay)
 {
-  guint delay = MAX (wayland->repeat_delay, 1);
-
-  nimfx_wayland_stop_repeat (wayland);
-
   if (wayland->repeat_rate <= 0)
     return;
 
-  wayland->repeat_key    = key;
-  wayland->repeat_serial = serial;
-  wayland->repeat_time   = time + delay;
+  g_clear_handle_id (&wayland->repeat_source_id, g_source_remove);
+  wayland->repeat_time += delay;
   /* A low priority lets a pending release win over the timer. */
   wayland->repeat_source_id = g_timeout_add_full (G_PRIORITY_LOW, delay,
                                                   on_key_repeat, wayland, NULL);
+}
+
+static void
+nimfx_wayland_finish_own_repeat (NimfxWayland   *wayland,
+                                 const KeyEvent *event,
+                                 gboolean        handled)
+{
+  /* The engine is done with the key, for example after Backspace emptied the
+   * preedit. Send full strokes faster than the client's own repeat starts. */
+  if (!handled)
+  {
+    if (nimfx_wayland_is_forwarded (wayland, event->key))
+      nimfx_wayland_forward_key (wayland, event, WL_KEYBOARD_KEY_STATE_RELEASED);
+    nimfx_wayland_forward_key (wayland, event, WL_KEYBOARD_KEY_STATE_PRESSED);
+  }
+
+  /* The key can have been released in the meantime. */
+  if (wayland->repeat_key == event->key && wayland->repeat_rate > 0)
+    nimfx_wayland_schedule_repeat (wayland, MAX (1000 / wayland->repeat_rate, 1));
+}
+
+static void
+nimfx_wayland_finish_key (NimfxWayland   *wayland,
+                          const KeyEvent *event,
+                          gboolean        handled)
+{
+  gboolean is_forwarded = nimfx_wayland_is_forwarded (wayland, event->key);
+  uint32_t state        = event->state;
+
+  /* The client must see the release of every key it saw pressed. */
+  if (!handled || (state == WL_KEYBOARD_KEY_STATE_RELEASED && is_forwarded))
+  {
+    /* The client repeats the keys that it gets. */
+    if (wayland->repeat_key == event->key)
+      nimfx_wayland_stop_repeat (wayland);
+
+    /* The engine consumed the press, so the client has nothing to repeat yet. */
+    if (state == NIMFX_WAYLAND_KEY_STATE_REPEATED && !is_forwarded)
+      state = WL_KEYBOARD_KEY_STATE_PRESSED;
+
+    nimfx_wayland_forward_key (wayland, event, state);
+  }
+  else if (state == WL_KEYBOARD_KEY_STATE_PRESSED && wayland->repeat_key == event->key)
+  {
+    wayland->repeat_serial = event->serial;
+    wayland->repeat_time   = event->time;
+    nimfx_wayland_schedule_repeat (wayland, MAX (wayland->repeat_delay, 1));
+  }
+}
+
+/* The input method has answered a key. The answers come in the order of the keys. */
+static void
+on_key_filtered (NimfxServiceIC *ic,
+                 gboolean        handled,
+                 gpointer        user_data)
+{
+  g_autofree KeyEvent *event     = user_data;
+  NimfxWayland        *wayland   = event->wayland;
+  const gchar         *engine_id = g_intern_string (nimfx_service_ic_get_engine_id (ic));
+
+  wayland->n_waiting_keys--;
+
+  if (engine_id != wayland->engine_id && event->state != WL_KEYBOARD_KEY_STATE_RELEASED &&
+      wayland->repeat_key == event->key)
+    nimfx_wayland_stop_repeat (wayland);
+  wayland->engine_id = engine_id;
+
+  if (!nimfx_wayland_is_focused (wayland))
+    return;
+
+  if (event->is_own_repeat)
+    nimfx_wayland_finish_own_repeat (wayland, event, handled);
+  else
+    nimfx_wayland_finish_key (wayland, event, handled);
+
+  if (wayland->n_waiting_keys == 0)
+    nimfx_wayland_send_modifiers (wayland, &wayland->modifiers);
 }
 
 static void
@@ -593,36 +685,27 @@ nimfx_wayland_process_key (NimfxWayland *wayland,
                            uint32_t      key,
                            uint32_t      state)
 {
-  NimfxServiceIC *ic = NIMFX_SERVICE_IC (wayland->wic);
-  NimfxEngine    *engine = nimfx_service_ic_get_engine (ic);
-  gboolean        released = state == WL_KEYBOARD_KEY_STATE_RELEASED;
-  gboolean        repeats = state == WL_KEYBOARD_KEY_STATE_PRESSED &&
-                            xkb_keymap_key_repeats (wayland->keymap, key + 8);
-  gboolean        handled;
-
-  if (repeats || key == wayland->repeat_key)
-    nimfx_wayland_stop_repeat (wayland);
-
-  /* The compositor repeats keys itself, as KWin does since 6.6. */
-  if (state == NIMFX_WAYLAND_KEY_STATE_REPEATED)
-    wayland->repeat_rate = 0;
-
-  handled = nimfx_wayland_filter_key (wayland, key, state);
-
-  if (!nimfx_wayland_is_focused (wayland))
+  if (wayland->state == NULL || !nimfx_wayland_is_focused (wayland))
     return;
 
-  /* The engine consumed the press, so the client has nothing to repeat yet. */
-  if (state == NIMFX_WAYLAND_KEY_STATE_REPEATED &&
-      !nimfx_wayland_is_forwarded (wayland, key))
-    state = WL_KEYBOARD_KEY_STATE_PRESSED;
+  if (state == NIMFX_WAYLAND_KEY_STATE_REPEATED)
+  {
+    /* The compositor repeats keys itself, as KWin does since 6.6. */
+    wayland->repeat_rate = 0;
+    nimfx_wayland_stop_repeat (wayland);
+  }
+  else
+  {
+    gboolean repeats = state == WL_KEYBOARD_KEY_STATE_PRESSED &&
+                       xkb_keymap_key_repeats (wayland->keymap, key + 8);
 
-  /* The client must see the release of every key it saw pressed. */
-  if (!handled || (released && nimfx_wayland_is_forwarded (wayland, key)))
-    nimfx_wayland_forward_key (wayland, serial, time, key, state);
-  /* The client repeats forwarded keys. Do not repeat engine hotkeys. */
-  else if (repeats && engine == nimfx_service_ic_get_engine (ic))
-    nimfx_wayland_start_repeat (wayland, serial, time, key);
+    if (repeats || key == wayland->repeat_key)
+      nimfx_wayland_stop_repeat (wayland);
+    if (repeats)
+      wayland->repeat_key = key;
+  }
+
+  nimfx_wayland_filter_key (wayland, serial, time, key, state, FALSE);
 }
 
 static void
@@ -679,18 +762,13 @@ v2_keyboard_key (void *data,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxWayland *wayland = data;
-
-  if (!wayland->state || !wayland->v2_active)
-    return;
-
-  nimfx_wayland_process_key (wayland, serial, time, key, state);
+  nimfx_wayland_process_key (data, serial, time, key, state);
 }
 
 static void
 v2_keyboard_modifiers (void *data,
                        G_GNUC_UNUSED struct zwp_input_method_keyboard_grab_v2 *grab,
-                       G_GNUC_UNUSED uint32_t serial,
+                       uint32_t serial,
                        uint32_t mods_depressed,
                        uint32_t mods_latched,
                        uint32_t mods_locked,
@@ -698,20 +776,8 @@ v2_keyboard_modifiers (void *data,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxWayland *wayland = data;
-
-  if (wayland->state == NULL || !wayland->v2_active)
-    return;
-
-  nimfx_wayland_update_modifiers (wayland, mods_depressed, mods_latched,
+  nimfx_wayland_update_modifiers (data, serial, mods_depressed, mods_latched,
                                   mods_locked, group);
-
-  if (wayland->virtual_keyboard != NULL && wayland->vk_has_keymap)
-  {
-    zwp_virtual_keyboard_v1_modifiers (wayland->virtual_keyboard,
-                                       mods_depressed, mods_latched,
-                                       mods_locked, group);
-  }
 }
 
 static void
@@ -770,14 +836,9 @@ v2_handle_surrounding_text (void *data,
   NimfxWayland *wayland = data;
 
   g_clear_pointer (&wayland->pending_surrounding_text, g_free);
-  wayland->pending_surrounding_cursor = 0;
-  wayland->pending_has_surrounding = TRUE;
-
-  if (!nimfx_wayland_surrounding_is_valid (text, cursor))
-    return;
-
   wayland->pending_surrounding_text = g_strdup (text);
   wayland->pending_surrounding_cursor = cursor;
+  wayland->pending_has_surrounding = TRUE;
 }
 
 static void
@@ -813,12 +874,9 @@ v2_deactivate_now (NimfxWayland *wayland)
   if (!wayland->v2_active)
     return;
 
-  /* Do not send stale commits or preedits after the text input deactivated. */
-  wayland->v2_suppress_send = TRUE;
-  nimfx_service_ic_reset (NIMFX_SERVICE_IC (wayland->wic));
   nimfx_service_ic_focus_out (NIMFX_SERVICE_IC (wayland->wic));
-  wayland->v2_suppress_send = FALSE;
-
+  /* The text input is gone. This text must not land in the next one. */
+  nimfx_wayland_ic_discard (wayland->wic);
   nimfx_wayland_clear_context (wayland);
 }
 
@@ -832,7 +890,7 @@ v2_handle_done (void *data,
   gboolean      want_active = wayland->pending_active;
   gboolean      saw_activate = wayland->pending_activate;
   gboolean      has_surrounding = wayland->pending_has_surrounding;
-  gchar        *surrounding = g_steal_pointer (&wayland->pending_surrounding_text);
+  g_autofree gchar *surrounding = g_steal_pointer (&wayland->pending_surrounding_text);
   guint         surrounding_cursor = wayland->pending_surrounding_cursor;
   uint32_t      change_cause = wayland->pending_change_cause;
 
@@ -845,9 +903,7 @@ v2_handle_done (void *data,
 
   if (want_active && !wayland->v2_active)
   {
-    g_clear_pointer (&wayland->surrounding_text, g_free);
-    wayland->surrounding_text = g_steal_pointer (&surrounding);
-    wayland->surrounding_cursor = surrounding_cursor;
+    nimfx_wayland_ic_set_surrounding (wayland->wic, surrounding, surrounding_cursor);
     wayland->v2_active = TRUE;
 
     if (wayland->vk_manager != NULL && wayland->seat != NULL)
@@ -873,11 +929,7 @@ v2_handle_done (void *data,
   else if (want_active && wayland->v2_active)
   {
     if (has_surrounding)
-    {
-      g_clear_pointer (&wayland->surrounding_text, g_free);
-      wayland->surrounding_text = g_steal_pointer (&surrounding);
-      wayland->surrounding_cursor = surrounding_cursor;
-    }
+      nimfx_wayland_ic_set_surrounding (wayland->wic, surrounding, surrounding_cursor);
 
     /* The client keeps showing the preedit until the input method replaces it,
      * so let the engine commit its text and clear the preedit. */
@@ -891,8 +943,6 @@ v2_handle_done (void *data,
   {
     v2_deactivate_now (wayland);
   }
-
-  g_free (surrounding);
 }
 
 static void
@@ -903,10 +953,12 @@ v2_handle_unavailable (void *data,
 
   NimfxWayland *wayland = data;
 
+  g_warning ("Another input method is already connected to the compositor");
   wayland->pending_active = FALSE;
   wayland->pending_activate = FALSE;
   nimfx_wayland_clear_pending_v2 (wayland);
   v2_deactivate_now (wayland);
+  nimfx_wayland_popup_set_input_method (wayland->popup, NULL);
   g_clear_pointer (&wayland->input_method_v2, zwp_input_method_v2_destroy);
 
   /* Defer full stop until wl_display_dispatch_pending() unwinds. */
@@ -937,17 +989,7 @@ handle_surrounding_text (void *data,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxWayland *wayland = data;
-
-  g_clear_pointer (&wayland->surrounding_text, g_free);
-  wayland->surrounding_cursor = 0;
-
-  /* Keep only text whose cursor sits on a character boundary. */
-  if (!nimfx_wayland_surrounding_is_valid (text, cursor))
-    return;
-
-  wayland->surrounding_text   = g_strdup (text);
-  wayland->surrounding_cursor = cursor;
+  nimfx_wayland_ic_set_surrounding (((NimfxWayland *) data)->wic, text, cursor);
 }
 
 static void
@@ -956,14 +998,7 @@ handle_reset (void *data,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxWayland *wayland = data;
-  struct zwp_input_method_context_v1 *active = wayland->context;
-
-  /* The client already replaced the preedit with its commit text, so drop
-   * the engine state without sending a commit or preedit. */
-  wayland->context = NULL;
-  nimfx_service_ic_reset (NIMFX_SERVICE_IC (wayland->wic));
-  wayland->context = active;
+  nimfx_wayland_ic_follow_reset (((NimfxWayland *) data)->wic);
 }
 
 static void
@@ -1045,12 +1080,7 @@ input_method_keyboard_key (void *data,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxWayland *wayland = data;
-
-  if (!wayland->state || !wayland->context)
-    return;
-
-  nimfx_wayland_process_key (wayland, serial, time, key, state_w);
+  nimfx_wayland_process_key (data, serial, time, key, state_w);
 }
 
 static void
@@ -1064,18 +1094,8 @@ input_method_keyboard_modifiers (void *data,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxWayland *wayland = data;
-  struct zwp_input_method_context_v1 *context = wayland->context;
-
-  if (wayland->state == NULL || context == NULL)
-    return;
-
-  nimfx_wayland_update_modifiers (wayland, mods_depressed, mods_latched,
+  nimfx_wayland_update_modifiers (data, serial, mods_depressed, mods_latched,
                                   mods_locked, group);
-
-  zwp_input_method_context_v1_modifiers (context, serial,
-                                         mods_depressed, mods_latched,
-                                         mods_locked, group);
 }
 
 static void
@@ -1119,6 +1139,19 @@ static const struct wl_keyboard_listener input_method_keyboard_listener = {
   .repeat_info = input_method_keyboard_repeat_info,
 };
 
+/* The client still gets the text that was being composed. */
+static void
+v1_deactivate_now (NimfxWayland *wayland)
+{
+  if (wayland->context == NULL)
+    return;
+
+  nimfx_service_ic_focus_out (NIMFX_SERVICE_IC (wayland->wic));
+  nimfx_wayland_ic_flush (wayland->wic);
+  nimfx_wayland_clear_context (wayland);
+  nimfx_wayland_ic_set_surrounding (wayland->wic, NULL, 0);
+}
+
 static void
 input_method_activate (void *data,
                        struct zwp_input_method_v1 *input_method,
@@ -1128,13 +1161,7 @@ input_method_activate (void *data,
 
   NimfxWayland *wayland = data;
 
-  if (wayland->context != NULL)
-  {
-    nimfx_service_ic_reset (NIMFX_SERVICE_IC (wayland->wic));
-    nimfx_service_ic_focus_out (NIMFX_SERVICE_IC (wayland->wic));
-  }
-
-  nimfx_wayland_clear_context (wayland);
+  v1_deactivate_now (wayland);
 
   wayland->serial = 0;
   wayland->context = context;
@@ -1160,12 +1187,8 @@ input_method_deactivate (void *data,
 
   NimfxWayland *wayland = data;
 
-  if (!wayland->context || context != wayland->context)
-    return;
-
-  nimfx_service_ic_reset (NIMFX_SERVICE_IC (wayland->wic));
-  nimfx_service_ic_focus_out (NIMFX_SERVICE_IC (wayland->wic));
-  nimfx_wayland_clear_context (wayland);
+  if (context == wayland->context)
+    v1_deactivate_now (wayland);
 }
 
 static const struct zwp_input_method_v1_listener input_method_listener = {
@@ -1178,11 +1201,13 @@ registry_handle_global (void               *data,
                         struct wl_registry *registry,
                         uint32_t            name,
                         const char         *interface,
-                        G_GNUC_UNUSED uint32_t version)
+                        uint32_t            version)
 {
   g_debug (G_STRLOC ": %s: %s", G_STRFUNC, interface);
 
   NimfxWayland *wayland = data;
+
+  nimfx_wayland_popup_add_global (wayland->popup, registry, name, interface, version);
 
   if (!g_strcmp0 (interface, wl_seat_interface.name) && wayland->seat == NULL)
   {
@@ -1209,11 +1234,13 @@ registry_handle_global (void               *data,
 }
 
 static void
-registry_handle_global_remove (G_GNUC_UNUSED void *data,
+registry_handle_global_remove (void *data,
                                G_GNUC_UNUSED struct wl_registry *registry,
-                               G_GNUC_UNUSED uint32_t name)
+                               uint32_t name)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
+
+  nimfx_wayland_popup_remove_global (((NimfxWayland *) data)->popup, name);
 }
 
 static const struct wl_registry_listener registry_listener = {
@@ -1226,7 +1253,7 @@ nimfx_wayland_is_active (NimfxService *service)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  return NIMFX_WAYLAND (service)->active;
+  return NIMFX_WAYLAND (service)->wic != NULL;
 }
 
 static gboolean
@@ -1237,7 +1264,7 @@ nimfx_wayland_start (NimfxService *service)
   NimfxWayland *wayland = NIMFX_WAYLAND (service);
   const gchar *type;
 
-  if (wayland->active)
+  if (wayland->wic)
     return TRUE;
 
   type = g_getenv ("XDG_SESSION_TYPE");
@@ -1252,6 +1279,7 @@ nimfx_wayland_start (NimfxService *service)
     return FALSE;
   }
 
+  wayland->popup    = nimfx_wayland_popup_new ();
   wayland->registry = wl_display_get_registry (wayland->display);
   wl_registry_add_listener (wayland->registry, &registry_listener, wayland);
   wl_display_roundtrip (wayland->display);
@@ -1268,7 +1296,7 @@ nimfx_wayland_start (NimfxService *service)
     zwp_input_method_v2_add_listener (wayland->input_method_v2,
                                       &v2_input_method_listener,
                                       wayland);
-    wl_display_flush (wayland->display);
+    nimfx_wayland_popup_set_input_method (wayland->popup, wayland->input_method_v2);
   }
   else if (wayland->input_method != NULL)
   {
@@ -1282,7 +1310,8 @@ nimfx_wayland_start (NimfxService *service)
   }
   else
   {
-    g_critical (G_STRLOC ": %s: No input_method global", G_STRFUNC);
+    /* GNOME has none, and KWin offers it only to the program that it starts. */
+    g_message ("The compositor offers no input method protocol to Nimfx");
     nimfx_wayland_stop (service);
     return FALSE;
   }
@@ -1299,58 +1328,22 @@ nimfx_wayland_start (NimfxService *service)
   wayland->repeat_rate  = NIMFX_WAYLAND_REPEAT_RATE;
   wayland->repeat_delay = NIMFX_WAYLAND_REPEAT_DELAY;
   wayland->wic = nimfx_wayland_ic_new (wayland);
-  wayland->context = NULL;
   wayland->event_source = nimfx_wayland_source_new (wayland);
   g_source_attach (wayland->event_source, NULL);
-
-  wayland->active = TRUE;
 
   return TRUE;
 }
 
-static void
-nimfx_wayland_change_engine_by_id (NimfxService *service,
-                                   const gchar *engine_id)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxWayland *wayland = NIMFX_WAYLAND (service);
-
-  if (wayland->wic)
-    nimfx_service_ic_change_engine_by_id (NIMFX_SERVICE_IC (wayland->wic),
-                                          engine_id);
-}
-
-static void
-nimfx_wayland_change_engine (NimfxService *service,
-                             const gchar *engine_id,
-                             const gchar *method_id)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxWayland *wayland = NIMFX_WAYLAND (service);
-
-  if (wayland->wic)
-    nimfx_service_ic_change_engine (NIMFX_SERVICE_IC (wayland->wic),
-                                    engine_id, method_id);
-}
-
 static const gchar *
-nimfx_wayland_get_id (NimfxService *service)
+nimfx_wayland_get_id (G_GNUC_UNUSED NimfxService *service)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  g_return_val_if_fail (NIMFX_IS_SERVICE (service), NULL);
-
-  return NIMFX_WAYLAND (service)->id;
+  return NIMFX_WAYLAND_ID;
 }
 
 static void
-nimfx_wayland_init (NimfxWayland *wayland)
+nimfx_wayland_init (G_GNUC_UNUSED NimfxWayland *wayland)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  wayland->id = g_strdup (NIMFX_WAYLAND_ID);
 }
 
 static void
@@ -1358,11 +1351,7 @@ nimfx_wayland_finalize (GObject *object)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxWayland *wayland = NIMFX_WAYLAND (object);
-
-  nimfx_wayland_stop (NIMFX_SERVICE (wayland));
-
-  g_free (wayland->id);
+  nimfx_wayland_stop (NIMFX_SERVICE (object));
 
   G_OBJECT_CLASS (nimfx_wayland_parent_class)->finalize (object);
 }
@@ -1379,8 +1368,6 @@ nimfx_wayland_class_init (NimfxWaylandClass *class)
   service_class->start     = nimfx_wayland_start;
   service_class->stop      = nimfx_wayland_stop;
   service_class->is_active = nimfx_wayland_is_active;
-  service_class->change_engine       = nimfx_wayland_change_engine;
-  service_class->change_engine_by_id = nimfx_wayland_change_engine_by_id;
 
   object_class->finalize = nimfx_wayland_finalize;
 }
@@ -1400,7 +1387,7 @@ module_register_type (GTypeModule *type_module)
 }
 
 GType
-module_get_type ()
+module_get_type (void)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 

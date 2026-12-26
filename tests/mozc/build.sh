@@ -11,7 +11,7 @@ if [[ ${NIMFX_BUILD_PROFILING:-0} == 1 ]]; then profile_option=--enable-profilin
 ./configure --prefix=/usr --enable-gtk4 "$profile_option"
 make -j8
 if ! make check; then
-    cat libnimfx/test-suite.log modules/*/*/test-suite.log 2>/dev/null || true
+    find . -name test-suite.log -exec cat {} +
     exit 1
 fi
 if [[ ${NIMFX_BUILD_PROFILING:-0} == 1 ]]; then

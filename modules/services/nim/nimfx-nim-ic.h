@@ -1,29 +1,9 @@
 /* -*- Mode: C; indent-tabs-mode: nil; c-basic-offset: 2; tab-width: 2 -*- */
-/*
- * nimfx-nim-ic.h
- * This file is part of Nimfx.
- *
- * Copyright (C) 2015-2019 Hodong Kim <cogniti@gmail.com>
- *
- * Nimfx is free software: you can redistribute it and/or modify it
- * under the terms of the GNU Lesser General Public License as published
- * by the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * Nimfx is distributed in the hope that it will be useful, but
- * WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
- * See the GNU Lesser General Public License for more details.
- *
- * You should have received a copy of the GNU Lesser General Public License
- * along with this program;  If not, see <http://www.gnu.org/licenses/>.
- */
 
 #ifndef __NIMFX_NIM_IC_H__
 #define __NIMFX_NIM_IC_H__
 
-#include <glib-object.h>
-#include "nimfx-service-ic.h"
+#include <nimfx-modules.h>
 #include "nimfx-connection.h"
 
 G_BEGIN_DECLS
@@ -45,13 +25,17 @@ struct _NimfxNimICClass
 
 struct _NimfxNimIC
 {
-  NimfxServiceIC parent_instance;
-  NimfxConnection *connection;
+  NimfxServiceIC   parent_instance;
+  NimfxConnection *connection; /* It owns this context. */
   guint16          icid;
+  GQueue           replies;    /* The answers that are not sent yet, in order */
 };
 
-GType       nimfx_nim_ic_get_type (void) G_GNUC_CONST;
-NimfxNimIC *nimfx_nim_ic_new      (guint16 icid, NimfxConnection *connection);
+GType       nimfx_nim_ic_get_type       (void) G_GNUC_CONST;
+NimfxNimIC *nimfx_nim_ic_new            (guint16          icid,
+                                         NimfxConnection *connection);
+void        nimfx_nim_ic_handle_message (NimfxNimIC      *nic,
+                                         NimfxMessage    *message);
 
 G_END_DECLS
 

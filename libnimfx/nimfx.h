@@ -24,15 +24,9 @@
 
 #define __NIMFX_H_INSIDE__
 
-#include "nimfx-candidatable.h"
-#include "nimfx-engine.h"
 #include "nimfx-events.h"
 #include "nimfx-im.h"
 #include "nimfx-key-syms.h"
-#include "nimfx-preeditable.h"
-#include "nimfx-server.h"
-#include "nimfx-service.h"
-#include "nimfx-service-ic.h"
 #include "nimfx-types.h"
 #include "nimfx-utils.h"
 

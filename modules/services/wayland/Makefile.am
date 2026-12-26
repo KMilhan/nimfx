@@ -33,9 +33,12 @@ noinst_HEADERS = nimfx-wayland-helpers.h
 
 libnimfx_wayland_la_SOURCES = \
 	nimfx-wayland.c \
+	nimfx-wayland.h \
 	nimfx-wayland-helpers.h \
 	nimfx-wayland-ic.c \
 	nimfx-wayland-ic.h \
+	nimfx-wayland-popup.c \
+	nimfx-wayland-popup.h \
 	input-method-unstable-v1-client-protocol.h \
 	input-method-unstable-v1-protocol.c \
 	text-input-unstable-v1-client-protocol.h \
@@ -48,32 +51,29 @@ libnimfx_wayland_la_SOURCES = \
 libnimfx_wayland_la_CFLAGS = \
 	$(EXTRA_CFLAGS) \
 	-I$(top_srcdir)/libnimfx \
+	-I$(top_srcdir)/libnimfx-server \
 	-I$(top_builddir)/libnimfx \
 	-DG_LOG_DOMAIN=\"nimfx\" \
 	$(NIMFX_WAYLAND_DEPS_CFLAGS)
 
 libnimfx_wayland_la_LDFLAGS = -avoid-version -module $(NIMFX_WAYLAND_DEPS_LIBS)
-libnimfx_wayland_la_LIBADD  = $(top_builddir)/libnimfx/libnimfx.la
+libnimfx_wayland_la_LIBADD  = $(top_builddir)/libnimfx-server/libnimfx-server.la $(top_builddir)/libnimfx/libnimfx.la
 
 check_PROGRAMS = test-wayland-ic
 TESTS = $(check_PROGRAMS)
 test_wayland_ic_SOURCES = \
 	test-wayland-ic.c \
-	nimfx-wayland-helpers.h \
-	$(NULL)
+	$(libnimfx_wayland_la_SOURCES)
 test_wayland_ic_CFLAGS = $(libnimfx_wayland_la_CFLAGS) -DNIMFX_COMPILATION
-test_wayland_ic_LDADD  = $(top_builddir)/libnimfx/libnimfx.la $(NIMFX_WAYLAND_DEPS_LIBS)
+test_wayland_ic_LDADD  = \
+	$(top_builddir)/libnimfx-server/libnimfx-server-private.la \
+	$(NIMFX_WAYLAND_DEPS_LIBS)
 
 if HAVE_WAYLAND_SERVER
-test_wayland_ic_SOURCES += \
-	input-method-unstable-v1-protocol.c \
-	input-method-unstable-v2-protocol.c \
-	virtual-keyboard-unstable-v1-protocol.c
 test_wayland_ic_CFLAGS += \
 	$(NIMFX_WAYLAND_TEST_DEPS_CFLAGS) \
 	-DHAVE_WAYLAND_SERVER_TESTS \
-	-DLIBNIMFX_SCHEMA_SRCDIR=\"$(top_srcdir)/libnimfx\" \
-	-DNIMFX_WAYLAND_MODULE_PATH=\"$(abs_builddir)/.libs/libnimfx-wayland.so\"
+	-DSCHEMA_SRCDIR=\"$(abs_top_srcdir)/libnimfx-server\"
 test_wayland_ic_LDADD += $(NIMFX_WAYLAND_TEST_DEPS_LIBS)
 endif
 

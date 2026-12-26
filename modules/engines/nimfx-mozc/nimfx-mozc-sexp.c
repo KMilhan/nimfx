@@ -210,7 +210,7 @@ nimfx_mozc_sexp_parse (const gchar *text)
 {
   NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_MOZC_PARSE, 0);
   const gchar   *cursor = text;
-  NimfxMozcSexp *sexp   = parse_value (&cursor, 0);
+  NimfxMozcSexp *sexp   = g_utf8_validate (text, -1, NULL) ? parse_value (&cursor, 0) : NULL;
 
   if (sexp == NULL)
     return NULL;
@@ -302,13 +302,8 @@ nimfx_mozc_sexp_get_int (const NimfxMozcSexp *sexp,
                          gint                 fallback)
 {
   const gchar *text = nimfx_mozc_sexp_get_text (sexp, key);
-  gchar       *end;
   gint64       value;
 
-  if (text == NULL)
-    return fallback;
-
-  value = g_ascii_strtoll (text, &end, 10);
-
-  return end != text && *end == '\0' ? (gint) value : fallback;
+  return text && g_ascii_string_to_signed (text, 10, G_MININT, G_MAXINT, &value, NULL) ?
+    (gint) value : fallback;
 }

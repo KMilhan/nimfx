@@ -19,90 +19,50 @@
  * along with this program;  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "nimfx-xim-ic.h"
-#include "nimfx-xim-feedback.h"
+#include "nimfx-xim.h"
+#include <string.h>
 #include <X11/Xutil.h>
 #include "IMdkit/i18nMethod.h"
+#include "nimfx-xim-feedback.h"
 
 G_DEFINE_TYPE (NimfxXimIC, nimfx_xim_ic, NIMFX_TYPE_SERVICE_IC);
 
-void nimfx_xim_ic_set_cursor_location (NimfxXimIC *xic,
-                                       gint        x,
-                                       gint        y)
+/* Many programs do not tell where their cursor is. The popup is then below their
+ * window. */
+void
+nimfx_xim_ic_update_cursor_location (NimfxXimIC *xic)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxRectangle area = {0};
-  Window         window;
+  Display           *display = xic->xim->display;
+  Window             window  = xic->focus_window ? xic->focus_window : xic->client_window;
+  Window             child;
+  XWindowAttributes  attributes;
+  NimfxRectangle     area = { 0, 0, 0, 0 };
 
-  if (xic->focus_window)
-    window = xic->focus_window;
-  else
-    window = xic->client_window;
-
-  if (window && xic->xim != NULL && xic->xim->display != NULL)
-  {
-    Window             child;
-    XWindowAttributes  attr;
-    const char        *xft_dpi;
-    int dpi   = 0;
-    int dpi_x = 0;
-    int dpi_y = 0;
-    int tx    = 0;
-    int ty    = 0;
-    Bool translated;
-
-    if (!XGetWindowAttributes (xic->xim->display, window, &attr))
-    {
-      nimfx_service_ic_set_cursor_location (NIMFX_SERVICE_IC (xic), &area);
-      return;
-    }
-
-    if (x < 0 && y < 0)
-      translated = XTranslateCoordinates (xic->xim->display, window, attr.root,
-                                          0, attr.height, &tx, &ty, &child);
-    else
-      translated = XTranslateCoordinates (xic->xim->display, window, attr.root,
-                                          x, y, &tx, &ty, &child);
-
-    if (!translated)
-    {
-      nimfx_service_ic_set_cursor_location (NIMFX_SERVICE_IC (xic), &area);
-      return;
-    }
-
-    area.x = tx;
-    area.y = ty;
-
-    xft_dpi = XGetDefault (xic->xim->display, "Xft", "dpi");
-
-    if (xft_dpi)
-      dpi = atoi (xft_dpi);
-
-    if (dpi > 0)
-    {
-      area.x = (double) area.x * (96.0 / dpi);
-      area.y = (double) area.y * (96.0 / dpi);
-    }
-    else if (attr.screen != NULL)
-    {
-      int width_mm  = WidthMMOfScreen (attr.screen);
-      int height_mm = HeightMMOfScreen (attr.screen);
-
-      if (width_mm > 0 && height_mm > 0)
-      {
-        dpi_x = ((double) WidthOfScreen (attr.screen)) * 25.4 / (double) width_mm;
-        dpi_y = ((double) HeightOfScreen (attr.screen)) * 25.4 / (double) height_mm;
-        if (dpi_x > 0 && dpi_y > 0)
-        {
-          area.x = (double) area.x * (96.0 / dpi_x);
-          area.y = (double) area.y * (96.0 / dpi_y);
-        }
-      }
-    }
-  }
+  if (window && XGetWindowAttributes (display, window, &attributes) &&
+      XTranslateCoordinates (display, window, attributes.root,
+                             xic->has_spot ? xic->spot.x : 0,
+                             xic->has_spot ? xic->spot.y : attributes.height,
+                             &area.x, &area.y, &child))
+    area.height = 1; /* An empty area means an unknown location. */
 
   nimfx_service_ic_set_cursor_location (NIMFX_SERVICE_IC (xic), &area);
+}
+
+/* Free the value of the property with XFree (). */
+static gboolean
+convert_text (NimfxXimIC    *xic,
+              const gchar   *text,
+              XTextProperty *property)
+{
+  gint status = Xutf8TextListToTextProperty (xic->xim->display, (gchar **) &text, 1,
+                                             XCompoundTextStyle, property);
+
+  if (status < Success)
+    g_clear_pointer (&property->value, XFree);
+
+  return property->value != NULL;
 }
 
 static void
@@ -111,57 +71,44 @@ nimfx_xim_ic_emit_commit (NimfxServiceIC *ic,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxXimIC *xic = NIMFX_XIM_IC (ic);
-  XTextProperty property = {0};
+  NimfxXimIC    *xic      = NIMFX_XIM_IC (ic);
+  XTextProperty  property = { 0 };
 
-  if (text == NULL || xic->xim == NULL || xic->xim->display == NULL)
+  if (!convert_text (xic, text, &property))
     return;
 
-  if (Xutf8TextListToTextProperty (xic->xim->display,
-                                   (char **) &text, 1, XCompoundTextStyle,
-                                   &property) < Success ||
-      property.value == NULL)
-  {
-    if (property.value != NULL)
-      XFree (property.value);
-    return;
-  }
+  IMCommitStruct data = {
+    .major_code    = XIM_COMMIT,
+    .connect_id    = xic->connect_id,
+    .icid          = xic->icid,
+    .flag          = XimLookupChars,
+    .commit_string = (gchar *) property.value
+  };
 
-  IMCommitStruct commit_data = {0};
-  commit_data.major_code    = XIM_COMMIT;
-  commit_data.connect_id    = xic->connect_id;
-  commit_data.icid          = xic->icid;
-  commit_data.flag          = XimLookupChars;
-  commit_data.commit_string = (gchar *) property.value;
-  xi18n_commit (xic->xim, (XPointer) &commit_data);
-
+  xi18n_commit (xic->xim, (XPointer) &data);
   XFree (property.value);
 }
 
-static void nimfx_xim_ic_emit_preedit_end (NimfxServiceIC *ic)
+static void
+call_preedit_callback (NimfxXimIC *xic,
+                       gint        major_code)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
+  IMPreeditCBStruct data = {
+    .major_code = major_code,
+    .connect_id = xic->connect_id,
+    .icid       = xic->icid
+  };
 
-  NimfxXimIC *xic = NIMFX_XIM_IC (ic);
-
-  IMPreeditCBStruct preedit_cb_data = {0};
-  preedit_cb_data.major_code = XIM_PREEDIT_DONE;
-  preedit_cb_data.connect_id = xic->connect_id;
-  preedit_cb_data.icid       = xic->icid;
-  nimfx_xim_call_callback (xic->xim, (XPointer) &preedit_cb_data);
+  nimfx_xim_call_callback (xic->xim, (XPointer) &data);
 }
 
-static void nimfx_xim_ic_emit_preedit_start (NimfxServiceIC *ic)
+static void
+nimfx_xim_ic_emit_preedit_start (NimfxServiceIC *ic)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxXimIC *xic = NIMFX_XIM_IC (ic);
-
-  IMPreeditCBStruct preedit_cb_data = {0};
-  preedit_cb_data.major_code = XIM_PREEDIT_START;
-  preedit_cb_data.connect_id = xic->connect_id;
-  preedit_cb_data.icid       = xic->icid;
-  nimfx_xim_call_callback (xic->xim, (XPointer) &preedit_cb_data);
+  NIMFX_XIM_IC (ic)->preedit_length = 0;
+  call_preedit_callback (NIMFX_XIM_IC (ic), XIM_PREEDIT_START);
 }
 
 static void
@@ -172,63 +119,45 @@ nimfx_xim_ic_emit_preedit_changed (NimfxServiceIC    *ic,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxXimIC *xic = NIMFX_XIM_IC (ic);
+  NimfxXimIC             *xic      = NIMFX_XIM_IC (ic);
+  gint                    length   = g_utf8_strlen (preedit_string, -1);
+  XTextProperty           property = { 0 };
+  g_autofree XIMFeedback *feedback = g_new0 (XIMFeedback, length + 1);
 
-  IMPreeditCBStruct preedit_cb_data = {0};
-  XIMText           text;
-  XTextProperty     text_property = {0};
+  if (length > 0 && !convert_text (xic, preedit_string, &property))
+    return;
 
-  XIMFeedback      *feedback;
-  gint              len;
+  nimfx_xim_fill_feedback (feedback, length, attrs);
 
-  len = g_utf8_strlen (preedit_string, -1);
-  feedback = g_malloc0 (sizeof (XIMFeedback) * (len + 1));
-
-  nimfx_xim_fill_feedback (feedback, (guint) len, attrs);
-
-  feedback[len] = 0;
-
-  preedit_cb_data.major_code           = XIM_PREEDIT_DRAW;
-  preedit_cb_data.connect_id           = xic->connect_id;
-  preedit_cb_data.icid                 = xic->icid;
-  preedit_cb_data.todo.draw.caret      = CLAMP (cursor_pos, 0, len);
-  preedit_cb_data.todo.draw.chg_first  = 0;
-  preedit_cb_data.todo.draw.chg_length = xic->prev_preedit_length;
-  preedit_cb_data.todo.draw.text       = &text;
-
-  text.feedback = feedback;
-
-  if (len > 0)
-  {
-    if (Xutf8TextListToTextProperty (xic->xim->display,
-                                     (char **) &preedit_string, 1,
-                                     XCompoundTextStyle, &text_property) < Success ||
-        text_property.value == NULL)
-    {
-      if (text_property.value != NULL)
-        XFree (text_property.value);
-      g_free (feedback);
-      return;
+  XIMText text = {
+    .length            = property.value ? strlen ((gchar *) property.value) : 0,
+    .feedback          = feedback,
+    .encoding_is_wchar = False,
+    .string.multi_byte = property.value ? (gchar *) property.value : ""
+  };
+  IMPreeditCBStruct data = {
+    .major_code = XIM_PREEDIT_DRAW,
+    .connect_id = xic->connect_id,
+    .icid       = xic->icid,
+    .todo.draw  = {
+      .caret      = CLAMP (cursor_pos, 0, length),
+      .chg_first  = 0,
+      .chg_length = xic->preedit_length,
+      .text       = &text
     }
+  };
 
-    text.encoding_is_wchar = 0;
-    text.length = strlen ((char *) text_property.value);
-    text.string.multi_byte = (char *) text_property.value;
-    nimfx_xim_call_callback (xic->xim, (XPointer) &preedit_cb_data);
-    XFree (text_property.value);
-  }
-  else
-  {
-    text.encoding_is_wchar = 0;
-    text.length = 0;
-    text.string.multi_byte = "";
-    nimfx_xim_call_callback (xic->xim, (XPointer) &preedit_cb_data);
-    len = 0;
-  }
+  nimfx_xim_call_callback (xic->xim, (XPointer) &data);
+  xic->preedit_length = length;
+  g_clear_pointer (&property.value, XFree);
+}
 
-  xic->prev_preedit_length = len;
+static void
+nimfx_xim_ic_emit_preedit_end (NimfxServiceIC *ic)
+{
+  g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  g_free (feedback);
+  call_preedit_callback (NIMFX_XIM_IC (ic), XIM_PREEDIT_DONE);
 }
 
 NimfxXimIC *
@@ -247,14 +176,6 @@ nimfx_xim_ic_new (NimfxXim *xim,
   return xic;
 }
 
-const gchar *
-nimfx_xim_ic_get_service_id (NimfxServiceIC *ic)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  return nimfx_service_get_id (NIMFX_SERVICE (NIMFX_XIM_IC (ic)->xim));
-}
-
 static void
 nimfx_xim_ic_init (G_GNUC_UNUSED NimfxXimIC *xic)
 {
@@ -262,26 +183,15 @@ nimfx_xim_ic_init (G_GNUC_UNUSED NimfxXimIC *xic)
 }
 
 static void
-nimfx_xim_ic_finalize (GObject *object)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  G_OBJECT_CLASS (nimfx_xim_ic_parent_class)->finalize (object);
-}
-
-static void
 nimfx_xim_ic_class_init (NimfxXimICClass *class)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  GObjectClass        *object_class     = G_OBJECT_CLASS (class);
-  NimfxServiceICClass *service_im_class = NIMFX_SERVICE_IC_CLASS (class);
+  NimfxServiceICClass *service_ic_class = NIMFX_SERVICE_IC_CLASS (class);
 
-  service_im_class->emit_commit          = nimfx_xim_ic_emit_commit;
-  service_im_class->emit_preedit_start   = nimfx_xim_ic_emit_preedit_start;
-  service_im_class->emit_preedit_changed = nimfx_xim_ic_emit_preedit_changed;
-  service_im_class->emit_preedit_end     = nimfx_xim_ic_emit_preedit_end;
-  service_im_class->get_service_id       = nimfx_xim_ic_get_service_id;
-
-  object_class->finalize = nimfx_xim_ic_finalize;
+  service_ic_class->emit_commit          = nimfx_xim_ic_emit_commit;
+  service_ic_class->emit_preedit_start   = nimfx_xim_ic_emit_preedit_start;
+  service_ic_class->emit_preedit_changed = nimfx_xim_ic_emit_preedit_changed;
+  service_ic_class->emit_preedit_end     = nimfx_xim_ic_emit_preedit_end;
+  service_ic_class->has_device_pixels    = TRUE;
 }

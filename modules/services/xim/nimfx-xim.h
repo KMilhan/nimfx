@@ -23,9 +23,7 @@
 #define __NIMFX_XIM_H__
 
 #include "config.h"
-#include <nimfx.h>
-#include <glib/gi18n.h>
-#include <X11/XKBlib.h>
+#include <nimfx-modules.h>
 #include "nimfx-xim-ic.h"
 #include "IMdkit/Xi18n.h"
 
@@ -46,13 +44,10 @@ struct _NimfxXim
   NimfxService parent_instance;
 
   GSource    *xevent_source;
-  gchar      *id;
   GHashTable *ics;
   guint16     next_icid;
-  guint16     last_focused_icid;
-  gboolean    active;
 
-  Display     *display;
+  Display     *display; /* NULL while the service is stopped */
   Window       im_window;
   XIMStyles    im_styles;
   CARD32       im_event_mask;

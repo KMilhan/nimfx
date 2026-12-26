@@ -13,7 +13,7 @@ modules/engines/nimfx-rime/nimfx-rime.c
 modules/engines/nimfx-system-keyboard/nimfx-system-keyboard.c
 modules/services/indicator/nimfx-indicator.c
 bin/nimfx-settings/org.nimfx.settings.gschema.xml
-libnimfx/org.nimfx.gschema.xml
+libnimfx-server/org.nimfx.gschema.xml
 modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml
 modules/clients/qt/org.nimfx.clients.qt5.gschema.xml
 modules/clients/qt/org.nimfx.clients.qt6.gschema.xml

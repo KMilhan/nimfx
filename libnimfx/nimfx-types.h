@@ -23,8 +23,9 @@
 #define __NIMFX_TYPES_H__
 
 #include <glib-object.h>
+#include "nimfx-macros.h"
 
-G_BEGIN_DECLS
+NIMFX_BEGIN_DECLS
 
 /* copied from GdkModifierType in gdktypes.h for compatibility */
 /**
@@ -141,17 +142,6 @@ typedef struct {
 } NimfxKey;
 
 /**
- * NimfxPreeditState:
- * @NIMFX_PREEDIT_STATE_START: presents preedit-start state.
- * @NIMFX_PREEDIT_STATE_END: presents preedit-end state.
- */
-typedef enum
-{
-  NIMFX_PREEDIT_STATE_START = 1,
-  NIMFX_PREEDIT_STATE_END   = 0
-} NimfxPreeditState;
-
-/**
  * NimfxPreeditAttrType:
  * @NIMFX_PREEDIT_ATTR_UNDERLINE: whether the text has an underline
  * @NIMFX_PREEDIT_ATTR_HIGHLIGHT: whether the text has a highlight
@@ -177,23 +167,21 @@ typedef struct {
 
 /**
  * NimfxMethodInfo:
- * @method_id: method id of the engine
- * @label: human readable label
- * @group: human readable group name
+ * @method_id: the value of the setting "get-method-infos" of the engine
+ * @label: the name that the user sees
+ * @group: (nullable): the name of a group of input methods
+ *
+ * An input method of an engine, such as a keyboard layout.
  */
-typedef struct
-{
-  gchar *method_id; /* method id */
-  gchar *label;     /* Human readable label */
-  gchar *group;     /* Human readable group name */
+typedef struct {
+  gchar *method_id;
+  gchar *label;
+  gchar *group;
 } NimfxMethodInfo;
 
-NimfxKey  *nimfx_key_new            (void);
-NimfxKey  *nimfx_key_new_from_nicks (const gchar **nicks);
-void       nimfx_key_free           (NimfxKey     *key);
-NimfxKey **nimfx_key_newv           (const gchar **keys);
-gchar     *nimfx_key_to_string      (const NimfxKey *key);
-void       nimfx_key_freev          (NimfxKey    **keys);
+NimfxKey **nimfx_key_newv      (const gchar   **keys);
+void       nimfx_key_freev     (NimfxKey      **keys);
+gchar     *nimfx_key_to_string (const NimfxKey *key);
 
 NimfxPreeditAttr  *nimfx_preedit_attr_new   (NimfxPreeditAttrType type,
                                              guint                start_index,
@@ -206,6 +194,6 @@ NimfxMethodInfo *nimfx_method_info_new      (void);
 void             nimfx_method_info_free     (NimfxMethodInfo  *info);
 void             nimfx_method_info_freev    (NimfxMethodInfo **infos);
 
-G_END_DECLS
+NIMFX_END_DECLS
 
 #endif /* __NIMFX_TYPES_H__ */

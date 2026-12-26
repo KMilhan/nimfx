@@ -21,256 +21,433 @@
 #include "nimfx-mozc-helper.h"
 #include <gio/gio.h>
 #include <gio/gunixinputstream.h>
-#include <glib/gstdio.h>
+#include <glib-unix.h>
 #include <signal.h>
 #include <string.h>
 
-#define NIMFX_MOZC_READ_SIZE 4096
-#define NIMFX_MOZC_POLL_MS   50
+#define READ_SIZE 4096
+#define TIMER_MS  50
+
+typedef struct
+{
+  NimfxMozcSession  *session;
+  gchar             *tokens;
+  gint64             deadline;
+  GError            *error;    /* Set if there will be no reply */
+  NimfxMozcReplyFunc callback; /* NULL if nobody needs the reply */
+  gpointer           user_data;
+} Key;
+
+typedef enum
+{
+  EXPECT_NOTHING,
+  EXPECT_GREETING,
+  EXPECT_NEW_SESSION,
+  EXPECT_KEY,
+  EXPECT_DELETION
+} Expected;
+
+struct _NimfxMozcSession
+{
+  NimfxMozcHelper *helper;
+  gint             id; /* 0 if the helper has no session for this one */
+};
 
 struct _NimfxMozcHelper
 {
-  gchar         *program;
-  gint           timeout_ms;
-  gint           retry_delay_ms;
-  GSubprocess   *process;
-  GOutputStream *input;
-  GInputStream  *output;
-  GString       *buffer;
-  guint          session_id;
-  guint          event_id;
-  gint64         retry_time;
-  GError        *failure;
+  gchar            *program;
+  gint              key_timeout_ms;
+  gint              start_timeout_ms;
+  gint              retry_delay_ms;
+  gint64            retry_time;
+  GError           *failure;
+
+  GSubprocess      *process;
+  GSource          *output;
+  GString          *buffer;
+  GSource          *timer;
+  gboolean          has_started; /* It has answered a key. */
+  gboolean          is_late;     /* A key could not wait for the start. */
+
+  Expected          expected;    /* The reply that comes next */
+  gint64            deadline;
+  gint              event_id;
+  Key              *sent_key;    /* NULL also if nobody needs the reply */
+  NimfxMozcSession *new_session;
+
+  GQueue            keys;        /* Not sent yet */
+  GArray           *unused_ids;  /* Sessions that the helper can delete */
+  GPtrArray        *sessions;
 };
 
 G_DEFINE_QUARK (nimfx-mozc-helper-error-quark, nimfx_mozc_helper_error)
 
 static void
+clear_source (GSource **source)
+{
+  if (*source)
+    g_source_destroy (*source);
+
+  g_clear_pointer (source, g_source_unref);
+}
+
+static void
 helper_stop (NimfxMozcHelper *helper)
 {
+  clear_source (&helper->output);
+  clear_source (&helper->timer);
+
   if (helper->process)
     g_subprocess_force_exit (helper->process);
 
   g_clear_object (&helper->process);
-  helper->input  = NULL;
-  helper->output = NULL;
   g_string_truncate (helper->buffer, 0);
+  g_array_set_size (helper->unused_ids, 0);
+  helper->expected    = EXPECT_NOTHING;
+  helper->new_session = NULL;
+  helper->has_started = FALSE;
+  helper->is_late     = FALSE;
+
+  for (guint i = 0; i < helper->sessions->len; i++)
+    ((NimfxMozcSession *) g_ptr_array_index (helper->sessions, i))->id = 0;
 }
 
-/* A failure that costs time must not repeat on every key press. It can block
- * the server for timeout_ms each time. The failure stays set until a session
- * starts, so callers can tell why Japanese input is off. */
+/* Frees the key. The reply is NULL if the key has an error. */
 static void
-helper_delay_retry (NimfxMozcHelper     *helper,
-                    NimfxMozcHelperError code,
-                    const gchar         *reason)
+key_finish (Key                 *key,
+            const NimfxMozcSexp *reply)
 {
-  helper->retry_time = g_get_monotonic_time () +
-                       (gint64) helper->retry_delay_ms * G_TIME_SPAN_MILLISECOND;
-  g_clear_error (&helper->failure);
-  g_set_error_literal (&helper->failure, NIMFX_MOZC_HELPER_ERROR, code, reason);
+  if (key->callback)
+    key->callback (reply, key->error, key->user_data);
+
+  g_clear_error (&key->error);
+  g_free (key->tokens);
+  g_free (key);
 }
 
-/* The next key press restarts the helper at once. Japanese input stays
- * available, and an exit is cheap to detect. */
-static void
-helper_lost (NimfxMozcHelper *helper, const gchar *reason)
+/* For g_queue_find_custom (), which looks for 0. */
+static gint
+key_has_no_error (gconstpointer                key,
+                  G_GNUC_UNUSED gconstpointer user_data)
 {
+  return ((const Key *) key)->error == NULL;
+}
+
+/* Gives up the keys of a session, or of all sessions if it is NULL. */
+static void
+helper_drop_keys (NimfxMozcHelper  *helper,
+                  NimfxMozcSession *session,
+                  const GError     *error)
+{
+  GList *link;
+
+  if (helper->sent_key && (session == NULL || helper->sent_key->session == session))
+    g_queue_push_head (&helper->keys, g_steal_pointer (&helper->sent_key));
+
+  for (link = helper->keys.head; link; link = link->next)
+  {
+    Key *key = link->data;
+
+    if (key->error == NULL && (session == NULL || key->session == session))
+      key->error = g_error_copy (error);
+  }
+
+  /* A callback can add keys and free sessions, so this starts again each time. */
+  while ((link = g_queue_find_custom (&helper->keys, NULL, key_has_no_error)))
+  {
+    Key *key = link->data;
+
+    g_queue_delete_link (&helper->keys, link);
+    key_finish (key, NULL);
+  }
+}
+
+/* A failure that costs time must not repeat with every key, but an exit is cheap
+ * to notice. So after LOST the next key starts the helper again. */
+static void
+helper_fail (NimfxMozcHelper     *helper,
+             NimfxMozcHelperError code,
+             const gchar         *reason)
+{
+  g_autoptr(GError) error = g_error_new_literal (NIMFX_MOZC_HELPER_ERROR, code, reason);
+
   g_warning ("nimfx-mozc: %s: %s", helper->program, reason);
-
   helper_stop (helper);
+
+  if (code != NIMFX_MOZC_HELPER_ERROR_LOST)
+  {
+    helper->retry_time = g_get_monotonic_time () +
+                         helper->retry_delay_ms * G_TIME_SPAN_MILLISECOND;
+    g_clear_error (&helper->failure);
+    helper->failure = g_error_copy (error);
+  }
+
+  helper_drop_keys (helper, NULL, error);
+}
+
+/* The helper forgets what was typed in this session. */
+static void
+session_close (NimfxMozcSession    *session,
+               NimfxMozcHelperError code,
+               const gchar         *reason)
+{
+  g_autoptr(GError) error  = g_error_new_literal (NIMFX_MOZC_HELPER_ERROR, code, reason);
+  NimfxMozcHelper  *helper = session->helper;
+
+  if (session->id != 0)
+    g_array_append_val (helper->unused_ids, session->id);
+  if (helper->new_session == session)
+    helper->new_session = NULL;
+
+  session->id = 0;
+  helper_drop_keys (helper, session, error);
+}
+
+/* The key deadline includes the queue and CreateSession. Only a command that
+ * exceeds its own deadline stops the helper for all sessions. */
+static void
+helper_expire_keys (NimfxMozcHelper *helper)
+{
+  gint64 now = g_get_monotonic_time ();
+
+  for (;;)
+  {
+    Key *key = helper->sent_key ? helper->sent_key : g_queue_peek_head (&helper->keys);
+
+    if (key == NULL || now < key->deadline)
+      return;
+
+    /* A late reply can contain text that the program has already entered. */
+    if (helper->has_started)
+      session_close (key->session, NIMFX_MOZC_HELPER_ERROR_BUSY, "the key waited too long");
+    else
+    {
+      helper->is_late = TRUE;
+      session_close (key->session, NIMFX_MOZC_HELPER_ERROR_STARTING, "the helper still starts");
+    }
+  }
+}
+
+static gboolean
+helper_has_exited (NimfxMozcHelper *helper)
+{
+  return helper->process && g_subprocess_get_identifier (helper->process) == NULL;
+}
+
+static gboolean
+on_timer (gpointer user_data)
+{
+  NimfxMozcHelper *helper = user_data;
+
+  /* mozc_server inherits the pipe of the helper. While the server runs, the end
+   * of the helper does not close the pipe. */
+  if (helper_has_exited (helper))
+    helper_fail (helper, NIMFX_MOZC_HELPER_ERROR_LOST, "the process exited");
+  else if (g_get_monotonic_time () >= helper->deadline)
+    helper_fail (helper, NIMFX_MOZC_HELPER_ERROR_FAILED, "timed out waiting for a reply");
+  else
+    helper_expire_keys (helper);
+
+  return G_SOURCE_CONTINUE;
 }
 
 static void
-helper_fail (NimfxMozcHelper *helper, const gchar *reason)
+helper_expect (NimfxMozcHelper *helper,
+               Expected         expected)
 {
-  helper_lost (helper, reason);
-  helper_delay_retry (helper, NIMFX_MOZC_HELPER_ERROR_FAILED, reason);
+  /* The first key starts mozc_server, which can take long after a login. */
+  gint timeout_ms = helper->has_started ? helper->key_timeout_ms : helper->start_timeout_ms;
+
+  helper->expected = expected;
+  helper->deadline = g_get_monotonic_time () + timeout_ms * G_TIME_SPAN_MILLISECOND;
+
+  if (helper->timer)
+    return;
+
+  helper->timer = g_timeout_source_new (TIMER_MS);
+  g_source_set_callback (helper->timer, on_timer, helper, NULL);
+  g_source_attach (helper->timer, NULL);
+}
+
+G_GNUC_PRINTF (3, 4)
+static void
+helper_send (NimfxMozcHelper *helper,
+             Expected         expected,
+             const gchar     *format,
+             ...)
+{
+  NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_MOZC_REQUEST, 0);
+  g_autoptr(GString) line = g_string_new (NULL);
+  va_list            args;
+
+  g_string_append_printf (line, "(%d ", ++helper->event_id);
+  va_start (args, format);
+  g_string_append_vprintf (line, format, args);
+  va_end (args);
+  g_string_append (line, ")\n");
+
+  /* The helper has read all earlier lines, so this one fits into the pipe. If the
+   * helper is gone, the timer notices it. */
+  g_output_stream_write_all (g_subprocess_get_stdin_pipe (helper->process),
+                             line->str, line->len, NULL, NULL, NULL);
+  helper_expect (helper, expected);
+}
+
+/* Sends the next command if the helper has answered the last one. */
+static void
+helper_continue (NimfxMozcHelper *helper)
+{
+  Key *key = g_queue_peek_head (&helper->keys);
+
+  if (helper->process == NULL || helper->expected != EXPECT_NOTHING)
+    return;
+
+  if (key && key->session->id != 0)
+  {
+    helper->sent_key = g_queue_pop_head (&helper->keys);
+    helper_send (helper, EXPECT_KEY, "SendKey %d %s", key->session->id, key->tokens);
+  }
+  else if (key)
+  {
+    helper->new_session = key->session;
+    helper_send (helper, EXPECT_NEW_SESSION, "CreateSession");
+  }
+  else if (helper->unused_ids->len > 0)
+  {
+    guint last = helper->unused_ids->len - 1;
+    gint  id   = g_array_index (helper->unused_ids, gint, last);
+
+    g_array_set_size (helper->unused_ids, last);
+    helper_send (helper, EXPECT_DELETION, "DeleteSession %d", id);
+  }
+  else
+  {
+    clear_source (&helper->timer);
+  }
+}
+
+static gboolean
+reply_is_valid (NimfxMozcHelper     *helper,
+                const NimfxMozcSexp *reply)
+{
+  if (helper->expected == EXPECT_GREETING)
+    return nimfx_mozc_sexp_lookup (reply, "mozc-emacs-helper") != NULL;
+
+  return helper->expected != EXPECT_NOTHING &&
+         nimfx_mozc_sexp_lookup (reply, "error") == NULL &&
+         nimfx_mozc_sexp_get_int (reply, "emacs-event-id", -1) == helper->event_id &&
+         nimfx_mozc_sexp_get_int (reply, "emacs-session-id", 0) > 0;
+}
+
+static void
+helper_take_reply (NimfxMozcHelper *helper,
+                   const gchar     *line)
+{
+  g_autoptr(NimfxMozcSexp) reply    = nimfx_mozc_sexp_parse (line);
+  Expected                 expected = helper->expected;
+
+  if (reply == NULL || !reply_is_valid (helper, reply))
+  {
+    helper_fail (helper, NIMFX_MOZC_HELPER_ERROR_FAILED,
+                 reply ? "unexpected reply" : "malformed reply");
+    return;
+  }
+
+  gint id = nimfx_mozc_sexp_get_int (reply, "emacs-session-id", 0);
+
+  /* The reply can arrive after the deadline and before the next timer tick. */
+  helper_expire_keys (helper);
+  helper->expected = EXPECT_NOTHING;
+  helper->is_late  = FALSE;
+
+  if (expected == EXPECT_NEW_SESSION && helper->new_session)
+  {
+    helper->new_session->id = id;
+    helper->new_session     = NULL;
+  }
+  else if (expected == EXPECT_NEW_SESSION)
+  {
+    g_array_append_val (helper->unused_ids, id);
+  }
+  else if (expected == EXPECT_KEY)
+  {
+    helper->has_started = TRUE;
+    g_clear_error (&helper->failure);
+
+    if (helper->sent_key)
+      key_finish (g_steal_pointer (&helper->sent_key), reply);
+  }
+
+  helper_continue (helper);
 }
 
 static gchar *
 buffer_take_line (GString *buffer)
 {
   gchar *newline = memchr (buffer->str, '\n', buffer->len);
-  gchar *line;
 
   if (newline == NULL)
     return NULL;
 
-  line = g_strndup (buffer->str, newline - buffer->str);
+  gchar *line = g_strndup (buffer->str, newline - buffer->str);
+
   g_string_erase (buffer, 0, newline - buffer->str + 1);
 
   return line;
 }
 
 static gboolean
-helper_poll (NimfxMozcHelper *helper, gint timeout_ms)
-{
-  GPollFD poll_fd;
-
-  poll_fd.fd      = g_unix_input_stream_get_fd (G_UNIX_INPUT_STREAM (helper->output));
-  poll_fd.events  = G_IO_IN | G_IO_HUP | G_IO_ERR;
-  poll_fd.revents = 0;
-
-  return g_poll (&poll_fd, 1, timeout_ms) > 0;
-}
-
-static gchar *
-helper_read_line (NimfxMozcHelper *helper)
+on_output (G_GNUC_UNUSED gint         fd,
+           G_GNUC_UNUSED GIOCondition condition,
+           gpointer                   user_data)
 {
   NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_MOZC_READ, 0);
-  GPollableInputStream *stream = G_POLLABLE_INPUT_STREAM (helper->output);
-  gint64 deadline = g_get_monotonic_time () +
-                    (gint64) helper->timeout_ms * G_TIME_SPAN_MILLISECOND;
-  gchar  chunk[NIMFX_MOZC_READ_SIZE];
+  NimfxMozcHelper  *helper = user_data;
+  g_autoptr(GError) error  = NULL;
+  gchar             chunk[READ_SIZE];
+  gchar            *line;
+  gssize            size;
 
-  while (TRUE)
+  size = g_pollable_input_stream_read_nonblocking (
+    G_POLLABLE_INPUT_STREAM (g_subprocess_get_stdout_pipe (helper->process)),
+    chunk, sizeof chunk, NULL, &error);
+
+  if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
+    return G_SOURCE_CONTINUE;
+
+  if (size <= 0)
   {
-    gchar *line = buffer_take_line (helper->buffer);
-    gint64 remaining_ms;
-    gssize n_read;
-
-    if (line)
-      return line;
-
-    remaining_ms = (deadline - g_get_monotonic_time ()) / G_TIME_SPAN_MILLISECOND;
-
-    if (remaining_ms <= 0)
-    {
-      helper_fail (helper, "timed out waiting for a reply");
-      return NULL;
-    }
-
-    /* mozc_server inherits this pipe, so a dead helper gives no EOF while the
-     * server runs. Check the process itself between short polls. */
-    if (!helper_poll (helper, MIN (remaining_ms, NIMFX_MOZC_POLL_MS)))
-    {
-      if (g_subprocess_get_identifier (helper->process) == NULL)
-      {
-        helper_lost (helper, "the process exited");
-        return NULL;
-      }
-
-      continue;
-    }
-
-    g_autoptr(GError) error = NULL;
-
-    n_read = g_pollable_input_stream_read_nonblocking (stream, chunk,
-                                                       sizeof (chunk),
-                                                       NULL, &error);
-    if (n_read < 0)
-    {
-      if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_WOULD_BLOCK))
-        continue;
-
-      helper_lost (helper, error ? error->message : "read failed");
-      return NULL;
-    }
-
-    if (n_read == 0)
-    {
-      helper_lost (helper, "the process exited");
-      return NULL;
-    }
-
-    g_string_append_len (helper->buffer, chunk, n_read);
-  }
-}
-
-static NimfxMozcSexp *
-helper_read_reply (NimfxMozcHelper *helper)
-{
-  g_autofree gchar *line = helper_read_line (helper);
-  NimfxMozcSexp *reply;
-
-  if (line == NULL)
-    return NULL;
-
-  reply = nimfx_mozc_sexp_parse (line);
-
-  if (reply == NULL)
-    helper_fail (helper, "malformed reply");
-
-  return reply;
-}
-
-static NimfxMozcSexp *
-helper_request (NimfxMozcHelper *helper, const gchar *command)
-{
-  NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_MOZC_REQUEST, 0);
-  g_autofree gchar *line = NULL;
-  gboolean       written;
-  NimfxMozcSexp *reply;
-
-  helper->event_id++;
-  line = g_strdup_printf ("(%u %s)\n", helper->event_id, command);
-  written = g_output_stream_write_all (helper->input, line, strlen (line),
-                                       NULL, NULL, NULL);
-
-  if (!written)
-  {
-    helper_lost (helper, "the process closed its input");
-    return NULL;
+    helper_fail (helper, NIMFX_MOZC_HELPER_ERROR_LOST,
+                 error ? error->message : "the process exited");
+    return G_SOURCE_REMOVE;
   }
 
-  reply = helper_read_reply (helper);
+  g_string_append_len (helper->buffer, chunk, size);
 
-  if (reply == NULL)
-    return NULL;
-
-  if (nimfx_mozc_sexp_lookup (reply, "error") ||
-      nimfx_mozc_sexp_get_int (reply, "emacs-event-id", -1) != (gint) helper->event_id)
+  while ((line = buffer_take_line (helper->buffer)))
   {
-    nimfx_mozc_sexp_free (reply);
-    helper_fail (helper, "error reply");
-    return NULL;
+    helper_take_reply (helper, line);
+    g_free (line);
   }
 
-  return reply;
+  return G_SOURCE_CONTINUE;
 }
 
 static gboolean
-helper_read_greeting (NimfxMozcHelper *helper)
-{
-  g_autoptr(NimfxMozcSexp) greeting = helper_read_reply (helper);
-  gboolean      is_valid;
-
-  if (greeting == NULL)
-    return FALSE;
-
-  is_valid = nimfx_mozc_sexp_lookup (greeting, "mozc-emacs-helper") != NULL;
-
-  if (!is_valid)
-    helper_fail (helper, "unexpected greeting");
-
-  return is_valid;
-}
-
-static gboolean
-helper_create_session (NimfxMozcHelper *helper)
-{
-  g_autoptr(NimfxMozcSexp) reply = helper_request (helper, "CreateSession");
-
-  if (reply == NULL)
-    return FALSE;
-
-  helper->session_id = nimfx_mozc_sexp_get_int (reply, "emacs-session-id", 0);
-
-  return TRUE;
-}
-
-static gboolean
-helper_start (NimfxMozcHelper *helper)
+helper_start (NimfxMozcHelper *helper,
+              GError         **error)
 {
   NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_MOZC_START, 0);
-  g_autoptr(GError) error = NULL;
+  g_autoptr(GError) spawn_error = NULL;
 
   if (helper->process)
     return TRUE;
 
   if (g_get_monotonic_time () < helper->retry_time)
+  {
+    g_propagate_error (error, g_error_copy (helper->failure));
     return FALSE;
+  }
 
   /* mozc_server creates only the last path level of its profile directory.
    * Without this parent it exits silently and SendKey fails 40 seconds later. */
@@ -279,107 +456,178 @@ helper_start (NimfxMozcHelper *helper)
   helper->process = g_subprocess_new (G_SUBPROCESS_FLAGS_STDIN_PIPE |
                                       G_SUBPROCESS_FLAGS_STDOUT_PIPE |
                                       G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-                                      &error, helper->program, NULL);
+                                      &spawn_error, helper->program, NULL);
+
   if (helper->process == NULL)
   {
-    helper_lost (helper, error->message);
-    helper_delay_retry (helper,
-                        g_error_matches (error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT) ?
-                          NIMFX_MOZC_HELPER_ERROR_NOT_FOUND :
-                          NIMFX_MOZC_HELPER_ERROR_FAILED,
-                        error->message);
+    helper_fail (helper,
+                 g_error_matches (spawn_error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT) ?
+                   NIMFX_MOZC_HELPER_ERROR_NOT_FOUND : NIMFX_MOZC_HELPER_ERROR_FAILED,
+                 spawn_error->message);
+    g_propagate_error (error, g_error_copy (helper->failure));
     return FALSE;
   }
 
-  helper->input  = g_subprocess_get_stdin_pipe  (helper->process);
-  helper->output = g_subprocess_get_stdout_pipe (helper->process);
+  GInputStream *stream = g_subprocess_get_stdout_pipe (helper->process);
 
-  if (helper_read_greeting (helper) && helper_create_session (helper))
-  {
-    g_clear_error (&helper->failure);
-    return TRUE;
-  }
+  helper->output = g_unix_fd_source_new (
+    g_unix_input_stream_get_fd (G_UNIX_INPUT_STREAM (stream)), G_IO_IN | G_IO_HUP | G_IO_ERR);
+  g_source_set_callback (helper->output, G_SOURCE_FUNC (on_output), helper, NULL);
+  g_source_attach (helper->output, NULL);
+  helper_expect (helper, EXPECT_GREETING);
 
-  /* The exact cause is already logged. */
-  helper_delay_retry (helper, NIMFX_MOZC_HELPER_ERROR_FAILED,
-                      "the helper did not start a session");
-
-  return FALSE;
+  return TRUE;
 }
 
 /**
  * nimfx_mozc_helper_new:
  * @program: the helper executable, searched in PATH
- * @timeout_ms: how long one reply may take
- * @retry_delay_ms: how long to wait before restarting after a failure
+ * @key_timeout_ms: how long one key may wait for its reply
+ * @start_timeout_ms: how long the helper and its server may need to start
+ * @retry_delay_ms: how long to wait before a new attempt after a failure
  *
- * The process starts on the first nimfx_mozc_helper_send_key() call.
- *
- * Returns: a new #NimfxMozcHelper
+ * The process starts with the first key.
  */
 NimfxMozcHelper *
 nimfx_mozc_helper_new (const gchar *program,
-                       gint         timeout_ms,
+                       gint         key_timeout_ms,
+                       gint         start_timeout_ms,
                        gint         retry_delay_ms)
 {
   NimfxMozcHelper *helper = g_new0 (NimfxMozcHelper, 1);
 
-  /* A write to a dead helper must fail, not kill the nimfx server. */
+  /* A write to a dead helper must fail and not end the server. */
   signal (SIGPIPE, SIG_IGN);
 
-  helper->program        = g_strdup (program);
-  helper->timeout_ms     = timeout_ms;
-  helper->retry_delay_ms = retry_delay_ms;
-  helper->buffer         = g_string_new (NULL);
+  helper->program          = g_strdup (program);
+  helper->key_timeout_ms   = key_timeout_ms;
+  helper->start_timeout_ms = start_timeout_ms;
+  helper->retry_delay_ms   = retry_delay_ms;
+  helper->buffer           = g_string_new (NULL);
+  helper->unused_ids       = g_array_new (FALSE, FALSE, sizeof (gint));
+  helper->sessions         = g_ptr_array_new ();
+  g_queue_init (&helper->keys);
 
   return helper;
 }
 
+/* Free the sessions first. */
 void
 nimfx_mozc_helper_free (NimfxMozcHelper *helper)
 {
+  g_return_if_fail (helper->sessions->len == 0);
+
   helper_stop (helper);
   g_clear_error (&helper->failure);
   g_string_free (helper->buffer, TRUE);
+  g_array_unref (helper->unused_ids);
+  g_ptr_array_unref (helper->sessions);
   g_free (helper->program);
   g_free (helper);
 }
 
+NimfxMozcSession *
+nimfx_mozc_session_new (NimfxMozcHelper *helper)
+{
+  NimfxMozcSession *session = g_new0 (NimfxMozcSession, 1);
+
+  session->helper = helper;
+  g_ptr_array_add (helper->sessions, session);
+
+  return session;
+}
+
+/* The callbacks of its keys are not called any more. */
+void
+nimfx_mozc_session_free (NimfxMozcSession *session)
+{
+  NimfxMozcHelper *helper = session->helper;
+
+  nimfx_mozc_session_cancel (session);
+  session_close (session, NIMFX_MOZC_HELPER_ERROR_LOST, "the session has ended");
+  g_ptr_array_remove (helper->sessions, session);
+  g_free (session);
+  helper_continue (helper);
+}
+
+/* Returns FALSE if the helper does not know what was typed in this session. */
+gboolean
+nimfx_mozc_session_is_open (NimfxMozcSession *session)
+{
+  if (helper_has_exited (session->helper))
+    helper_fail (session->helper, NIMFX_MOZC_HELPER_ERROR_LOST, "the process exited");
+
+  return session->id != 0;
+}
+
 /**
- * nimfx_mozc_helper_send_key:
- * @helper: a #NimfxMozcHelper
- * @tokens: the SendKey arguments
+ * nimfx_mozc_session_send_key:
+ * @session: a #NimfxMozcSession
+ * @tokens: the arguments of SendKey
+ * @callback: (nullable): called once with the reply, after this function
+ * @user_data: data for @callback
  * @error: return location for a #NimfxMozcHelperError
  *
- * Returns: (nullable): the full reply, or %NULL when the helper is unavailable.
- *   mozc state is lost in that case, so the caller must drop its composition.
+ * Returns: %FALSE if the helper takes no keys now. Then @callback is not called.
  */
-NimfxMozcSexp *
-nimfx_mozc_helper_send_key (NimfxMozcHelper *helper,
-                            const gchar     *tokens,
-                            GError         **error)
+gboolean
+nimfx_mozc_session_send_key (NimfxMozcSession  *session,
+                             const gchar       *tokens,
+                             NimfxMozcReplyFunc callback,
+                             gpointer           user_data,
+                             GError           **error)
 {
   NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_MOZC_KEY, 0);
-  g_autofree gchar *command = NULL;
-  NimfxMozcSexp *reply;
+  NimfxMozcHelper *helper = session->helper;
 
-  if (!helper_start (helper))
+  if (!helper_start (helper, error))
+    return FALSE;
+
+  /* The user has waited for one key. The next ones go to the program at once. */
+  if (helper->is_late)
   {
-    g_propagate_error (error, g_error_copy (helper->failure));
-    return NULL;
+    g_set_error_literal (error, NIMFX_MOZC_HELPER_ERROR, NIMFX_MOZC_HELPER_ERROR_STARTING,
+                         "the helper still starts");
+    return FALSE;
   }
 
-  command = g_strdup_printf ("SendKey %u %s", helper->session_id, tokens);
-  reply   = helper_request (helper, command);
+  Key *key = g_new0 (Key, 1);
 
-  if (reply == NULL)
+  key->session   = session;
+  key->tokens    = g_strdup (tokens);
+  key->deadline  = g_get_monotonic_time () + helper->key_timeout_ms * G_TIME_SPAN_MILLISECOND;
+  key->callback  = callback;
+  key->user_data = user_data;
+  g_queue_push_tail (&helper->keys, key);
+  helper_continue (helper);
+
+  return TRUE;
+}
+
+/* The helper still gets the keys, but their callbacks are not called any more.
+ * Returns TRUE if the helper has a key to answer. */
+gboolean
+nimfx_mozc_session_cancel (NimfxMozcSession *session)
+{
+  NimfxMozcHelper *helper  = session->helper;
+  gboolean         waiting = FALSE;
+
+  if (helper->sent_key && helper->sent_key->session == session)
   {
-    if (helper->failure)
-      g_propagate_error (error, g_error_copy (helper->failure));
-    else
-      g_set_error_literal (error, NIMFX_MOZC_HELPER_ERROR,
-                           NIMFX_MOZC_HELPER_ERROR_LOST, "the helper exited");
+    helper->sent_key->callback = NULL;
+    waiting = TRUE;
   }
 
-  return reply;
+  for (GList *link = helper->keys.head; link; link = link->next)
+  {
+    Key *key = link->data;
+
+    if (key->session == session)
+    {
+      key->callback = NULL;
+      waiting |= key->error == NULL;
+    }
+  }
+
+  return waiting;
 }

@@ -1,8 +1,8 @@
 AUTOMAKE_OPTIONS = foreign
-EXTRA_DIST = Changelog.md
+EXTRA_DIST = Changelog.md tests/check-symbols.sh
 
 # "." comes first, so that install-data-local runs before anything is installed.
-SUBDIRS = . libnimfx modules bin po data docs
+SUBDIRS = . libnimfx libnimfx-server modules bin po data docs
 
 ACLOCAL_AMFLAGS = -I m4
 

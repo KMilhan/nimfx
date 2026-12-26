@@ -11,13 +11,14 @@ libnimfx_indicator_la_SOURCES = \
 libnimfx_indicator_la_CFLAGS = \
 	$(EXTRA_CFLAGS) \
 	-I$(top_srcdir)/libnimfx \
+	-I$(top_srcdir)/libnimfx-server \
 	-I$(top_builddir)/libnimfx \
 	-DG_LOG_DOMAIN=\"nimfx\" \
 	-DNIMFX_MODULE_DIR=\"$(libdir)/nimfx/modules\" \
 	$(NIMFX_INDICATOR_DEPS_CFLAGS)
 
 libnimfx_indicator_la_LDFLAGS = -avoid-version -module $(NIMFX_INDICATOR_DEPS_LIBS)
-libnimfx_indicator_la_LIBADD  = $(top_builddir)/libnimfx/libnimfx.la
+libnimfx_indicator_la_LIBADD  = $(top_builddir)/libnimfx-server/libnimfx-server.la $(top_builddir)/libnimfx/libnimfx.la
 
 check_PROGRAMS = test-indicator-menu
 TESTS = $(check_PROGRAMS)

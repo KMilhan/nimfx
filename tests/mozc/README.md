@@ -21,19 +21,18 @@ and Xvfb display. Each toolkit also gets a separate Mozc profile and session bus
 Podman's `--init` reaps children and lets Xvfb's readiness handshake work.
 
 The image build runs the default `make check`, including the fake-helper unit
-tests and both Mozc candidate field formats. m17n is disabled by default and is
-outside this validation scope. The GUI
-test sends actual X11 key events to GTK3, GTK4, Qt5, and Qt6 entry widgets. It
-checks Japanese conversion, Backspace, cancellation, focus transfer, and recovery
-after terminating the helper. It checks candidate presence, placement relative to
-the app before and after moving the window and switching entries. GTK4 uses a
-header bar to exercise the native surface decoration offset. The test also checks
-mouse selection followed by Enter and a different commit after
-PageDown. Screenshots record preedit, candidates, and committed text. Inspect them
-for cursor alignment and styling. The placement assertion is specific to this
-controlled display, not a general desktop geometry rule. Shutdown failures also
-make the run fail. Separate checks use only the system keyboard and exercise shutdown without a
-client, after closing a client, and while a client remains connected.
+tests and both Mozc candidate field formats. The GUI test sends actual X11 key
+events to GTK3, GTK4, Qt5, and Qt6 entry widgets. It checks Japanese conversion,
+Backspace, cancellation and focus transfer, and that no key is lost after the
+helper has ended. It checks candidate presence, and placement relative to the
+app before and after moving the window and switching entries. GTK4 uses a header
+bar to exercise the native surface decoration offset. The test also checks mouse
+selection followed by Enter and a different commit after PageDown. Screenshots
+record preedit, candidates, and committed text. Inspect them for cursor
+alignment and styling. The placement assertion is specific to this controlled
+display, not a general desktop geometry rule. Shutdown failures also make the
+run fail. Separate checks use only the system keyboard and exercise shutdown
+without a client, after closing a client, and while a client remains connected.
 Independent toolkits continue after a failure.
 
 Ubuntu uses its `emacs-mozc-bin` package. Arch starts from `archlinux:latest` and

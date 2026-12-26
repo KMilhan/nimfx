@@ -19,27 +19,12 @@
  * along with this program;  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <nimfx.h>
+#include <glib/gi18n.h>
+#include <nimfx-modules.h>
+#include <string.h>
+/* rime_api.h has its own Bool. */
 #undef Bool
 #include <rime_api.h>
-#include <glib/gi18n.h>
-#include <math.h>
-#include <string.h>
-
-static RimeApi *g_rime_api = NULL;
-
-static inline RimeApi *
-nimfx_rime_get_api (void)
-{
-  if (g_rime_api == NULL)
-  {
-    g_rime_api = rime_get_api ();
-    if (g_rime_api == NULL)
-      g_error ("Failed to get Rime API");
-  }
-
-  return g_rime_api;
-}
 
 #define NIMFX_TYPE_RIME             (nimfx_rime_get_type ())
 #define NIMFX_RIME(obj)             (G_TYPE_CHECK_INSTANCE_CAST ((obj), NIMFX_TYPE_RIME, NimfxRime))
@@ -48,31 +33,18 @@ nimfx_rime_get_api (void)
 #define NIMFX_IS_RIME_CLASS(klass)  (G_TYPE_CHECK_CLASS_TYPE ((klass), NIMFX_TYPE_RIME))
 #define NIMFX_RIME_GET_CLASS(obj)   (G_TYPE_INSTANCE_GET_CLASS ((obj), NIMFX_TYPE_RIME, NimfxRimeClass))
 
+#define SHARED_DATA_DIR   "/usr/share/rime-data"
+#define SIMPLIFICATION    "simplification" /* The key and the option of Rime */
+#define DEFAULT_PAGE_SIZE 5
+
 typedef struct _NimfxRime      NimfxRime;
 typedef struct _NimfxRimeClass NimfxRimeClass;
 
-typedef struct
-{
-  GWeakRef ref;
-  gint     ref_count;
-} NimfxRimeHandle;
-
 struct _NimfxRime
 {
-  NimfxEngine parent_instance;
-
-  NimfxCandidatable *candidatable;
-  gchar             *id;
-  GString           *preedit;
-  NimfxPreeditAttr **preedit_attrs;
-  NimfxPreeditState  preedit_state;
-  gint               cursor_pos;
-  RimeSessionId      session_id;
-  gint               current_page;
-  gint               n_pages;
-  GSettings         *settings;
-  gboolean           is_simplified;
-  NimfxRimeHandle   *handle;
+  NimfxEngine   parent_instance;
+  RimeSessionId session_id; /* 0 until the first key */
+  gboolean      is_composing;
 };
 
 struct _NimfxRimeClass
@@ -81,690 +53,356 @@ struct _NimfxRimeClass
   NimfxEngineClass parent_class;
 };
 
-static gint       nimfx_rime_ref_count = 0;
-static GMutex     nimfx_rime_instances_lock;
-static GPtrArray *nimfx_rime_instances = NULL;
-
-typedef struct
+/* What the engines of all contexts share */
+static struct
 {
-  NimfxRimeHandle *handle;
-  RimeSessionId    session_id;
-  gboolean         is_simplified;
-} NimfxRimeOptionNotification;
+  RimeApi   *api;
+  GSettings *settings;
+  GPtrArray *engines;
+  gboolean   is_simplified;
+  gboolean   is_wayland;
 
-static NimfxRimeHandle *
-nimfx_rime_handle_new (NimfxRime *rime)
-{
-  NimfxRimeHandle *handle = g_new0 (NimfxRimeHandle, 1);
-
-  g_weak_ref_init (&handle->ref, rime);
-  handle->ref_count = 1;
-  return handle;
-}
-
-static NimfxRimeHandle *
-nimfx_rime_handle_ref (NimfxRimeHandle *handle)
-{
-  g_atomic_int_inc (&handle->ref_count);
-  return handle;
-}
-
-static void
-nimfx_rime_handle_unref (gpointer data)
-{
-  NimfxRimeHandle *handle = data;
-
-  if (handle == NULL)
-    return;
-
-  if (g_atomic_int_dec_and_test (&handle->ref_count))
-  {
-    g_weak_ref_clear (&handle->ref);
-    g_free (handle);
-  }
-}
-
-static void
-nimfx_rime_option_notification_free (gpointer data)
-{
-  NimfxRimeOptionNotification *note = data;
-
-  if (note == NULL)
-    return;
-
-  g_clear_pointer (&note->handle, nimfx_rime_handle_unref);
-  g_free (note);
-}
-
-static gint
-nimfx_rime_cursor_byte_to_char (const gchar *text, gint byte_pos)
-{
-  gsize len;
-
-  if (text == NULL || byte_pos <= 0)
-    return 0;
-
-  len = strlen (text);
-  if ((gsize) byte_pos > len)
-    byte_pos = (gint) len;
-
-  return (gint) g_utf8_strlen (text, byte_pos);
-}
+  /* The user can change the option also in the menu of Rime. */
+  GMutex     mutex;
+  GSource   *notification; /* Protected by the mutex, like the next one */
+  gboolean   new_is_simplified;
+} shared;
 
 G_DEFINE_DYNAMIC_TYPE (NimfxRime, nimfx_rime, NIMFX_TYPE_ENGINE);
 
-/* Helper function to show candidatable with proper positioning */
-static void nimfx_rime_show_candidatable (NimfxRime *rime, NimfxServiceIC *target)
+/* Returns FALSE while Rime prepares its dictionaries, which takes a while after
+ * the installation. */
+static gboolean
+ensure_session (NimfxRime *rime)
 {
-  gboolean use_preedit = nimfx_service_ic_get_use_preedit (target);
-  
-  /* For both X11 and Wayland: use consistent preedit logic */
-  nimfx_candidatable_show (rime->candidatable, target, !use_preedit);
-  
-  g_debug ("RIME: Showing candidatable with use_preedit=%d, show_entry=%d", 
-           use_preedit, !use_preedit);
+  if (rime->session_id && shared.api->find_session (rime->session_id))
+    return TRUE;
+
+  rime->session_id = shared.api->create_session ();
+
+  if (rime->session_id == 0)
+    return FALSE;
+
+  shared.api->set_option (rime->session_id, SIMPLIFICATION, shared.is_simplified);
+
+  return TRUE;
 }
 
-static void nimfx_rime_update_preedit (NimfxEngine    *engine,
-                                       NimfxServiceIC *target,
-                                       const gchar    *new_preedit,
-                                       gint            cursor_pos)
+static gint
+count_characters (const gchar *text,
+                  gint         n_bytes)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxRime *rime = NIMFX_RIME (engine);
-
-  if (rime->preedit_state == NIMFX_PREEDIT_STATE_END && new_preedit[0] != 0)
-  {
-    rime->preedit_state = NIMFX_PREEDIT_STATE_START;
-    nimfx_engine_emit_preedit_start (engine, target);
-  }
-
-  if (rime->preedit->len > 0 || new_preedit[0] != 0)
-  {
-    g_string_assign (rime->preedit, new_preedit);
-    rime->cursor_pos = cursor_pos;
-    rime->preedit_attrs[0]->start_index = 0;
-    rime->preedit_attrs[0]->end_index = g_utf8_strlen (rime->preedit->str, -1);
-    nimfx_engine_emit_preedit_changed (engine, target, rime->preedit->str,
-                                       rime->preedit_attrs, cursor_pos);
-  }
-
-  if (rime->preedit_state == NIMFX_PREEDIT_STATE_START && rime->preedit->len == 0)
-  {
-    rime->preedit_state = NIMFX_PREEDIT_STATE_END;
-    nimfx_engine_emit_preedit_end (engine, target);
-  }
-}
-
-void nimfx_rime_reset (NimfxEngine    *engine,
-                       NimfxServiceIC *target)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxRime *rime = NIMFX_RIME (engine);
-
-  nimfx_candidatable_hide (rime->candidatable);
-  nimfx_rime_update_preedit (engine, target, "", 0);
-  if (rime->session_id)
-    nimfx_rime_get_api ()->process_key (rime->session_id, NIMFX_KEY_Escape, 0);
-}
-
-void
-nimfx_rime_focus_in (G_GNUC_UNUSED NimfxEngine    *engine,
-                     G_GNUC_UNUSED NimfxServiceIC *context)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-}
-
-void
-nimfx_rime_focus_out (NimfxEngine    *engine,
-                      NimfxServiceIC *target)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  nimfx_candidatable_hide (NIMFX_RIME (engine)->candidatable);
-  nimfx_rime_reset (engine, target);
+  return g_utf8_strlen (text, CLAMP (n_bytes, 0, (gint) strlen (text)));
 }
 
 static void
-nimfx_rime_update_candidate (NimfxEngine    *engine,
-                             NimfxServiceIC *target)
+update_candidates (NimfxEngine    *engine,
+                   const RimeMenu *menu)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
+  NimfxCandidates *candidates = nimfx_engine_get_candidates (engine);
 
-  NimfxRime *rime = NIMFX_RIME (engine);
-  int i;
+  nimfx_candidates_clear (candidates);
 
-  RimeApi *api = nimfx_rime_get_api ();
-  RIME_STRUCT (RimeContext, context);
+  for (gint i = 0; i < menu->num_candidates; i++)
+    nimfx_candidates_append (candidates, menu->candidates[i].text, menu->candidates[i].comment);
 
-  if (!api->get_context (rime->session_id, &context))
-  {
-    rime->current_page = 0;
-    rime->n_pages = 0;
-    nimfx_candidatable_hide (rime->candidatable);
-    api->free_context (&context);
-    return;
-  }
-
-  /* Update page values even when no candidates to maintain state */
-  if (context.menu.num_candidates == 0)
-  {
-    rime->current_page = 0;
-    rime->n_pages = 0;
-    nimfx_candidatable_clear (rime->candidatable, target);
-    api->free_context (&context);
-    return;
-  }
-
-  rime->current_page = context.menu.page_no + 1;
-  rime->n_pages = context.menu.page_no + 1;
-
-  if (!context.menu.is_last_page)
-    rime->n_pages++;
-
-  nimfx_candidatable_clear (rime->candidatable, target);
-
-  g_debug ("RIME: Adding %d candidates to candidatable", context.menu.num_candidates);
-  
-  for (i = 0; i < context.menu.num_candidates; i++)
-  {
-    const gchar *candidate_text = context.menu.candidates[i].text;
-    const gchar *candidate_comment = context.menu.candidates[i].comment;
-    
-    g_debug ("RIME: Candidate %d: text='%s', comment='%s'", 
-             i, candidate_text ? candidate_text : "NULL",
-             candidate_comment ? candidate_comment : "NULL");
-    
-    nimfx_candidatable_append (rime->candidatable,
-                               candidate_text,
-                               candidate_comment);
-  }
-  
-  /* Set selection after all candidates are added */
-  if (context.menu.num_candidates > 0)
-  {
-    g_debug ("RIME: Setting highlighted candidate index: %d", context.menu.highlighted_candidate_index);
-    nimfx_candidatable_select_item_by_index_in_page (rime->candidatable,
-                                                     context.menu.highlighted_candidate_index);
-  }
-
-  gint page_size = context.menu.page_size > 0 ? context.menu.page_size : 5;
-  nimfx_candidatable_set_page_values (rime->candidatable, target,
-                                      context.menu.page_no + 1, rime->n_pages,
-                                      page_size);
-  
-  /* Always ensure candidatable is visible after adding candidates */
-  if (!nimfx_candidatable_is_visible (rime->candidatable))
-  {
-    g_debug ("RIME: Showing candidatable with %d candidates", context.menu.num_candidates);
-    nimfx_rime_show_candidatable (rime, target);
-  }
-  
-  api->free_context (&context);
+  /* Rime tells only whether there is another page. */
+  if (menu->num_candidates > 0)
+    nimfx_candidates_set_page (candidates, menu->page_no + 1,
+                               menu->page_no + (menu->is_last_page ? 1 : 2),
+                               menu->page_size > 0 ? menu->page_size : DEFAULT_PAGE_SIZE);
+  nimfx_candidates_select (candidates, menu->highlighted_candidate_index);
 }
 
-static void nimfx_rime_update_preedit2 (NimfxEngine    *engine,
-                                        NimfxServiceIC *target)
+/* Shows the user what Rime has done with a key. */
+static void
+update (NimfxRime *rime)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxRime *rime = NIMFX_RIME (engine);
-  RimeApi   *api  = nimfx_rime_get_api ();
-
-  RIME_STRUCT (RimeContext, context);
-
-  if (!api->get_context (rime->session_id, &context) ||
-      context.composition.length == 0)
-  {
-    nimfx_rime_update_preedit (engine, target, "", 0);
-    api->free_context (&context);
-    return;
-  }
-
-  if (context.commit_text_preview)
-    nimfx_rime_update_preedit (engine, target, context.commit_text_preview,
-                               g_utf8_strlen (context.commit_text_preview, -1));
-  else
-    nimfx_rime_update_preedit (engine, target, "", 0);
-
-  /* Set auxiliary text and ensure candidatable is visible in Wayland */
-  if (context.composition.preedit && context.composition.length > 0)
-  {
-    gint cursor_pos = nimfx_rime_cursor_byte_to_char (context.composition.preedit,
-                                                      context.composition.cursor_pos);
-    g_debug ("RIME: Setting auxiliary text: '%s' (cursor_pos=%d)",
-             context.composition.preedit, cursor_pos);
-    nimfx_candidatable_set_auxiliary_text (rime->candidatable,
-                                           context.composition.preedit,
-                                           cursor_pos);
-    
-    /* Show candidatable if not visible and we have candidates or composition */
-    if (!nimfx_candidatable_is_visible (rime->candidatable))
-    {
-      g_debug ("RIME: Showing candidatable for composition: %s", context.composition.preedit);
-      nimfx_rime_show_candidatable (rime, target);
-    }
-  }
-  api->free_context (&context);
-}
-
-static void nimfx_rime_update (NimfxEngine    *engine,
-                               NimfxServiceIC *target)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxRime *rime = NIMFX_RIME (engine);
-  RimeApi   *api  = nimfx_rime_get_api ();
-
-  /* commit text */
+  NimfxEngine *engine = NIMFX_ENGINE (rime);
   RIME_STRUCT (RimeCommit, commit);
+  RIME_STRUCT (RimeContext, context);
 
-  if (api->get_commit (rime->session_id, &commit))
+  if (shared.api->get_commit (rime->session_id, &commit))
   {
     if (commit.text)
-    {
-      g_debug ("RIME: Committing text: %s", commit.text);
-      nimfx_engine_emit_commit (engine, target, commit.text);
-    }
-    api->free_commit (&commit);
+      nimfx_engine_commit (engine, commit.text);
+    shared.api->free_commit (&commit);
   }
 
-  RIME_STRUCT (RimeContext, context);
-
-  if (!api->get_context (rime->session_id, &context))
+  if (shared.api->get_context (rime->session_id, &context))
   {
-    g_debug ("RIME: Failed to get context");
-    rime->current_page = 0;
-    rime->n_pages = 0;
-    nimfx_rime_update_preedit (engine, target, "", 0);
-    nimfx_candidatable_clear (rime->candidatable, target);
-    nimfx_candidatable_hide (rime->candidatable);
-    api->free_context (&context);
-    return;
-  }
+    /* The preedit is the text that Rime would commit, and the auxiliary text is
+     * what the user has typed for it. */
+    gboolean     has_text = context.composition.length > 0;
+    const gchar *preview  = has_text ? context.commit_text_preview : NULL;
+    const gchar *typed    = has_text ? context.composition.preedit : NULL;
 
-  g_debug ("RIME: Got context - composition.length=%d, menu.num_candidates=%d, preview=%s",
-           context.composition.length, context.menu.num_candidates,
-           context.commit_text_preview ? context.commit_text_preview : "NULL");
-
-  /* Only hide when there's absolutely nothing to show */
-  if (context.composition.length == 0 && 
-      context.menu.num_candidates == 0 && 
-      !context.commit_text_preview)
-  {
-    rime->current_page = 0;
-    rime->n_pages = 0;
-    nimfx_rime_update_preedit (engine, target, "", 0);
-    nimfx_candidatable_clear (rime->candidatable, target);
-    nimfx_candidatable_hide (rime->candidatable);
-    api->free_context (&context);
-    return;
-  }
-
-  /* Update preedit first */
-  nimfx_rime_update_preedit2 (engine, target);
-
-  /* Then handle candidates */
-  if (context.menu.num_candidates > 0)
-  {
-    /* Update candidates first */
-    nimfx_rime_update_candidate (engine, target);
-    
-    /* Show candidate window if not visible */
-    if (!nimfx_candidatable_is_visible (rime->candidatable))
-    {
-      g_debug ("RIME: Showing candidatable with %d candidates", context.menu.num_candidates);
-      nimfx_rime_show_candidatable (rime, target);
-    }
-  }
-  else if (context.composition.length > 0)
-  {
-    /* Keep candidatable visible even without candidates if composing */
-    g_debug ("RIME: Composition exists but no candidates, keeping candidatable");
-    nimfx_candidatable_clear (rime->candidatable, target);
-    
-    /* Show empty candidatable with auxiliary text for composition */
-    if (!nimfx_candidatable_is_visible (rime->candidatable))
-    {
-      g_debug ("RIME: Showing empty candidatable for composition");
-      nimfx_rime_show_candidatable (rime, target);
-    }
+    nimfx_engine_set_preedit (engine, preview ? preview : "", NULL,
+                              preview ? g_utf8_strlen (preview, -1) : 0);
+    nimfx_engine_set_auxiliary_text (engine, typed, typed ?
+                                     count_characters (typed, context.composition.cursor_pos) : 0);
+    update_candidates (engine, &context.menu);
+    rime->is_composing = has_text || context.menu.num_candidates > 0;
   }
   else
   {
-    /* Hide only when no composition and no candidates */
-    g_debug ("RIME: No composition and no candidates");
-    nimfx_candidatable_clear (rime->candidatable, target);
-    
-    /* Hide candidatable when no content */
-    g_debug ("RIME: Hiding candidatable (no content)");
-    nimfx_candidatable_hide (rime->candidatable);
+    rime->is_composing = FALSE;
+    nimfx_engine_set_preedit (engine, "", NULL, 0);
+    nimfx_engine_set_auxiliary_text (engine, NULL, 0);
+    nimfx_candidates_clear (nimfx_engine_get_candidates (engine));
   }
 
-  api->free_context (&context);
+  shared.api->free_context (&context);
 }
 
+/* Drops what the user has typed, because Rime has not made a text of it yet. */
 static void
-on_candidate_clicked (NimfxEngine    *engine,
-                      NimfxServiceIC *target,
-                      G_GNUC_UNUSED gchar         *text,
-                      gint           index)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxRime *nimfx_rime = NIMFX_RIME (engine);
-  RimeApi   *api        = nimfx_rime_get_api ();
-
-  if (RIME_API_AVAILABLE (api, select_candidate_on_current_page) ||
-      RIME_API_AVAILABLE (api, select_candidate))
-  {
-    RIME_STRUCT(RimeContext, context);
-    gint page_size;
-
-    if (!api->get_context (nimfx_rime->session_id, &context) ||
-        context.composition.length == 0 ||
-        index < 0 || index >= context.menu.num_candidates)
-    {
-      api->free_context (&context);
-      return;
-    }
-
-    page_size = context.menu.page_size > 0 ? context.menu.page_size : 5;
-    if (RIME_API_AVAILABLE (api, select_candidate_on_current_page))
-      api->select_candidate_on_current_page (nimfx_rime->session_id,
-                                             (size_t) index);
-    else
-      api->select_candidate (nimfx_rime->session_id,
-                             (size_t) (context.menu.page_no * page_size + index));
-    api->free_context (&context);
-    nimfx_rime_update (engine, target);
-  }
-}
-
-static gboolean
-nimfx_rime_page_up (NimfxEngine *engine, NimfxServiceIC *target)
+nimfx_rime_reset (NimfxEngine *engine)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   NimfxRime *rime = NIMFX_RIME (engine);
-  gboolean handled;
 
-  if (!rime->session_id)
-    return FALSE;
-
-  handled = nimfx_rime_get_api ()->process_key (rime->session_id, NIMFX_KEY_Page_Up, 0);
-  nimfx_rime_update_candidate (engine, target);
-
-  return handled;
-}
-
-static gboolean
-nimfx_rime_page_down (NimfxEngine *engine, NimfxServiceIC *target)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxRime *rime = NIMFX_RIME (engine);
-  gboolean handled;
-
-  if (!rime->session_id)
-    return FALSE;
-
-  handled = nimfx_rime_get_api ()->process_key (rime->session_id, NIMFX_KEY_Page_Down, 0);
-  nimfx_rime_update_candidate (engine, target);
-
-  return handled;
-}
-
-static void
-on_candidate_scrolled (NimfxEngine    *engine,
-                       NimfxServiceIC *target,
-                       gdouble         value)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxRime *rime = NIMFX_RIME (engine);
-  gint target_page;
-
-  if (!rime->session_id || rime->n_pages <= 1 || isnan (value))
+  if (!rime->is_composing)
     return;
 
-  if (value <= 1.0)
-    target_page = 1;
-  else if (value >= (gdouble) rime->n_pages)
-    target_page = rime->n_pages;
-  else
-    target_page = (gint) value;
-
-  if (target_page == rime->current_page)
-    return;
-
-  while (rime->n_pages > 1)
-  {
-    gint current_page = rime->current_page;
-    gint d = target_page - current_page;
-    gboolean moved;
-
-    if (d > 0)
-      moved = nimfx_rime_page_down (engine, target);
-    else if (d < 0)
-      moved = nimfx_rime_page_up (engine, target);
-    else
-      break;
-
-    if (!moved || rime->n_pages == 0)
-      break;
-
-    if (ABS (target_page - rime->current_page) >= ABS (d))
-      break;
-  }
-
-  nimfx_rime_update_preedit2 (engine, target);
+  /* Escape also closes the menu of Rime. */
+  shared.api->process_key (rime->session_id, NIMFX_KEY_Escape, 0);
+  shared.api->clear_composition (rime->session_id);
+  update (rime);
 }
 
-gboolean
-nimfx_rime_filter_event (NimfxEngine    *engine,
-                         NimfxServiceIC *target,
-                         NimfxEvent     *event)
+static NimfxEventResult
+nimfx_rime_filter_event (NimfxEngine      *engine,
+                         const NimfxEvent *event)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   NimfxRime *rime = NIMFX_RIME (engine);
-
-  gboolean retval = FALSE;
 
   if (event->key.type == NIMFX_EVENT_KEY_RELEASE)
-    return FALSE;
+    return NIMFX_EVENT_NOT_HANDLED;
 
-  if (!rime->session_id) {
-    g_warning ("Invalid Rime session ID");
-    return FALSE;
-  }
+  gboolean was_composing = rime->is_composing;
+  gboolean is_shortcut   = event->key.state & (NIMFX_CONTROL_MASK | NIMFX_MOD1_MASK |
+                                               NIMFX_MOD4_MASK    | NIMFX_SUPER_MASK |
+                                               NIMFX_HYPER_MASK   | NIMFX_META_MASK);
 
-  g_debug ("RIME: Processing key - keyval=%d (%c), state=%d, session_id=%lu",
-           event->key.keyval, (char) event->key.keyval, event->key.state,
-           (gulong) rime->session_id);
-  
-  /* Check if candidatable is visible for special key handling */
-  gboolean candidatable_visible = nimfx_candidatable_is_visible (rime->candidatable);
-  
-  /* Handle Escape directly; Up/Down/Return go to Rime so highlight and commit
-   * behavior stay synchronized with the active schema. */
-  if (candidatable_visible && event->key.keyval == NIMFX_KEY_Escape)
+  /* Not every schema has this key. */
+  if (was_composing && !is_shortcut && event->key.keyval == NIMFX_KEY_Escape)
   {
-    g_debug ("RIME: Escape key pressed");
-    nimfx_rime_reset (engine, target);
-    return TRUE;
+    nimfx_rime_reset (engine);
+    return NIMFX_EVENT_HANDLED;
   }
-  
-  /* Process key through Rime */
-  RimeApi *api = nimfx_rime_get_api ();
-  retval = api->process_key (rime->session_id, event->key.keyval,
-                             event->key.state & NIMFX_MODIFIER_MASK);
-  
-  g_debug ("RIME: process_key returned %d", retval);
-  
-  /* Update state after key processing */
-  nimfx_rime_update (engine, target);
-  
-  /* On Wayland, only keep non-shortcut keys consumed while actively composing. */
-  const gchar *session_type = g_getenv ("XDG_SESSION_TYPE");
-  if (!retval && session_type && g_strcmp0 (session_type, "wayland") == 0)
+
+  if (!ensure_session (rime))
   {
-    guint32 shortcut_mods = NIMFX_CONTROL_MASK | NIMFX_MOD1_MASK |
-                            NIMFX_MOD4_MASK | NIMFX_SUPER_MASK |
-                            NIMFX_HYPER_MASK | NIMFX_META_MASK;
-
-    if (!(event->key.state & shortcut_mods))
-    {
-      RIME_STRUCT (RimeContext, context);
-      gboolean has_composition = FALSE;
-      gboolean has_candidates = FALSE;
-
-      if (api->get_context (rime->session_id, &context))
-      {
-        has_composition = (context.composition.length > 0);
-        has_candidates = (context.menu.num_candidates > 0);
-        g_debug ("RIME: Post-update state - composition.length=%d, candidates=%d, commit_preview=%s",
-                 context.composition.length, context.menu.num_candidates,
-                 context.commit_text_preview ? context.commit_text_preview : "NULL");
-        api->free_context (&context);
-      }
-
-      if (has_composition || has_candidates || candidatable_visible)
-      {
-        g_debug ("RIME: Wayland consuming key '%c' (%d) - comp=%d, cand=%d, visible=%d",
-                 (char) event->key.keyval, event->key.keyval,
-                 has_composition, has_candidates, candidatable_visible);
-        return TRUE;
-      }
-    }
-
-    g_debug ("RIME: Wayland NOT consuming key '%c' (%d)",
-             (char) event->key.keyval, event->key.keyval);
+    g_debug ("Rime is not ready yet");
+    return NIMFX_EVENT_NOT_HANDLED;
   }
 
-  return retval;
+  gboolean handled = shared.api->process_key (rime->session_id, event->key.keyval,
+                                              event->key.state & NIMFX_MODIFIER_MASK);
+
+  update (rime);
+
+  /* Programs on Wayland would let a key such as Left change their text while the
+   * composition is still there. */
+  if (shared.is_wayland && (was_composing || rime->is_composing))
+    handled |= !is_shortcut;
+
+  return handled ? NIMFX_EVENT_HANDLED : NIMFX_EVENT_NOT_HANDLED;
 }
 
 static void
-on_changed_simplification (GSettings *settings,
-                           gchar     *key,
-                           NimfxRime *rime)
+nimfx_rime_select_candidate (NimfxEngine *engine,
+                             guint        index)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  if (!rime->session_id)
+  NimfxRime       *rime       = NIMFX_RIME (engine);
+  NimfxCandidates *candidates = nimfx_engine_get_candidates (engine);
+
+  if (index >= nimfx_candidates_get_length (candidates))
     return;
 
-  RimeApi *api = nimfx_rime_get_api ();
-  Bool is_simplified  = api->get_option (rime->session_id, "simplification");
-  rime->is_simplified = g_settings_get_boolean (settings, key);
+  if (RIME_API_AVAILABLE (shared.api, select_candidate_on_current_page))
+    shared.api->select_candidate_on_current_page (rime->session_id, index);
+  else if (RIME_API_AVAILABLE (shared.api, select_candidate))
+    shared.api->select_candidate (rime->session_id,
+                                  nimfx_candidates_get_page_size (candidates) *
+                                  (nimfx_candidates_get_page (candidates) - 1) + index);
 
-  if (!rime->is_simplified != !is_simplified)
-    api->set_option (rime->session_id, "simplification", rime->is_simplified);
+  update (rime);
+}
 
-  nimfx_engine_status_changed (NIMFX_ENGINE (rime));
+static void
+nimfx_rime_go_to_page (NimfxEngine *engine,
+                       guint        page)
+{
+  g_debug (G_STRLOC ": %s: %u", G_STRFUNC, page);
+
+  NimfxRime       *rime       = NIMFX_RIME (engine);
+  NimfxCandidates *candidates = nimfx_engine_get_candidates (engine);
+  guint            current    = nimfx_candidates_get_page (candidates);
+
+  if (nimfx_candidates_get_length (candidates) == 0)
+    return;
+
+  page = CLAMP (page, 1, nimfx_candidates_get_n_pages (candidates));
+
+  while (page != current)
+  {
+    guint previous = current;
+
+    shared.api->process_key (rime->session_id,
+                             page > current ? NIMFX_KEY_Page_Down : NIMFX_KEY_Page_Up, 0);
+    update (rime);
+    current = nimfx_candidates_get_page (candidates);
+
+    if (current == previous || current == 0)
+      break;
+  }
+}
+
+static const gchar *
+nimfx_rime_get_icon_name (G_GNUC_UNUSED NimfxEngine *engine)
+{
+  return shared.is_simplified ? "nimfx-rime-simplified" : "nimfx-rime-traditional";
+}
+
+static void
+on_simplification_changed (GSettings                 *settings,
+                           G_GNUC_UNUSED const gchar *key,
+                           G_GNUC_UNUSED gpointer     user_data)
+{
+  g_debug (G_STRLOC ": %s", G_STRFUNC);
+
+  shared.is_simplified = g_settings_get_boolean (settings, SIMPLIFICATION);
+
+  for (guint i = 0; i < shared.engines->len; i++)
+  {
+    NimfxRime *rime = g_ptr_array_index (shared.engines, i);
+
+    /* Rime also notifies about an option that stays the same. */
+    if (rime->session_id && !shared.api->get_option (rime->session_id, SIMPLIFICATION) !=
+                            !shared.is_simplified)
+      shared.api->set_option (rime->session_id, SIMPLIFICATION, shared.is_simplified);
+
+    nimfx_engine_status_changed (NIMFX_ENGINE (rime));
+  }
 }
 
 static gboolean
-apply_option_notification (gpointer data)
+apply_notification (G_GNUC_UNUSED gpointer user_data)
 {
-  NimfxRimeOptionNotification *note = data;
-  NimfxRime *rime = g_weak_ref_get (&note->handle->ref);
+  g_mutex_lock (&shared.mutex);
+  gboolean is_simplified = shared.new_is_simplified;
+  g_clear_pointer (&shared.notification, g_source_unref);
+  g_mutex_unlock (&shared.mutex);
 
-  if (rime == NULL)
-    return G_SOURCE_REMOVE;
+  if (is_simplified != shared.is_simplified)
+    g_settings_set_boolean (shared.settings, SIMPLIFICATION, is_simplified);
 
-  if (rime->session_id != 0 &&
-      (note->session_id == 0 || rime->session_id == note->session_id) &&
-      g_settings_get_boolean (rime->settings, "simplification") != note->is_simplified)
-  {
-    rime->is_simplified = note->is_simplified;
-    /* Block our own handler so persisting a Rime notification cannot echo
-     * RimeSetOption() back and spin on alternating queued notifications. */
-    g_signal_handlers_block_by_func (rime->settings,
-                                     on_changed_simplification, rime);
-    g_settings_set_boolean (rime->settings, "simplification", note->is_simplified);
-    g_signal_handlers_unblock_by_func (rime->settings,
-                                       on_changed_simplification, rime);
-    nimfx_engine_status_changed (NIMFX_ENGINE (rime));
-  }
-
-  g_object_unref (rime);
   return G_SOURCE_REMOVE;
 }
 
-static void on_notification (G_GNUC_UNUSED void *context_object,
-                             RimeSessionId        session_id,
-                             const char          *message_type,
-                             const char          *message_value)
+/* Rime calls this in any of its threads and holds a lock meanwhile, so this must
+ * not call Rime. A new session first has the defaults of its schema. We set our
+ * option right after that, and only the last value counts here. */
+static void
+on_notification (G_GNUC_UNUSED void         *user_data,
+                 G_GNUC_UNUSED RimeSessionId session_id,
+                 const char                 *type,
+                 const char                 *value)
+{
+  g_debug (G_STRLOC ": %s: %s: %s", G_STRFUNC, type, value);
+
+  if (g_strcmp0 (type, "option") == 0 && (g_strcmp0 (value, SIMPLIFICATION) == 0 ||
+                                          g_strcmp0 (value, "!" SIMPLIFICATION) == 0))
+  {
+    g_mutex_lock (&shared.mutex);
+    shared.new_is_simplified = value[0] != '!';
+
+    if (shared.notification == NULL)
+    {
+      shared.notification = g_idle_source_new ();
+      g_source_set_priority (shared.notification, G_PRIORITY_DEFAULT);
+      g_source_set_callback (shared.notification, apply_notification, NULL, NULL);
+      g_source_attach (shared.notification, NULL);
+    }
+
+    g_mutex_unlock (&shared.mutex);
+  }
+  else if (g_strcmp0 (type, "deploy") == 0)
+  {
+    if (g_strcmp0 (value, "start") == 0)
+      g_message ("Rime prepares its dictionaries");
+    else if (g_strcmp0 (value, "success") == 0)
+      g_message ("Rime is ready");
+    /* The others work. Debian can have fewer schemas than its default.yaml lists. */
+    else if (g_strcmp0 (value, "failure") == 0)
+      g_warning ("Rime could not prepare all of its dictionaries. See nimfx-rime.WARNING in %s",
+                 g_get_tmp_dir ());
+  }
+}
+
+static void
+nimfx_rime_load (GSettings *settings)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  if (!g_strcmp0 (message_type, "option"))
-  {
-    gboolean is_simplified;
-    GPtrArray *live = NULL;
-    guint i;
+  static gboolean   has_setup     = FALSE;
+  g_autofree gchar *user_data_dir = g_build_filename (g_get_user_config_dir (),
+                                                      "nimfx", "rime", NULL);
 
-    if (!g_strcmp0 (message_value, "simplification"))
-      is_simplified = TRUE;
-    else if (!g_strcmp0 (message_value, "!simplification"))
-      is_simplified = FALSE;
-    else
-      return;
+  shared.api           = rime_get_api ();
+  shared.settings      = g_object_ref (settings);
+  shared.engines       = g_ptr_array_new ();
+  shared.is_simplified = g_settings_get_boolean (settings, SIMPLIFICATION);
+  shared.is_wayland    = g_strcmp0 (g_getenv ("XDG_SESSION_TYPE"), "wayland") == 0;
+  g_signal_connect (settings, "changed::" SIMPLIFICATION,
+                    G_CALLBACK (on_simplification_changed), NULL);
 
-    /* Snapshot handle refs only so the worker thread never acquires or drops
-     * a strong ref to NimfxRime (finalizing here would self-join). */
-    g_mutex_lock (&nimfx_rime_instances_lock);
-    if (nimfx_rime_instances != NULL)
-    {
-      live = g_ptr_array_new_with_free_func (nimfx_rime_handle_unref);
-      for (i = 0; i < nimfx_rime_instances->len; i++)
-      {
-        NimfxRimeHandle *handle = g_ptr_array_index (nimfx_rime_instances, i);
-        g_ptr_array_add (live, nimfx_rime_handle_ref (handle));
-      }
-    }
-    g_mutex_unlock (&nimfx_rime_instances_lock);
+  g_mkdir_with_parents (user_data_dir, 0700);
 
-    if (live != NULL)
-    {
-      for (i = 0; i < live->len; i++)
-      {
-        NimfxRimeHandle *handle = g_ptr_array_index (live, i);
-        NimfxRimeOptionNotification *note = g_new0 (NimfxRimeOptionNotification, 1);
+  RIME_STRUCT (RimeTraits, traits);
+  traits.shared_data_dir        = SHARED_DATA_DIR;
+  traits.user_data_dir          = user_data_dir;
+  traits.distribution_name      = _("Rime");
+  traits.distribution_code_name = "nimfx-rime";
+  traits.distribution_version   = RIME_API_AVAILABLE (shared.api, get_version) ?
+    shared.api->get_version () : "unknown";
+  traits.app_name               = "nimfx-rime";
 
-        note->handle = nimfx_rime_handle_ref (handle);
-        note->session_id = session_id;
-        note->is_simplified = is_simplified;
-        /* Always queue asynchronously: g_main_context_invoke_full() can run
-         * synchronously on the main thread while librime holds Service::Notify's
-         * non-recursive mutex, causing a self-deadlock on RimeSetOption(). */
-        {
-          GSource *source = g_idle_source_new ();
-          g_source_set_priority (source, G_PRIORITY_DEFAULT);
-          g_source_set_callback (source, apply_option_notification, note,
-                                 nimfx_rime_option_notification_free);
-          g_source_attach (source, NULL);
-          g_source_unref (source);
-        }
-      }
-      g_ptr_array_free (live, TRUE);
-    }
-  }
-  else if (!g_strcmp0 (message_type, "deploy"))
-  {
-    if (!g_strcmp0 (message_value, "start"))
-      g_message ("Rime is under maintenance ...");
-    else if (!g_strcmp0 (message_value, "success"))
-      g_message ("Rime is ready.");
-    else if (!g_strcmp0 (message_value, "failure"))
-      g_warning ("Rime has encountered an error. "
-                 "See /tmp/nimfx-rime.WARNING for details.");
-  }
+  /* Before 1.13, librime aborts when a process calls setup () twice. */
+  if (!has_setup && RIME_API_AVAILABLE (shared.api, setup))
+    shared.api->setup (&traits);
+  has_setup = TRUE;
+
+  shared.api->set_notification_handler (on_notification, NULL);
+  shared.api->initialize (&traits);
+  shared.api->start_maintenance (False);
+}
+
+static void
+nimfx_rime_unload (void)
+{
+  g_debug (G_STRLOC ": %s", G_STRFUNC);
+
+  if (RIME_API_AVAILABLE (shared.api, join_maintenance_thread))
+    shared.api->join_maintenance_thread ();
+  shared.api->set_notification_handler (NULL, NULL);
+  shared.api->finalize ();
+
+  /* No thread of Rime is left. */
+  if (shared.notification)
+    g_source_destroy (shared.notification);
+  g_clear_pointer (&shared.notification, g_source_unref);
+
+  g_signal_handlers_disconnect_by_func (shared.settings, on_simplification_changed, NULL);
+  g_clear_object (&shared.settings);
+  g_clear_pointer (&shared.engines, g_ptr_array_unref);
 }
 
 static void
@@ -772,71 +410,7 @@ nimfx_rime_init (NimfxRime *rime)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  rime->settings  = g_settings_new ("org.nimfx.engines.nimfx-rime");
-  rime->is_simplified =
-    g_settings_get_boolean (rime->settings, "simplification");
-  rime->id        = g_strdup ("nimfx-rime");
-  rime->preedit   = g_string_new ("");
-  rime->preedit_attrs  = g_malloc0_n (2, sizeof (NimfxPreeditAttr *));
-  rime->preedit_attrs[0] = nimfx_preedit_attr_new (NIMFX_PREEDIT_ATTR_UNDERLINE, 0, 0);
-  rime->preedit_attrs[1] = NULL;
-
-  rime->handle = nimfx_rime_handle_new (rime);
-  g_mutex_lock (&nimfx_rime_instances_lock);
-  if (nimfx_rime_instances == NULL)
-    nimfx_rime_instances = g_ptr_array_new_with_free_func (nimfx_rime_handle_unref);
-  g_ptr_array_add (nimfx_rime_instances, nimfx_rime_handle_ref (rime->handle));
-  g_mutex_unlock (&nimfx_rime_instances_lock);
-
-  RimeApi *api = nimfx_rime_get_api ();
-
-  if (nimfx_rime_ref_count == 0)
-  {
-    gchar *user_data_dir;
-    static gboolean setup_done = FALSE;
-
-    user_data_dir = g_build_filename (g_get_user_config_dir (),
-                                      "nimfx", "rime", NULL);
-
-    if (!g_file_test (user_data_dir, G_FILE_TEST_IS_DIR))
-      g_mkdir_with_parents (user_data_dir, 0700);
-
-    RIME_STRUCT (RimeTraits, traits);
-    traits.shared_data_dir        = "/usr/share/rime-data";
-    traits.user_data_dir          = user_data_dir;
-    traits.distribution_name      = _("Rime");
-    traits.distribution_code_name = "nimfx-rime";
-    traits.distribution_version   = RIME_API_AVAILABLE (api, get_version)
-                                      ? api->get_version () : "unknown";
-    traits.app_name               = "nimfx-rime";
-
-    if (!setup_done)
-    {
-      if (RIME_API_AVAILABLE (api, setup))
-        api->setup (&traits);
-      setup_done = TRUE;
-    }
-
-    api->set_notification_handler (on_notification, NULL);
-    api->initialize (&traits);
-    api->start_maintenance (False);
-
-    g_free (user_data_dir);
-  }
-
-  nimfx_rime_ref_count++;
-
-  rime->session_id = api->create_session ();
-  g_message ("RIME: Created session with ID=%lu", (gulong) rime->session_id);
-  
-  if (rime->session_id) {
-    api->set_option (rime->session_id, "simplification", rime->is_simplified);
-  } else {
-    g_warning ("Failed to create Rime session");
-  }
-
-  g_signal_connect_data (rime->settings, "changed::simplification",
-          G_CALLBACK (on_changed_simplification), rime, NULL, G_CONNECT_AFTER);
+  g_ptr_array_add (shared.engines, rime);
 }
 
 static void
@@ -846,103 +420,12 @@ nimfx_rime_finalize (GObject *object)
 
   NimfxRime *rime = NIMFX_RIME (object);
 
-  NimfxRimeHandle *handle = NULL;
-
-  g_mutex_lock (&nimfx_rime_instances_lock);
-  if (rime->handle != NULL)
-  {
-    handle = rime->handle;
-    rime->handle = NULL;
-    g_weak_ref_set (&handle->ref, NULL);
-    if (nimfx_rime_instances != NULL)
-    {
-      g_ptr_array_remove (nimfx_rime_instances, handle);
-      if (nimfx_rime_instances->len == 0)
-        g_clear_pointer (&nimfx_rime_instances, g_ptr_array_unref);
-    }
-  }
-  g_mutex_unlock (&nimfx_rime_instances_lock);
-
-  g_clear_pointer (&handle, nimfx_rime_handle_unref);
-
-  g_signal_handlers_disconnect_by_data (rime->settings, rime);
-
-  g_string_free (rime->preedit, TRUE);
-  nimfx_preedit_attr_freev (rime->preedit_attrs);
-  g_free (rime->id);
-
-  RimeApi *api = nimfx_rime_get_api ();
-
   if (rime->session_id)
-  {
-    api->destroy_session (rime->session_id);
-    rime->session_id = 0;
-  }
+    shared.api->destroy_session (rime->session_id);
 
-  if (--nimfx_rime_ref_count == 0)
-  {
-    if (RIME_API_AVAILABLE (api, join_maintenance_thread))
-      api->join_maintenance_thread ();
-    api->set_notification_handler (NULL, NULL);
-    api->finalize ();
-  }
-
-  g_object_unref (rime->settings);
+  g_ptr_array_remove (shared.engines, rime);
 
   G_OBJECT_CLASS (nimfx_rime_parent_class)->finalize (object);
-}
-
-const gchar *
-nimfx_rime_get_id (NimfxEngine *engine)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  g_return_val_if_fail (NIMFX_IS_ENGINE (engine), NULL);
-
-  return NIMFX_RIME (engine)->id;
-}
-
-const gchar *
-nimfx_rime_get_icon_name (NimfxEngine *engine)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  g_return_val_if_fail (NIMFX_IS_ENGINE (engine), NULL);
-
-  NimfxRime *rime = NIMFX_RIME (engine);
-
-  if (rime->session_id &&
-      nimfx_rime_get_api ()->get_option (rime->session_id, "simplification"))
-    return "nimfx-rime-simplified";
-  else
-    return "nimfx-rime-traditional";
-}
-
-static void
-nimfx_rime_constructed (GObject *object)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  G_OBJECT_CLASS (nimfx_rime_parent_class)->constructed (object);
-
-  NimfxRime *rime = NIMFX_RIME (object);
-
-  rime->candidatable = nimfx_engine_get_candidatable (NIMFX_ENGINE (rime));
-  
-  if (!rime->candidatable)
-  {
-    g_warning ("RIME: Failed to get candidatable");
-  }
-  else
-  {
-    g_debug ("RIME: Candidatable successfully obtained");
-    /* Check if we're running on Wayland */
-    const gchar *session_type = g_getenv ("XDG_SESSION_TYPE");
-    if (session_type && g_strcmp0 (session_type, "wayland") == 0)
-    {
-      g_debug ("RIME: Running on Wayland, adjusting candidatable behavior");
-    }
-  }
 }
 
 static void
@@ -950,24 +433,18 @@ nimfx_rime_class_init (NimfxRimeClass *class)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  GObjectClass *object_class = G_OBJECT_CLASS (class);
+  GObjectClass     *object_class = G_OBJECT_CLASS (class);
   NimfxEngineClass *engine_class = NIMFX_ENGINE_CLASS (class);
 
-  engine_class->filter_event       = nimfx_rime_filter_event;
-  engine_class->reset              = nimfx_rime_reset;
-  engine_class->focus_in           = nimfx_rime_focus_in;
-  engine_class->focus_out          = nimfx_rime_focus_out;
+  engine_class->load             = nimfx_rime_load;
+  engine_class->unload           = nimfx_rime_unload;
+  engine_class->filter_event     = nimfx_rime_filter_event;
+  engine_class->reset            = nimfx_rime_reset;
+  engine_class->select_candidate = nimfx_rime_select_candidate;
+  engine_class->go_to_page       = nimfx_rime_go_to_page;
+  engine_class->get_icon_name    = nimfx_rime_get_icon_name;
 
-  engine_class->candidate_page_up   = nimfx_rime_page_up;
-  engine_class->candidate_page_down = nimfx_rime_page_down;
-  engine_class->candidate_clicked   = on_candidate_clicked;
-  engine_class->candidate_scrolled  = on_candidate_scrolled;
-
-  engine_class->get_id             = nimfx_rime_get_id;
-  engine_class->get_icon_name      = nimfx_rime_get_icon_name;
-
-  object_class->constructed = nimfx_rime_constructed;
-  object_class->finalize    = nimfx_rime_finalize;
+  object_class->finalize = nimfx_rime_finalize;
 }
 
 static void
@@ -976,14 +453,16 @@ nimfx_rime_class_finalize (G_GNUC_UNUSED NimfxRimeClass *class)
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 }
 
-void module_register_type (GTypeModule *type_module)
+void
+module_register_type (GTypeModule *type_module)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   nimfx_rime_register_type (type_module);
 }
 
-GType module_get_type ()
+GType
+module_get_type (void)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 

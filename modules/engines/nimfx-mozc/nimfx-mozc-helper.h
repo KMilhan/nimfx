@@ -30,28 +30,53 @@ G_BEGIN_DECLS
 /**
  * NimfxMozcHelperError:
  * @NIMFX_MOZC_HELPER_ERROR_NOT_FOUND: the helper program is not installed
- * @NIMFX_MOZC_HELPER_ERROR_FAILED: the helper failed; a restart waits for the
- *   retry delay, so Japanese input stays off until then
- * @NIMFX_MOZC_HELPER_ERROR_LOST: the helper exited; the next call restarts it
+ * @NIMFX_MOZC_HELPER_ERROR_FAILED: the helper does not work; the next attempt
+ *   waits for the retry delay, so Japanese input stays off until then
+ * @NIMFX_MOZC_HELPER_ERROR_LOST: the helper exited; the next key starts it again
+ * @NIMFX_MOZC_HELPER_ERROR_STARTING: the helper needs more time than one key can
+ *   wait; keys work as soon as it is ready
+ * @NIMFX_MOZC_HELPER_ERROR_BUSY: a key waited too long while the helper was
+ *   processing several commands
  */
 typedef enum
 {
   NIMFX_MOZC_HELPER_ERROR_NOT_FOUND,
   NIMFX_MOZC_HELPER_ERROR_FAILED,
-  NIMFX_MOZC_HELPER_ERROR_LOST
+  NIMFX_MOZC_HELPER_ERROR_LOST,
+  NIMFX_MOZC_HELPER_ERROR_STARTING,
+  NIMFX_MOZC_HELPER_ERROR_BUSY
 } NimfxMozcHelperError;
 
-/* Owns one mozc_emacs_helper child process and its mozc session. */
+/* One mozc_emacs_helper process for all input contexts. It answers one command
+ * after the other. Nothing here waits for it, so a slow Mozc delays only the
+ * programs that use it. */
 typedef struct _NimfxMozcHelper NimfxMozcHelper;
 
-GQuark           nimfx_mozc_helper_error_quark (void);
-NimfxMozcHelper *nimfx_mozc_helper_new      (const gchar     *program,
-                                             gint             timeout_ms,
-                                             gint             retry_delay_ms);
-void             nimfx_mozc_helper_free     (NimfxMozcHelper *helper);
-NimfxMozcSexp   *nimfx_mozc_helper_send_key (NimfxMozcHelper *helper,
-                                             const gchar     *tokens,
-                                             GError         **error);
+/* What one input context types in Japanese. */
+typedef struct _NimfxMozcSession NimfxMozcSession;
+
+/* Called from the main loop. If reply is NULL, the helper does not know the text
+ * of the session any more. */
+typedef void (* NimfxMozcReplyFunc) (const NimfxMozcSexp *reply,
+                                     const GError        *error,
+                                     gpointer             user_data);
+
+GQuark            nimfx_mozc_helper_error_quark (void);
+NimfxMozcHelper  *nimfx_mozc_helper_new         (const gchar        *program,
+                                                 gint                key_timeout_ms,
+                                                 gint                start_timeout_ms,
+                                                 gint                retry_delay_ms);
+void              nimfx_mozc_helper_free        (NimfxMozcHelper    *helper);
+
+NimfxMozcSession *nimfx_mozc_session_new        (NimfxMozcHelper    *helper);
+void              nimfx_mozc_session_free       (NimfxMozcSession   *session);
+gboolean          nimfx_mozc_session_is_open    (NimfxMozcSession   *session);
+gboolean          nimfx_mozc_session_send_key   (NimfxMozcSession   *session,
+                                                 const gchar        *tokens,
+                                                 NimfxMozcReplyFunc  callback,
+                                                 gpointer            user_data,
+                                                 GError            **error);
+gboolean          nimfx_mozc_session_cancel     (NimfxMozcSession   *session);
 
 G_END_DECLS
 

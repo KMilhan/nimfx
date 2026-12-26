@@ -128,6 +128,7 @@ static void DisConnectMessageProc (NimfxXim *xim, IMProtocol *call_data)
                        reply,
                        0);
 
+    on_incoming_message (xim, call_data);
     Xi18nXDisconnect (xim, connect_id);
 }
 

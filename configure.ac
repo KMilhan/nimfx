@@ -21,7 +21,8 @@ AS_IF([test "$CXX" = "g++"],
 AC_ARG_ENABLE([hardening],
   [AS_HELP_STRING([--disable-hardening], [Disable hardening])])
 
-EXTRA_CFLAGS="-Wall -Wextra"
+dnl The compiler warns about functions that the oldest supported GLib does not have.
+EXTRA_CFLAGS="-Wall -Wextra -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_72 -DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_72"
 AS_IF([test "x$enable_hardening" != "xno"],
       [AS_IF([echo "$EXTRA_CFLAGS $CPPFLAGS $CFLAGS" | grep -vq '\-D_FORTIFY_SOURCE'],
              [EXTRA_CFLAGS="$EXTRA_CFLAGS -D_FORTIFY_SOURCE=2"])])
@@ -58,27 +59,38 @@ dnl ***************************************************************************
 dnl libnimfx
 dnl ***************************************************************************
 
-LIBNIMFX_LT_VERSION=1:0:0
+LIBNIMFX_LT_VERSION=2:0:0
 AC_SUBST([LIBNIMFX_LT_VERSION])
 
-LIBNIMFX_REQUIRES="glib-2.0 >= 2.72 gio-2.0 gio-unix-2.0 gmodule-2.0"
+LIBNIMFX_REQUIRES="glib-2.0 >= 2.72 gio-2.0 gio-unix-2.0"
 AC_SUBST([LIBNIMFX_REQUIRES])
 PKG_CHECK_MODULES([LIBNIMFX_DEPS], [$LIBNIMFX_REQUIRES])
 
 dnl ***************************************************************************
-dnl nimfx-libhangul  nimfx-system-keyboard
+dnl libnimfx-server
+dnl ***************************************************************************
+
+LIBNIMFX_SERVER_LT_VERSION=1:0:0
+AC_SUBST([LIBNIMFX_SERVER_LT_VERSION])
+
+PKG_CHECK_MODULES([LIBNIMFX_SERVER_DEPS], [$LIBNIMFX_REQUIRES gmodule-2.0])
+
+dnl ***************************************************************************
+dnl nimfx-libhangul
 dnl ***************************************************************************
 
 AC_ARG_ENABLE([nimfx-libhangul],
   [AS_HELP_STRING([--disable-nimfx-libhangul], [Disable nimfx-libhangul])])
 
 AS_IF([test "x$enable_nimfx_libhangul" != "xno"],
-      [PKG_CHECK_MODULES([NIMFX_LIBHANGUL_DEPS], [libhangul >= 0.1.0 $LIBNIMFX_REQUIRES])])
+      [PKG_CHECK_MODULES([NIMFX_LIBHANGUL_DEPS], [libhangul >= 0.1.0 $LIBNIMFX_REQUIRES])
+       saved_CPPFLAGS="$CPPFLAGS"
+       CPPFLAGS="$CPPFLAGS $NIMFX_LIBHANGUL_DEPS_CFLAGS"
+       AC_CHECK_DECLS([HANGUL_IC_OPTION_COMBI_ON_DOUBLE_STROKE], [], [],
+                      [[#include <hangul.h>]])
+       CPPFLAGS="$saved_CPPFLAGS"])
 
 AM_CONDITIONAL([ENABLE_NIMFX_LIBHANGUL], [test "x$enable_nimfx_libhangul" != "xno"])
-
-PKG_CHECK_MODULES([NIMFX_SYSTEM_KEYBOARD_DEPS],
-                  [xkbcommon >= 1.0.0 $LIBNIMFX_REQUIRES])
 
 dnl ***************************************************************************
 dnl nimfx-rime
@@ -346,7 +358,8 @@ dnl nimfx-wayland
 dnl ***************************************************************************
 
 PKG_CHECK_MODULES([NIMFX_WAYLAND_DEPS],
-                  [$LIBNIMFX_REQUIRES wayland-client wayland-protocols xkbcommon >= 1.0.0])
+                  [$LIBNIMFX_REQUIRES gmodule-2.0 pangocairo wayland-client wayland-cursor
+                   wayland-protocols xkbcommon >= 1.0.0])
 PKG_CHECK_MODULES([NIMFX_WAYLAND_TEST_DEPS], [wayland-server],
                   [have_wayland_server=yes], [have_wayland_server=no])
 AM_CONDITIONAL([HAVE_WAYLAND_SERVER], [test "x$have_wayland_server" = "xyes"])
@@ -378,23 +391,20 @@ dnl ***************************************************************************
 dnl nimfx-indicator (pure GIO D-Bus StatusNotifierItem + com.canonical.dbusmenu)
 dnl ***************************************************************************
 
-PKG_CHECK_MODULES([NIMFX_INDICATOR_DEPS], [$LIBNIMFX_REQUIRES])
+PKG_CHECK_MODULES([NIMFX_INDICATOR_DEPS], [$LIBNIMFX_REQUIRES gmodule-2.0])
 AS_IF([test "x$have_x11_xkb" = "xyes"], [
   NIMFX_INDICATOR_DEPS_CFLAGS="$NIMFX_INDICATOR_DEPS_CFLAGS $NIMFX_X11_XKB_DEPS_CFLAGS"
   NIMFX_INDICATOR_DEPS_LIBS="$NIMFX_INDICATOR_DEPS_LIBS $NIMFX_X11_XKB_DEPS_LIBS"
 ])
 
 dnl ***************************************************************************
-dnl nimfx-preedit-window  nimfx-candidate (GTK4)
+dnl nimfx-popup (GTK4)
 dnl ***************************************************************************
 
-PKG_CHECK_MODULES([NIMFX_PREEDIT_WINDOW_DEPS], [glib-2.0 >= 2.72 gtk4 >= 4.6])
-PKG_CHECK_MODULES([NIMFX_CANDIDATE_DEPS],      [glib-2.0 >= 2.72 gtk4 >= 4.6])
+PKG_CHECK_MODULES([NIMFX_POPUP_DEPS], [glib-2.0 >= 2.72 gmodule-2.0 gtk4 >= 4.6])
 AS_IF([test "x$have_gtk4_x11" = "xyes"], [
-  NIMFX_PREEDIT_WINDOW_DEPS_CFLAGS="$NIMFX_PREEDIT_WINDOW_DEPS_CFLAGS $GTK4_X11_DEPS_CFLAGS"
-  NIMFX_PREEDIT_WINDOW_DEPS_LIBS="$NIMFX_PREEDIT_WINDOW_DEPS_LIBS $GTK4_X11_DEPS_LIBS"
-  NIMFX_CANDIDATE_DEPS_CFLAGS="$NIMFX_CANDIDATE_DEPS_CFLAGS $GTK4_X11_DEPS_CFLAGS"
-  NIMFX_CANDIDATE_DEPS_LIBS="$NIMFX_CANDIDATE_DEPS_LIBS $GTK4_X11_DEPS_LIBS"
+  NIMFX_POPUP_DEPS_CFLAGS="$NIMFX_POPUP_DEPS_CFLAGS $GTK4_X11_DEPS_CFLAGS"
+  NIMFX_POPUP_DEPS_LIBS="$NIMFX_POPUP_DEPS_LIBS $GTK4_X11_DEPS_LIBS"
 ])
 
 dnl ***************************************************************************
@@ -454,6 +464,8 @@ AC_CONFIG_FILES([
   docs/Makefile
   libnimfx/Makefile
   libnimfx/nimfx.pc
+  libnimfx-server/Makefile
+  libnimfx-server/nimfx-server.pc
   modules/Makefile
   modules/clients/Makefile
   modules/clients/ibus/Makefile
@@ -465,10 +477,9 @@ AC_CONFIG_FILES([
   modules/engines/nimfx-rime/Makefile
   modules/engines/nimfx-system-keyboard/Makefile
   modules/services/Makefile
-  modules/services/candidate/Makefile
   modules/services/indicator/Makefile
   modules/services/nim/Makefile
-  modules/services/preedit-window/Makefile
+  modules/services/popup/Makefile
   modules/services/wayland/Makefile
   modules/services/xim/Makefile
   po/Makefile.in

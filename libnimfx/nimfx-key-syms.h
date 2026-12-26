@@ -27,8 +27,9 @@
 #endif
 
 #include <glib.h>
+#include "nimfx-macros.h"
 
-G_BEGIN_DECLS
+NIMFX_BEGIN_DECLS
 
 /**
  * SECTION:nimfx-key-syms
@@ -413,6 +414,6 @@ typedef enum
   NIMFX_KEY_WLAN             = 0x1008ff95 /*< nick=WLAN >*/
 } NimfxKeySym;
 
-G_END_DECLS
+NIMFX_END_DECLS
 
 #endif /* __NIMFX_KEY_SYMS_H__ */

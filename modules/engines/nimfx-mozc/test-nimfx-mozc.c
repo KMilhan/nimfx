@@ -17,154 +17,22 @@
  * along with this program;  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "config.h"
-#include "nimfx-profile-private.h"
-#include <glib.h>
 #include <glib/gstdio.h>
-#include <nimfx.h>
 #include <string.h>
+#include <unistd.h>
 #include "nimfx-mozc-helper.h"
 #include "nimfx-mozc-key.h"
 #include "nimfx-mozc-protocol.h"
 #include "nimfx-mozc-sexp.h"
+#include "nimfx-test-ic.h"
+
+#define KEY_MS   300
+#define START_MS 5000
+#define NO_DELAY 0
+#define LONG     60000
 
 extern void  module_register_type (GTypeModule *type_module);
 extern GType module_get_type      (void);
-
-typedef struct
-{
-  gboolean candidate_visible;
-  gint     set_page_values_count;
-  gint     last_n_pages;
-  gboolean reset_on_commit;
-  gint     commit_count;
-} MozcTestState;
-
-static MozcTestState mozc_state;
-
-static void
-mozc_state_clear (void)
-{
-  memset (&mozc_state, 0, sizeof (mozc_state));
-}
-
-G_DEFINE_ABSTRACT_TYPE (NimfxEngine, nimfx_engine, G_TYPE_OBJECT)
-
-static void
-nimfx_engine_init (G_GNUC_UNUSED NimfxEngine *engine)
-{
-}
-
-static void
-nimfx_engine_class_init (G_GNUC_UNUSED NimfxEngineClass *klass)
-{
-}
-
-NimfxCandidatable *
-nimfx_engine_get_candidatable (G_GNUC_UNUSED NimfxEngine *engine)
-{
-  return NULL;
-}
-
-void
-nimfx_engine_emit_preedit_start (G_GNUC_UNUSED NimfxEngine    *engine,
-                                 G_GNUC_UNUSED NimfxServiceIC *ic)
-{
-}
-
-void
-nimfx_engine_emit_preedit_changed (G_GNUC_UNUSED NimfxEngine    *engine,
-                                   G_GNUC_UNUSED NimfxServiceIC *ic,
-                                   G_GNUC_UNUSED const gchar    *preedit_string,
-                                   G_GNUC_UNUSED NimfxPreeditAttr **attrs,
-                                   G_GNUC_UNUSED gint           cursor_pos)
-{
-}
-
-void
-nimfx_engine_emit_preedit_end (G_GNUC_UNUSED NimfxEngine    *engine,
-                               G_GNUC_UNUSED NimfxServiceIC *ic)
-{
-}
-
-void
-nimfx_engine_emit_commit (NimfxEngine    *engine,
-                          NimfxServiceIC *ic,
-                          G_GNUC_UNUSED const gchar *text)
-{
-  mozc_state.commit_count++;
-  if (mozc_state.reset_on_commit)
-  {
-    mozc_state.reset_on_commit = FALSE;
-    NIMFX_ENGINE_GET_CLASS (engine)->reset (engine, ic);
-  }
-}
-
-void
-nimfx_engine_status_changed (G_GNUC_UNUSED NimfxEngine *engine)
-{
-}
-
-gboolean
-nimfx_service_ic_get_use_preedit (G_GNUC_UNUSED NimfxServiceIC *ic)
-{
-  return TRUE;
-}
-
-gboolean nimfx_candidatable_is_visible (G_GNUC_UNUSED NimfxCandidatable *c) { return mozc_state.candidate_visible; }
-void     nimfx_candidatable_show (G_GNUC_UNUSED NimfxCandidatable *c, G_GNUC_UNUSED NimfxServiceIC *ic, G_GNUC_UNUSED gboolean s) { mozc_state.candidate_visible = TRUE; }
-void     nimfx_candidatable_hide (G_GNUC_UNUSED NimfxCandidatable *c) { mozc_state.candidate_visible = FALSE; }
-void     nimfx_candidatable_clear (G_GNUC_UNUSED NimfxCandidatable *c, G_GNUC_UNUSED NimfxServiceIC *ic) {}
-void     nimfx_candidatable_append (G_GNUC_UNUSED NimfxCandidatable *c, G_GNUC_UNUSED const gchar *i1, G_GNUC_UNUSED const gchar *i2) {}
-void     nimfx_candidatable_set_page_values (G_GNUC_UNUSED NimfxCandidatable *c, G_GNUC_UNUSED NimfxServiceIC *ic, G_GNUC_UNUSED gint p, gint n, G_GNUC_UNUSED gint l)
-{
-  mozc_state.set_page_values_count++;
-  mozc_state.last_n_pages = n;
-}
-void     nimfx_candidatable_set_auxiliary_text (G_GNUC_UNUSED NimfxCandidatable *c, G_GNUC_UNUSED const gchar *t, G_GNUC_UNUSED gint pos) {}
-void     nimfx_candidatable_select_item_by_index_in_page (G_GNUC_UNUSED NimfxCandidatable *c, G_GNUC_UNUSED gint i) {}
-
-#ifdef NIMFX_ENABLE_PROFILING
-void nimfx_profile_begin (G_GNUC_UNUSED NimfxProfileScope *s, G_GNUC_UNUSED NimfxProfilePoint p, G_GNUC_UNUSED gint d) {}
-void nimfx_profile_end (G_GNUC_UNUSED NimfxProfileScope *s) {}
-#endif
-
-typedef struct
-{
-  GTypeModule parent_instance;
-} TestTypeModule;
-
-typedef struct
-{
-  GTypeModuleClass parent_class;
-} TestTypeModuleClass;
-
-G_DEFINE_TYPE (TestTypeModule, test_type_module, G_TYPE_TYPE_MODULE)
-
-static gboolean
-test_type_module_load (G_GNUC_UNUSED GTypeModule *module)
-{
-  module_register_type (module);
-  return TRUE;
-}
-
-static void
-test_type_module_unload (G_GNUC_UNUSED GTypeModule *module)
-{
-}
-
-static void
-test_type_module_init (G_GNUC_UNUSED TestTypeModule *self)
-{
-}
-
-static void
-test_type_module_class_init (TestTypeModuleClass *klass)
-{
-  GTypeModuleClass *module_class = G_TYPE_MODULE_CLASS (klass);
-  module_class->load = test_type_module_load;
-  module_class->unload = test_type_module_unload;
-}
 
 /* Recorded from mozc_emacs_helper 2.29.5160.102, shortened to the used fields. */
 static const gchar conversion_reply[] =
@@ -277,7 +145,9 @@ static void
 test_sexp_malformed (void)
 {
   const gchar *inputs[] = {
-    "", "(", ")", "((a . 1)", "(a . )", "(a . 1 2)", "(\"open)", "(a) b"
+    "", "(", ")", "((a . 1)", "(a . )", "(a . 1 2)", "(\"open)", "(a) b",
+    /* A character that lacks its end */
+    "((value . \"\xe6\x97\"))"
   };
   GString *deep = g_string_new (NULL);
   guint    i;
@@ -290,6 +160,36 @@ test_sexp_malformed (void)
 
   g_assert_null (nimfx_mozc_sexp_parse (deep->str));
   g_string_free (deep, TRUE);
+}
+
+static void
+test_sexp_numbers (void)
+{
+  static const struct
+  {
+    const gchar *text;
+    gint         value;
+  } cases[] = {
+    { "((n . 0))",                    0          },
+    { "((n . -3))",                   -3         },
+    { "((n . 2147483647))",           G_MAXINT   },
+    /* These are no numbers for us. */
+    { "((n . 4294967297))",           77         },
+    { "((n . 99999999999999999999))", 77         },
+    { "((n . 1x))",                   77         },
+    { "((n . \"\"))",                 77         },
+    { "((n . (1)))",                  1          },
+    { "((m . 1))",                    77         }
+  };
+
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+  {
+    NimfxMozcSexp *sexp = nimfx_mozc_sexp_parse (cases[i].text);
+
+    g_assert_nonnull (sexp);
+    g_assert_cmpint (nimfx_mozc_sexp_get_int (sexp, "n", 77), ==, cases[i].value);
+    nimfx_mozc_sexp_free (sexp);
+  }
 }
 
 static void
@@ -322,374 +222,685 @@ test_key_tokens (void)
   assert_tokens (0x20ac, 0, NULL);
 }
 
-static NimfxMozcHelper *
-fake_helper_new (const gchar *mode, gint timeout_ms, gint retry_delay_ms)
+/* The fake helper reads this when it starts. */
+static void
+set_mode (const gchar *mode)
 {
   g_setenv ("FAKE_MODE", mode, TRUE);
-
-  return nimfx_mozc_helper_new (FAKE_HELPER, timeout_ms, retry_delay_ms);
 }
 
 static void
-test_helper_send_key (void)
+expect_warning (const gchar *pattern)
 {
-  NimfxMozcHelper     *helper = fake_helper_new ("ok", 2000, 0);
-  NimfxMozcSexp       *reply;
-  const NimfxMozcSexp *output;
-  gint                 i;
-
-  for (i = 0; i < 3; i++)
-  {
-    g_autoptr(GError) error = NULL;
-
-    reply = nimfx_mozc_helper_send_key (helper, "97", &error);
-    g_assert_no_error (error);
-    g_assert_nonnull (reply);
-    output = nimfx_mozc_sexp_lookup (reply, "output");
-    g_assert_cmpstr (nimfx_mozc_sexp_get_text (output, "echo"), ==, "7 97)");
-    nimfx_mozc_sexp_free (reply);
-  }
-
-  nimfx_mozc_helper_free (helper);
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, pattern);
 }
 
-/* Sends one key that must fail with @code. */
+typedef struct
+{
+  gboolean arrived;
+  gchar   *preedit;
+  GError  *error;
+} Reply;
+
 static void
-assert_send_fails (NimfxMozcHelper *helper, NimfxMozcHelperError code)
+on_reply (const NimfxMozcSexp *sexp,
+          const GError        *error,
+          gpointer             user_data)
+{
+  Reply               *reply   = user_data;
+  const NimfxMozcSexp *preedit =
+    nimfx_mozc_sexp_lookup (nimfx_mozc_sexp_lookup (sexp, "output"), "preedit");
+  const NimfxMozcSexp *segment =
+    nimfx_mozc_sexp_item (nimfx_mozc_sexp_lookup (preedit, "segment"), 1);
+
+  g_assert_false (reply->arrived);
+  g_assert_true ((sexp == NULL) == (error != NULL));
+  reply->arrived = TRUE;
+  reply->preedit = g_strdup (nimfx_mozc_sexp_get_text (segment, "value"));
+  reply->error   = error ? g_error_copy (error) : NULL;
+}
+
+static void
+reply_clear (Reply *reply)
+{
+  g_free (reply->preedit);
+  g_clear_error (&reply->error);
+  memset (reply, 0, sizeof *reply);
+}
+
+static void
+wait_for (gboolean *condition)
+{
+  gint64 deadline = g_get_monotonic_time () + 20 * G_TIME_SPAN_SECOND;
+
+  while (!*condition)
+  {
+    g_assert_cmpint (g_get_monotonic_time (), <, deadline);
+    if (!g_main_context_iteration (NULL, FALSE))
+      g_usleep (1000);
+  }
+}
+
+/* Types an a and checks the text of the session after it. */
+static void
+assert_key_works (NimfxMozcSession *session,
+                  const gchar      *preedit)
+{
+  g_autoptr(GError) error = NULL;
+  Reply             reply = { 0 };
+
+  nimfx_mozc_session_send_key (session, "97", on_reply, &reply, &error);
+  g_assert_no_error (error);
+  wait_for (&reply.arrived);
+  g_assert_no_error (reply.error);
+  g_assert_cmpstr (reply.preedit, ==, preedit);
+  reply_clear (&reply);
+}
+
+/* The helper takes the key, and then something goes wrong. */
+static void
+assert_key_fails (NimfxMozcSession    *session,
+                  NimfxMozcHelperError code)
+{
+  g_autoptr(GError) error = NULL;
+  Reply             reply = { 0 };
+
+  nimfx_mozc_session_send_key (session, "97", on_reply, &reply, &error);
+  g_assert_no_error (error);
+  wait_for (&reply.arrived);
+  g_assert_error (reply.error, NIMFX_MOZC_HELPER_ERROR, (gint) code);
+  reply_clear (&reply);
+}
+
+/* The helper takes no keys now. */
+static void
+assert_key_is_refused (NimfxMozcSession    *session,
+                       NimfxMozcHelperError code)
 {
   g_autoptr(GError) error = NULL;
 
-  g_assert_null (nimfx_mozc_helper_send_key (helper, "97", &error));
-  g_assert_error (error, NIMFX_MOZC_HELPER_ERROR, code);
+  g_assert_false (nimfx_mozc_session_send_key (session, "97", on_reply, NULL, &error));
+  g_assert_error (error, NIMFX_MOZC_HELPER_ERROR, (gint) code);
 }
 
 static void
-assert_mode_fails (const gchar *mode, NimfxMozcHelperError code)
+test_helper_sessions (void)
 {
-  NimfxMozcHelper *helper = fake_helper_new (mode, 200, 0);
+  set_mode ("");
 
-  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*nimfx-mozc:*");
-  assert_send_fails (helper, code);
-  g_test_assert_expected_messages ();
+  NimfxMozcHelper  *helper = nimfx_mozc_helper_new (FAKE_HELPER, KEY_MS, START_MS, NO_DELAY);
+  NimfxMozcSession *one    = nimfx_mozc_session_new (helper);
+  NimfxMozcSession *two    = nimfx_mozc_session_new (helper);
+  Reply             replies[3] = { 0 };
 
+  g_assert_false (nimfx_mozc_session_is_open (one));
+  assert_key_works (one, "a");
+  assert_key_works (one, "aa");
+  assert_key_works (two, "a");
+  assert_key_works (one, "aaa");
+  g_assert_true (nimfx_mozc_session_is_open (one));
+
+  /* Keys that come before the reply to the last one keep their order. */
+  g_assert_true (nimfx_mozc_session_send_key (one, "98", on_reply, &replies[0], NULL));
+  g_assert_true (nimfx_mozc_session_send_key (two, "98", on_reply, &replies[1], NULL));
+  g_assert_true (nimfx_mozc_session_send_key (one, "99", on_reply, &replies[2], NULL));
+  wait_for (&replies[2].arrived);
+  g_assert_cmpstr (replies[0].preedit, ==, "aaab");
+  g_assert_cmpstr (replies[1].preedit, ==, "ab");
+  g_assert_cmpstr (replies[2].preedit, ==, "aaabc");
+  for (guint i = 0; i < G_N_ELEMENTS (replies); i++)
+    reply_clear (&replies[i]);
+
+  nimfx_mozc_session_free (one);
+  assert_key_works (two, "aba");
+  nimfx_mozc_session_free (two);
   nimfx_mozc_helper_free (helper);
 }
 
 static void
 test_helper_failures (void)
 {
-  assert_mode_fails ("exit",        NIMFX_MOZC_HELPER_ERROR_LOST);
-  assert_mode_fails ("hang",        NIMFX_MOZC_HELPER_ERROR_FAILED);
-  assert_mode_fails ("garbage",     NIMFX_MOZC_HELPER_ERROR_FAILED);
-  assert_mode_fails ("error",       NIMFX_MOZC_HELPER_ERROR_FAILED);
-  assert_mode_fails ("wrong-event", NIMFX_MOZC_HELPER_ERROR_FAILED);
+  static const struct
+  {
+    const gchar         *mode;
+    const gchar         *warning;
+    NimfxMozcHelperError code;
+  } cases[] = {
+    { "exit",        "*process exited*",   NIMFX_MOZC_HELPER_ERROR_LOST   },
+    /* mozc_server inherits the pipe of the helper, so that the end of the helper
+     * does not close it. */
+    { "orphan",      "*process exited*",   NIMFX_MOZC_HELPER_ERROR_LOST   },
+    { "garbage",     "*malformed reply*",  NIMFX_MOZC_HELPER_ERROR_FAILED },
+    { "error",       "*unexpected reply*", NIMFX_MOZC_HELPER_ERROR_FAILED },
+    { "wrong-event", "*unexpected reply*", NIMFX_MOZC_HELPER_ERROR_FAILED }
+  };
+
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+  {
+    set_mode (cases[i].mode);
+
+    NimfxMozcHelper  *helper  = nimfx_mozc_helper_new (FAKE_HELPER, KEY_MS, START_MS, NO_DELAY);
+    NimfxMozcSession *session = nimfx_mozc_session_new (helper);
+    gint64            start   = g_get_monotonic_time ();
+
+    expect_warning (cases[i].warning);
+    assert_key_fails (session, cases[i].code);
+    g_test_assert_expected_messages ();
+    g_assert_cmpint (g_get_monotonic_time () - start, <, 2 * G_TIME_SPAN_SECOND);
+    g_assert_false (nimfx_mozc_session_is_open (session));
+
+    /* Without a delay the next key starts a new helper. */
+    set_mode ("");
+    assert_key_works (session, "a");
+
+    nimfx_mozc_session_free (session);
+    nimfx_mozc_helper_free (helper);
+  }
 }
 
-static void
-test_helper_missing_program (void)
+typedef struct
 {
-  NimfxMozcHelper *helper;
+  NimfxMozcSession *session;
+  guint             n_replies;
+  gboolean          had_keys;
+} Cancellation;
 
-  helper = nimfx_mozc_helper_new ("/nonexistent/mozc_emacs_helper", 200, 0);
+static void
+on_reply_cancel (G_GNUC_UNUSED const NimfxMozcSexp *sexp,
+                 G_GNUC_UNUSED const GError        *error,
+                 gpointer                           user_data)
+{
+  Cancellation *cancellation = user_data;
 
-  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*nimfx-mozc:*");
-  assert_send_fails (helper, NIMFX_MOZC_HELPER_ERROR_NOT_FOUND);
+  cancellation->n_replies++;
+  cancellation->had_keys = nimfx_mozc_session_cancel (cancellation->session);
+}
+
+/* A program can reset its context when it gets the answer for a lost key. Then there
+ * is no key that a helper still has to end. */
+static void
+test_helper_cancel_after_exit (void)
+{
+  set_mode ("exit");
+
+  NimfxMozcHelper  *helper       = nimfx_mozc_helper_new (FAKE_HELPER, KEY_MS, START_MS, LONG);
+  Cancellation      cancellation = { nimfx_mozc_session_new (helper), 0, FALSE };
+
+  expect_warning ("*process exited*");
+  for (gint i = 0; i < 3; i++)
+    g_assert_true (nimfx_mozc_session_send_key (cancellation.session, "97", on_reply_cancel,
+                                                &cancellation, NULL));
+  while (cancellation.n_replies == 0)
+    g_main_context_iteration (NULL, TRUE);
   g_test_assert_expected_messages ();
+  g_assert_false (cancellation.had_keys);
+  g_assert_cmpuint (cancellation.n_replies, ==, 1);
 
+  nimfx_mozc_session_free (cancellation.session);
   nimfx_mozc_helper_free (helper);
 }
 
-/* A started session clears the old failure, so a later exit reads as LOST. */
-static void
-test_helper_recovery_clears_failure (void)
-{
-  NimfxMozcHelper *helper = fake_helper_new ("garbage", 200, 0);
-
-  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*malformed*");
-  assert_send_fails (helper, NIMFX_MOZC_HELPER_ERROR_FAILED);
-  g_test_assert_expected_messages ();
-
-  /* The fake helper starts a session in every mode, then exits on SendKey. */
-  g_setenv ("FAKE_MODE", "exit", TRUE);
-  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*process exited*");
-  assert_send_fails (helper, NIMFX_MOZC_HELPER_ERROR_LOST);
-  g_test_assert_expected_messages ();
-
-  nimfx_mozc_helper_free (helper);
-}
-
-/* The delay is long on purpose: an exit must not wait for it. */
+/* An exit is cheap to notice, so it does not wait for the delay. */
 static void
 test_helper_restarts_after_exit (void)
 {
-  NimfxMozcHelper *helper = fake_helper_new ("exit", 500, 60000);
-  g_autoptr(GError) error = NULL;
-  NimfxMozcSexp   *reply;
+  set_mode ("exit");
 
-  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*nimfx-mozc:*");
-  assert_send_fails (helper, NIMFX_MOZC_HELPER_ERROR_LOST);
+  NimfxMozcHelper  *helper  = nimfx_mozc_helper_new (FAKE_HELPER, KEY_MS, START_MS, LONG);
+  NimfxMozcSession *session = nimfx_mozc_session_new (helper);
+
+  expect_warning ("*process exited*");
+  assert_key_fails (session, NIMFX_MOZC_HELPER_ERROR_LOST);
   g_test_assert_expected_messages ();
 
-  g_setenv ("FAKE_MODE", "ok", TRUE);
-  reply = nimfx_mozc_helper_send_key (helper, "97", &error);
-  g_assert_no_error (error);
-  g_assert_nonnull (reply);
-  nimfx_mozc_sexp_free (reply);
+  set_mode ("");
+  assert_key_works (session, "a");
 
+  nimfx_mozc_session_free (session);
+  nimfx_mozc_helper_free (helper);
+}
+
+/* Nobody types while the helper exits. Then no key is lost. */
+static void
+test_helper_exits_while_idle (void)
+{
+  set_mode ("exit-later");
+
+  NimfxMozcHelper  *helper  = nimfx_mozc_helper_new (FAKE_HELPER, KEY_MS, START_MS, LONG);
+  NimfxMozcSession *session = nimfx_mozc_session_new (helper);
+
+  assert_key_works (session, "a");
+  set_mode ("");
+  expect_warning ("*process exited*");
+  for (gint i = 0; i < 5000 && nimfx_mozc_session_is_open (session); i++)
+    g_usleep (1000);
+  g_test_assert_expected_messages ();
+  assert_key_works (session, "a");
+
+  nimfx_mozc_session_free (session);
   nimfx_mozc_helper_free (helper);
 }
 
 static void
-test_helper_timeout_delays_retry (void)
+test_helper_hangs (void)
 {
-  NimfxMozcHelper *helper = fake_helper_new ("hang", 200, 60000);
+  set_mode ("");
 
-  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*timed out*");
-  assert_send_fails (helper, NIMFX_MOZC_HELPER_ERROR_FAILED);
+  NimfxMozcHelper  *helper  = nimfx_mozc_helper_new (FAKE_HELPER, KEY_MS, START_MS, LONG);
+  NimfxMozcSession *session = nimfx_mozc_session_new (helper);
+  Reply             reply   = { 0 };
+
+  assert_key_works (session, "a");
+
+  /* A key that needs a second, in a helper that worked before */
+  gint64 start = g_get_monotonic_time ();
+
+  expect_warning ("*timed out*");
+  g_assert_true (nimfx_mozc_session_send_key (session, "wait", on_reply, &reply, NULL));
+  /* Other programs must not wait. */
+  g_assert_cmpint (g_get_monotonic_time () - start, <, KEY_MS * G_TIME_SPAN_MILLISECOND);
+  g_assert_false (reply.arrived);
+  wait_for (&reply.arrived);
   g_test_assert_expected_messages ();
+  g_assert_error (reply.error, NIMFX_MOZC_HELPER_ERROR, NIMFX_MOZC_HELPER_ERROR_FAILED);
+  g_assert_cmpint (g_get_monotonic_time () - start, <, 900 * G_TIME_SPAN_MILLISECOND);
+  reply_clear (&reply);
 
-  /* No warning here: the delay blocks the restart without touching a process. */
-  g_setenv ("FAKE_MODE", "ok", TRUE);
-  assert_send_fails (helper, NIMFX_MOZC_HELPER_ERROR_FAILED);
+  /* The delay is not over, so there is neither a new process nor a warning. */
+  assert_key_is_refused (session, NIMFX_MOZC_HELPER_ERROR_FAILED);
 
+  nimfx_mozc_session_free (session);
   nimfx_mozc_helper_free (helper);
 }
 
+/* CreateSession and SendKey each take 220 ms. Together they exceed KEY_MS.
+ * The key in the third session expires in the queue. */
 static void
-test_helper_start_failure_delays_retry (void)
+test_helper_key_deadline (void)
 {
-  NimfxMozcHelper *helper;
+  set_mode ("slow-session=0.22");
 
-  helper = nimfx_mozc_helper_new ("/nonexistent/mozc_emacs_helper", 200, 60000);
+  NimfxMozcHelper  *helper = nimfx_mozc_helper_new (FAKE_HELPER, KEY_MS, START_MS, LONG);
+  NimfxMozcSession *one    = nimfx_mozc_session_new (helper);
+  NimfxMozcSession *two    = nimfx_mozc_session_new (helper);
+  NimfxMozcSession *three  = nimfx_mozc_session_new (helper);
+  Reply             replies[2] = { 0 };
 
-  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*nimfx-mozc:*");
-  assert_send_fails (helper, NIMFX_MOZC_HELPER_ERROR_NOT_FOUND);
-  g_test_assert_expected_messages ();
-
-  /* The retry delay keeps the reason, so the caller still knows the fix. */
-  assert_send_fails (helper, NIMFX_MOZC_HELPER_ERROR_NOT_FOUND);
-
-  nimfx_mozc_helper_free (helper);
-}
-
-/* mozc_server inherits the helper pipes, so a dead helper gives no EOF.
- * Waiting for the timeout here would freeze all input in the nimfx server. */
-static void
-test_helper_detects_exit_with_open_pipe (void)
-{
-  NimfxMozcHelper *helper = fake_helper_new ("orphan", 10000, 0);
-  gint64           start  = g_get_monotonic_time ();
-
-  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*process exited*");
-  assert_send_fails (helper, NIMFX_MOZC_HELPER_ERROR_LOST);
-  g_test_assert_expected_messages ();
-
-  g_assert_cmpint (g_get_monotonic_time () - start, <, 2 * G_TIME_SPAN_SECOND);
-
-  nimfx_mozc_helper_free (helper);
-}
-
-static gchar *
-install_fake_mozc_script (const gchar *dir, const gchar *script_body, const gchar *log_path)
-{
-  g_autofree gchar *helper_path = g_build_filename (dir, "mozc_emacs_helper", NULL);
-  g_autoptr(GError) error = NULL;
-  const gchar *old_path = g_getenv ("PATH");
-  gchar *saved_path = g_strdup (old_path ? old_path : "");
-  g_autofree gchar *new_path = g_strdup_printf ("%s:%s", dir, saved_path);
-
-  g_assert_true (g_file_set_contents (helper_path, script_body, -1, &error));
-  g_assert_no_error (error);
-  g_assert_cmpint (g_chmod (helper_path, 0755), ==, 0);
-  if (log_path)
-    g_setenv ("MOZC_TEST_LOG", log_path, TRUE);
-  g_setenv ("PATH", new_path, TRUE);
-  return saved_path;
-}
-
-static void
-restore_fake_mozc_script (const gchar *dir, gchar *saved_path)
-{
-  g_autofree gchar *helper_path = g_build_filename (dir, "mozc_emacs_helper", NULL);
-  const gchar *log_path = g_getenv ("MOZC_TEST_LOG");
-
-  if (saved_path)
-    g_setenv ("PATH", saved_path, TRUE);
-  g_free (saved_path);
-  if (log_path)
+  assert_key_works (one, "a");
+  g_assert_true (nimfx_mozc_session_send_key (two, "97", on_reply, &replies[0], NULL));
+  g_assert_true (nimfx_mozc_session_send_key (three, "97", on_reply, &replies[1], NULL));
+  for (guint i = 0; i < G_N_ELEMENTS (replies); i++)
   {
-    g_unlink (log_path);
-    g_unsetenv ("MOZC_TEST_LOG");
+    wait_for (&replies[i].arrived);
+    g_assert_error (replies[i].error, NIMFX_MOZC_HELPER_ERROR, NIMFX_MOZC_HELPER_ERROR_BUSY);
+    reply_clear (&replies[i]);
   }
-  g_unlink (helper_path);
-  g_rmdir (dir);
+
+  /* The late reply must leave the first session intact and both others empty. */
+  assert_key_works (one, "aa");
+  assert_key_works (two, "a");
+  assert_key_works (three, "a");
+
+  nimfx_mozc_session_free (one);
+  nimfx_mozc_session_free (two);
+  nimfx_mozc_session_free (three);
+  nimfx_mozc_helper_free (helper);
+}
+
+/* After a login the start can take longer than a key may wait. */
+static void
+test_helper_starts_slowly (void)
+{
+  set_mode ("slow");
+
+  NimfxMozcHelper  *helper  = nimfx_mozc_helper_new (FAKE_HELPER, KEY_MS, START_MS, LONG);
+  NimfxMozcSession *session = nimfx_mozc_session_new (helper);
+  g_autoptr(GError) error   = NULL;
+  gint64            start   = g_get_monotonic_time ();
+
+  assert_key_fails (session, NIMFX_MOZC_HELPER_ERROR_STARTING);
+  g_assert_cmpint (g_get_monotonic_time () - start, <, 900 * G_TIME_SPAN_MILLISECOND);
+
+  /* The user has waited once. */
+  assert_key_is_refused (session, NIMFX_MOZC_HELPER_ERROR_STARTING);
+
+  /* The program got the first key itself, so Mozc must have forgotten it. */
+  while (!nimfx_mozc_session_send_key (session, "enter", NULL, NULL, &error))
+  {
+    g_assert_error (error, NIMFX_MOZC_HELPER_ERROR, NIMFX_MOZC_HELPER_ERROR_STARTING);
+    g_clear_error (&error);
+    g_assert_cmpint (g_get_monotonic_time () - start, <, 10 * G_TIME_SPAN_SECOND);
+    g_main_context_iteration (NULL, TRUE);
+  }
+  assert_key_works (session, "a");
+
+  nimfx_mozc_session_free (session);
+  nimfx_mozc_helper_free (helper);
 }
 
 static void
-test_engine_zero_size_candidates (void)
+test_helper_never_starts (void)
 {
-  static const gchar script[] =
-    "#!/bin/sh\n"
-    "echo '((mozc-emacs-helper . t)(version . \"0\"))'\n"
-    "while read -r event command rest; do\n"
-    "  event=${event#(}\n"
-    "  case \"$command\" in\n"
-    "    CreateSession*)\n"
-    "      echo \"((emacs-event-id . $event)(emacs-session-id . 1)(output . ()))\"\n"
-    "      ;;\n"
-    "    *)\n"
-    "      echo \"((emacs-event-id . $event)(emacs-session-id . 1)(output . ((consumed . t)(candidates . ((focused-index . 0)(size . 0)(page-size . 9)(candidate ((index . 0)(value . \\\"x\\\"))))))))\"\n"
-    "      ;;\n"
-    "  esac\n"
-    "done\n";
-  g_autofree gchar *dir = g_dir_make_tmp ("nimfx-test-mozc-XXXXXX", NULL);
-  gchar *saved_path = install_fake_mozc_script (dir, script, NULL);
-  NimfxEngine *engine = g_object_new (module_get_type (), NULL);
-  NimfxEvent event = {
-    .key = { .type = NIMFX_EVENT_KEY_PRESS, .state = 0, .keyval = NIMFX_KEY_a }
-  };
+  set_mode ("hang");
 
-  mozc_state_clear ();
-  mozc_state.candidate_visible = TRUE;
-  g_assert_true (NIMFX_ENGINE_GET_CLASS (engine)->filter_event (engine, NULL, &event));
-  g_assert_cmpint (mozc_state.set_page_values_count, ==, 0);
-  g_assert_false (mozc_state.candidate_visible);
+  NimfxMozcHelper  *helper  = nimfx_mozc_helper_new (FAKE_HELPER, KEY_MS, 2 * KEY_MS, LONG);
+  NimfxMozcSession *session = nimfx_mozc_session_new (helper);
+  g_autoptr(GError) error   = NULL;
 
-  g_object_unref (engine);
-  restore_fake_mozc_script (dir, saved_path);
+  assert_key_fails (session, NIMFX_MOZC_HELPER_ERROR_STARTING);
+  expect_warning ("*timed out*");
+  do
+  {
+    g_clear_error (&error);
+    g_main_context_iteration (NULL, TRUE);
+    g_assert_false (nimfx_mozc_session_send_key (session, "97", NULL, NULL, &error));
+  }
+  while (g_error_matches (error, NIMFX_MOZC_HELPER_ERROR, NIMFX_MOZC_HELPER_ERROR_STARTING));
+  g_assert_error (error, NIMFX_MOZC_HELPER_ERROR, NIMFX_MOZC_HELPER_ERROR_FAILED);
+  g_test_assert_expected_messages ();
+
+  nimfx_mozc_session_free (session);
+  nimfx_mozc_helper_free (helper);
 }
 
 static void
-test_engine_commit_reentrant_reset (void)
+test_helper_is_missing (void)
 {
-  static const gchar script[] =
-    "#!/bin/sh\n"
-    "echo '((mozc-emacs-helper . t)(version . \"0\"))'\n"
-    "while read -r event command rest; do\n"
-    "  event=${event#(}\n"
-    "  case \"$command\" in\n"
-    "    CreateSession*)\n"
-    "      echo \"((emacs-event-id . $event)(emacs-session-id . 1)(output . ()))\"\n"
-    "      ;;\n"
-    "    *)\n"
-    "      echo \"$command $rest\" >> \"$MOZC_TEST_LOG\"\n"
-    "      case \"$rest\" in\n"
-    "        *97*)\n"
-    "          echo \"((emacs-event-id . $event)(emacs-session-id . 1)(output . ((consumed . t)(preedit . ((cursor . 1)(segment ((annotation . underline)(value . \\\"あ\\\"))))))))\"\n"
-    "          ;;\n"
-    "        *)\n"
-    "          echo \"((emacs-event-id . $event)(emacs-session-id . 1)(output . ((consumed . t)(result . ((value . \\\"亜\\\"))))))\"\n"
-    "          ;;\n"
-    "      esac\n"
-    "      ;;\n"
-    "  esac\n"
-    "done\n";
-  g_autofree gchar *dir = g_dir_make_tmp ("nimfx-test-mozc-XXXXXX", NULL);
-  g_autofree gchar *log_path = g_build_filename (dir, "log", NULL);
-  g_autofree gchar *log_contents = NULL;
-  gchar **lines;
-  gchar *saved_path = install_fake_mozc_script (dir, script, log_path);
-  NimfxEngine *engine = g_object_new (module_get_type (), NULL);
-  NimfxEvent key_a = {
-    .key = { .type = NIMFX_EVENT_KEY_PRESS, .state = 0, .keyval = NIMFX_KEY_a }
-  };
-  NimfxEvent key_enter = {
-    .key = { .type = NIMFX_EVENT_KEY_PRESS, .state = 0, .keyval = NIMFX_KEY_Return }
-  };
+  NimfxMozcHelper  *helper  = nimfx_mozc_helper_new ("/nonexistent/mozc_emacs_helper",
+                                                     KEY_MS, START_MS, LONG);
+  NimfxMozcSession *session = nimfx_mozc_session_new (helper);
 
-  mozc_state_clear ();
-  g_assert_true (NIMFX_ENGINE_GET_CLASS (engine)->filter_event (engine, NULL, &key_a));
+  expect_warning ("*nimfx-mozc:*");
+  assert_key_is_refused (session, NIMFX_MOZC_HELPER_ERROR_NOT_FOUND);
+  g_test_assert_expected_messages ();
 
-  mozc_state.reset_on_commit = TRUE;
-  g_assert_true (NIMFX_ENGINE_GET_CLASS (engine)->filter_event (engine, NULL, &key_enter));
-  g_assert_cmpint (mozc_state.commit_count, ==, 1);
+  /* The reason stays the same during the delay, because it tells the user what to
+   * install. */
+  assert_key_is_refused (session, NIMFX_MOZC_HELPER_ERROR_NOT_FOUND);
 
-  g_assert_true (g_file_get_contents (log_path, &log_contents, NULL, NULL));
-  lines = g_strsplit (g_strstrip (log_contents), "\n", -1);
-  g_assert_cmpuint (g_strv_length (lines), ==, 2);
-  g_strfreev (lines);
+  nimfx_mozc_session_free (session);
+  nimfx_mozc_helper_free (helper);
+}
 
-  g_object_unref (engine);
-  restore_fake_mozc_script (dir, saved_path);
+/* The engine finds this helper in PATH. */
+typedef struct
+{
+  gchar            *directory;
+  gchar            *program;
+  gchar            *log;
+  gchar            *path;
+  NimfxEngineClass *class;
+  NimfxTestIC      *one;
+  NimfxTestIC      *two;
+} Fixture;
+
+static void
+fixture_set_up (Fixture      *fixture,
+                gconstpointer mode)
+{
+  fixture->directory = g_dir_make_tmp ("nimfx-test-mozc-XXXXXX", NULL);
+  fixture->program   = g_build_filename (fixture->directory, "mozc_emacs_helper", NULL);
+  fixture->log       = g_build_filename (fixture->directory, "log", NULL);
+  fixture->path      = g_strdup (g_getenv ("PATH"));
+
+  g_autofree gchar *path = g_strconcat (fixture->directory, ":", fixture->path, NULL);
+
+  g_assert_cmpint (symlink (FAKE_HELPER, fixture->program), ==, 0);
+  g_setenv ("PATH", path, TRUE);
+  g_setenv ("FAKE_LOG", fixture->log, TRUE);
+  set_mode (mode);
+
+  fixture->class = g_type_class_ref (module_get_type ());
+  fixture->class->load (NULL);
+  fixture->one = nimfx_test_ic_new (module_get_type (), "nimfx-mozc");
+  fixture->two = nimfx_test_ic_new (module_get_type (), "nimfx-mozc");
 }
 
 static void
-test_engine_reset_clears_has_candidates (void)
+fixture_tear_down (Fixture                    *fixture,
+                   G_GNUC_UNUSED gconstpointer mode)
 {
-  static const gchar script[] =
-    "#!/bin/sh\n"
-    "echo '((mozc-emacs-helper . t)(version . \"0\"))'\n"
-    "while read -r event command rest; do\n"
-    "  event=${event#(}\n"
-    "  case \"$command\" in\n"
-    "    CreateSession*)\n"
-    "      echo \"((emacs-event-id . $event)(emacs-session-id . 1)(output . ()))\"\n"
-    "      ;;\n"
-    "    *)\n"
-    "      echo \"$command $rest\" >> \"$MOZC_TEST_LOG\"\n"
-    "      echo \"((emacs-event-id . $event)(emacs-session-id . 1)(output . ((consumed . t)(candidates . ((focused-index . 0)(size . 2)(page-size . 9)(candidate ((index . 0)(value . \\\"a\\\"))((index . 1)(value . \\\"b\\\"))))))))\"\n"
-    "      ;;\n"
-    "  esac\n"
-    "done\n";
-  g_autofree gchar *dir = g_dir_make_tmp ("nimfx-test-mozc-XXXXXX", NULL);
-  g_autofree gchar *log_path = g_build_filename (dir, "log", NULL);
-  g_autofree gchar *log_contents = NULL;
-  gchar **lines;
-  gchar *saved_path = install_fake_mozc_script (dir, script, log_path);
-  NimfxEngine *engine = g_object_new (module_get_type (), NULL);
-  NimfxEngineClass *klass = NIMFX_ENGINE_GET_CLASS (engine);
-  NimfxEvent key_a = {
-    .key = { .type = NIMFX_EVENT_KEY_PRESS, .state = 0, .keyval = NIMFX_KEY_a }
-  };
+  nimfx_test_ic_free (fixture->one);
+  nimfx_test_ic_free (fixture->two);
+  fixture->class->unload ();
+  g_type_class_unref (fixture->class);
 
-  mozc_state_clear ();
-  g_assert_true (klass->filter_event (engine, NULL, &key_a));
-  g_assert_true (mozc_state.candidate_visible);
+  g_setenv ("PATH", fixture->path, TRUE);
+  g_unsetenv ("FAKE_LOG");
+  g_unlink (fixture->log);
+  g_unlink (fixture->program);
+  g_rmdir (fixture->directory);
+  g_free (fixture->log);
+  g_free (fixture->program);
+  g_free (fixture->directory);
+  g_free (fixture->path);
+}
 
-  /* preedit is empty, yet reset() must still clear has_candidates. */
-  klass->reset (engine, NULL);
-  g_assert_false (mozc_state.candidate_visible);
-  klass->candidate_clicked (engine, NULL, NULL, 0);
+static NimfxCandidates *
+get_candidates (NimfxTestIC *program)
+{
+  return nimfx_service_ic_get_candidates (NIMFX_SERVICE_IC (program));
+}
 
-  g_assert_true (g_file_get_contents (log_path, &log_contents, NULL, NULL));
-  lines = g_strsplit (g_strstrip (log_contents), "\n", -1);
-  g_assert_cmpuint (g_strv_length (lines), ==, 1);
-  g_strfreev (lines);
+static void
+test_engine_composes (Fixture                    *fixture,
+                      G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *program = fixture->one;
 
-  g_object_unref (engine);
-  restore_fake_mozc_script (dir, saved_path);
+  g_assert_true (nimfx_test_ic_press (program, 'a', 0));
+  nimfx_test_ic_assert_log (program, "start preedit(a,1)");
+  g_assert_cmpuint (program->attrs[0]->end_index, ==, 1);
+  nimfx_test_ic_type (program, "b");
+  nimfx_test_ic_type (fixture->two, "c");
+  nimfx_test_ic_assert_log (program, "preedit(ab,2)");
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Return, 0));
+  nimfx_test_ic_assert_log (program, "commit(ab) preedit(,0) end");
+  g_assert_cmpstr (fixture->two->preedit, ==, "c");
+
+  /* Without a composition Enter is for the program. */
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Return, 0));
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Shift_L, 0));
+}
+
+/* The program needs the text before the reset returns, so nothing waits here. */
+static void
+test_engine_resets_at_once (Fixture                    *fixture,
+                            G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *program = fixture->one;
+
+  nimfx_test_ic_type (program, "ab");
+  g_string_truncate (program->log, 0);
+  nimfx_test_ic_reset (program);
+  nimfx_test_ic_assert_log (program, "commit(ab) preedit(,0) end");
+  nimfx_test_ic_reset (program);
+  nimfx_test_ic_assert_log (program, "");
+
+  /* The helper has ended its composition too. */
+  nimfx_test_ic_type (program, "c");
+  g_assert_cmpstr (program->preedit, ==, "c");
+  nimfx_test_ic_reset (program);
+  g_string_truncate (program->log, 0);
+
+  /* A reset answers a key that still waits. Its reply changes nothing. */
+  nimfx_test_ic_send (program, 'd', 0);
+  nimfx_test_ic_send (program, 'e', 0);
+  g_assert_cmpint (program->n_waiting, ==, 2);
+  nimfx_test_ic_reset (program);
+  g_assert_cmpint (program->n_waiting, ==, 0);
+  g_assert_true (program->handled);
+  nimfx_test_ic_type (program, "f");
+  nimfx_test_ic_assert_log (program, "start preedit(f,1)");
+}
+
+static void
+test_engine_candidates (Fixture                    *fixture,
+                        G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC     *program    = fixture->one;
+  NimfxServiceIC  *ic         = NIMFX_SERVICE_IC (program);
+  NimfxCandidates *candidates = get_candidates (program);
+
+  nimfx_test_ic_type (program, "a  ");
+  g_assert_cmpuint (nimfx_candidates_get_length (candidates), ==, 9);
+  g_assert_cmpstr (nimfx_candidates_get_text (candidates, 1), ==, "a1");
+  g_assert_cmpstr (nimfx_candidates_get_comment (candidates, 1), ==, "d1");
+  g_assert_cmpint (nimfx_candidates_get_selected (candidates), ==, 1);
+  g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, 1);
+  g_assert_cmpuint (nimfx_candidates_get_n_pages (candidates), ==, 3);
+
+  nimfx_service_ic_go_to_page (ic, 3);
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_space, 0));
+  g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, 3);
+  g_assert_cmpuint (nimfx_candidates_get_length (candidates), ==, 2);
+  g_assert_cmpint (nimfx_candidates_get_selected (candidates), ==, 1);
+
+  /* A click */
+  g_string_truncate (program->log, 0);
+  nimfx_service_ic_select_candidate (ic, 0);
+  nimfx_test_ic_type (program, "b");
+  nimfx_test_ic_assert_log (program, "commit(a18) preedit(,0) end start preedit(b,1)");
+  g_assert_cmpuint (nimfx_candidates_get_length (candidates), ==, 0);
+
+  /* A reset closes the list, and later clicks do nothing. */
+  nimfx_test_ic_type (program, " ");
+  g_assert_cmpuint (nimfx_candidates_get_length (candidates), ==, 9);
+  nimfx_test_ic_reset (program);
+  g_assert_cmpuint (nimfx_candidates_get_length (candidates), ==, 0);
+  g_string_truncate (program->log, 0);
+  nimfx_service_ic_select_candidate (ic, 0);
+  nimfx_service_ic_go_to_page (ic, 2);
+  nimfx_test_ic_type (program, "c");
+  nimfx_test_ic_assert_log (program, "start preedit(c,1)");
+}
+
+static void
+test_engine_ignores_an_empty_list (Fixture                    *fixture,
+                                   G_GNUC_UNUSED gconstpointer mode)
+{
+  g_assert_true (nimfx_test_ic_press (fixture->one, 'a', 0));
+  g_assert_cmpuint (nimfx_candidates_get_length (get_candidates (fixture->one)), ==, 0);
+}
+
+/* Each command takes 800 ms in the second field. The program gives up on
+ * the whole connection if it waits 1.5 seconds for a key. */
+static void
+test_engine_key_deadline (Fixture                    *fixture,
+                          G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *slow   = fixture->two;
+  NimfxEngine *engine = nimfx_service_ic_get_engine (NIMFX_SERVICE_IC (slow));
+
+  g_assert_true (nimfx_test_ic_press (fixture->one, 'a', 0));
+  nimfx_test_ic_assert_log (fixture->one, "start preedit(a,1)");
+
+  gint64 start = g_get_monotonic_time ();
+
+  g_assert_false (nimfx_test_ic_press (slow, 'b', 0));
+  g_assert_cmpint (g_get_monotonic_time () - start, <, 1500 * G_TIME_SPAN_MILLISECOND);
+  nimfx_test_ic_assert_log (slow, "");
+  g_assert_cmpstr (nimfx_engine_get_icon_name (engine), ==, "nimfx-mozc");
+
+  /* The helper answers 'b' before it sees 'c'. Only 'c' starts a composition. */
+  g_assert_true (nimfx_test_ic_press (slow, 'c', 0));
+  nimfx_test_ic_assert_log (slow, "start preedit(c,1)");
+  g_assert_true (nimfx_test_ic_press (fixture->one, 'd', 0));
+  nimfx_test_ic_assert_log (fixture->one, "preedit(ad,2)");
+}
+
+/* The program keeps the text that the user saw. */
+static void
+test_engine_loses_the_helper (Fixture                    *fixture,
+                              G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *program = fixture->one;
+  NimfxEngine *engine  = nimfx_service_ic_get_engine (NIMFX_SERVICE_IC (program));
+
+  nimfx_test_ic_type (program, "ab");
+  g_string_truncate (program->log, 0);
+
+  gint64 start = g_get_monotonic_time ();
+
+  expect_warning ("*timed out*");
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_F1, 0));
+  g_test_assert_expected_messages ();
+  nimfx_test_ic_assert_log (program, "commit(ab) preedit(,0) end");
+  /* libnimfx gives up after 1.5 seconds. */
+  g_assert_cmpint (g_get_monotonic_time () - start, <, 1300 * G_TIME_SPAN_MILLISECOND);
+
+  /* Japanese stays off for a while, and the tray shows it. */
+  g_assert_cmpstr (nimfx_engine_get_icon_name (engine), ==, "dialog-warning");
+  g_assert_false (nimfx_test_ic_press (program, 'a', 0));
+  g_assert_false (nimfx_test_ic_press (fixture->two, 'a', 0));
+  nimfx_test_ic_assert_log (program, "");
+}
+
+/* Closed programs do not leave sessions behind. */
+static void
+test_engine_deletes_sessions (Fixture                    *fixture,
+                              G_GNUC_UNUSED gconstpointer mode)
+{
+  g_autofree gchar *log = NULL;
+
+  for (gint i = 0; i < 3; i++)
+  {
+    NimfxTestIC *program = nimfx_test_ic_new (module_get_type (), "nimfx-mozc");
+
+    nimfx_test_ic_type (program, "a");
+    nimfx_test_ic_free (program);
+    nimfx_test_ic_type (fixture->one, "a");
+  }
+
+  nimfx_test_ic_type (fixture->one, "a");
+  g_assert_true (g_file_get_contents (fixture->log, &log, NULL, NULL));
+
+  g_auto(GStrv) lines     = g_strsplit (log, "\n", -1);
+  guint         n_created = 0, n_deleted = 0;
+
+  for (guint i = 0; lines[i]; i++)
+  {
+    n_created += g_str_has_prefix (lines[i], "CreateSession");
+    n_deleted += g_str_has_prefix (lines[i], "DeleteSession");
+  }
+
+  g_assert_cmpuint (n_created, ==, 4);
+  g_assert_cmpuint (n_deleted, ==, 3);
 }
 
 int
 main (int argc, char **argv)
 {
-  GTypeModule *module = g_object_new (test_type_module_get_type (), NULL);
-  g_assert_true (g_type_module_use (module));
-
   g_test_init (&argc, &argv, NULL);
+  nimfx_test_register_engine (module_register_type, module_get_type);
 
   g_test_add_func ("/mozc/sexp/reply", test_sexp_reply);
   g_test_add_func ("/mozc/protocol/candidate-window", test_candidate_window);
   g_test_add_func ("/mozc/sexp/forms", test_sexp_forms);
   g_test_add_func ("/mozc/sexp/malformed", test_sexp_malformed);
+  g_test_add_func ("/mozc/sexp/numbers", test_sexp_numbers);
   g_test_add_func ("/mozc/key/tokens", test_key_tokens);
-  g_test_add_func ("/mozc/helper/send-key", test_helper_send_key);
+  g_test_add_func ("/mozc/helper/sessions", test_helper_sessions);
   g_test_add_func ("/mozc/helper/failures", test_helper_failures);
-  g_test_add_func ("/mozc/helper/missing-program", test_helper_missing_program);
-  g_test_add_func ("/mozc/helper/recovery-clears-failure",
-                   test_helper_recovery_clears_failure);
+  g_test_add_func ("/mozc/helper/cancel-after-exit", test_helper_cancel_after_exit);
   g_test_add_func ("/mozc/helper/restarts-after-exit", test_helper_restarts_after_exit);
-  g_test_add_func ("/mozc/helper/timeout-delays-retry", test_helper_timeout_delays_retry);
-  g_test_add_func ("/mozc/helper/start-failure-delays-retry",
-                   test_helper_start_failure_delays_retry);
-  g_test_add_func ("/mozc/helper/exit-with-open-pipe",
-                   test_helper_detects_exit_with_open_pipe);
-  g_test_add_func ("/mozc/engine/zero-size-candidates",
-                   test_engine_zero_size_candidates);
-  g_test_add_func ("/mozc/engine/commit-reentrant-reset",
-                   test_engine_commit_reentrant_reset);
-  g_test_add_func ("/mozc/engine/reset-clears-has-candidates",
-                   test_engine_reset_clears_has_candidates);
+  g_test_add_func ("/mozc/helper/exits-while-idle", test_helper_exits_while_idle);
+  g_test_add_func ("/mozc/helper/hangs", test_helper_hangs);
+  g_test_add_func ("/mozc/helper/key-deadline", test_helper_key_deadline);
+  g_test_add_func ("/mozc/helper/starts-slowly", test_helper_starts_slowly);
+  g_test_add_func ("/mozc/helper/never-starts", test_helper_never_starts);
+  g_test_add_func ("/mozc/helper/is-missing", test_helper_is_missing);
+
+#define ADD_ENGINE_TEST(name, mode, function) \
+  g_test_add ("/mozc/engine/" name, Fixture, mode, fixture_set_up, function, fixture_tear_down)
+
+  ADD_ENGINE_TEST ("composes", "", test_engine_composes);
+  ADD_ENGINE_TEST ("resets-at-once", "", test_engine_resets_at_once);
+  ADD_ENGINE_TEST ("candidates", "", test_engine_candidates);
+  ADD_ENGINE_TEST ("empty-list", "no-candidates", test_engine_ignores_an_empty_list);
+  ADD_ENGINE_TEST ("key-deadline", "slow-session=0.80", test_engine_key_deadline);
+  ADD_ENGINE_TEST ("loses-the-helper", "", test_engine_loses_the_helper);
+  ADD_ENGINE_TEST ("deletes-sessions", "", test_engine_deletes_sessions);
 
   return g_test_run ();
 }

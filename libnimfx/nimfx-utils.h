@@ -23,12 +23,13 @@
 #define __NIMFX_UTILS_H__
 
 #include <glib-object.h>
+#include "nimfx-macros.h"
 
-G_BEGIN_DECLS
+NIMFX_BEGIN_DECLS
 
 const gchar *nimfx_keyval_to_keysym_name (guint keyval);
 gchar       *nimfx_get_socket_path       (void);
 
-G_END_DECLS
+NIMFX_END_DECLS
 
 #endif /* __NIMFX_UTILS_H__ */

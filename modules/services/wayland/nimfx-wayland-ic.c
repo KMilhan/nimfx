@@ -21,8 +21,7 @@
 
 #include "nimfx-wayland-helpers.h"
 #include "nimfx-wayland-ic.h"
-#include "input-method-unstable-v1-client-protocol.h"
-#include "input-method-unstable-v2-client-protocol.h"
+#include "nimfx-wayland.h"
 #include "text-input-unstable-v1-client-protocol.h"
 
 G_DEFINE_TYPE (NimfxWaylandIC, nimfx_wayland_ic, NIMFX_TYPE_SERVICE_IC);
@@ -32,124 +31,153 @@ nimfx_wayland_ic_new (NimfxWayland *wayland)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxWaylandIC *wic;
+  NimfxWaylandIC *wic = g_object_new (NIMFX_TYPE_WAYLAND_IC, NULL);
 
-  wic = g_object_new (NIMFX_TYPE_WAYLAND_IC, NULL);
-  g_set_weak_pointer (&wic->wayland, wayland);
+  wic->wayland = wayland;
 
   return wic;
 }
 
-static gboolean
-nimfx_wayland_ic_v2_ready (NimfxWayland *wayland)
+/* The text is NULL if the program does not tell it. */
+void
+nimfx_wayland_ic_set_surrounding (NimfxWaylandIC *wic,
+                                  const gchar    *text,
+                                  guint           cursor)
 {
-  return wayland != NULL &&
-         wayland->input_method_v2 != NULL &&
-         wayland->v2_active &&
-         !wayland->v2_suppress_send;
+  gchar *new_text = nimfx_wayland_surrounding_is_valid (text, cursor) ? g_strdup (text) : NULL;
+
+  g_free (wic->surrounding_text);
+  wic->surrounding_text   = new_text;
+  wic->surrounding_cursor = new_text ? cursor : 0;
+}
+
+/* With this protocol, a commit applies all requests before it at once. */
+static void
+send_v2 (NimfxWaylandIC *wic)
+{
+  struct zwp_input_method_v2 *input_method = wic->wayland->input_method_v2;
+
+  if (wic->delete_before > 0 || wic->delete_after > 0)
+    zwp_input_method_v2_delete_surrounding_text (input_method, wic->delete_before,
+                                                 wic->delete_after);
+
+  if (wic->commit_text->len > 0)
+    zwp_input_method_v2_commit_string (input_method, wic->commit_text->str);
+
+  if (*wic->preedit_string)
+  {
+    glong   n_chars = g_utf8_strlen (wic->preedit_string, -1);
+    int32_t cursor  = byte_offset_int (wic->preedit_string, n_chars, wic->preedit_cursor);
+
+    zwp_input_method_v2_set_preedit_string (input_method, wic->preedit_string, cursor, cursor);
+  }
+
+  zwp_input_method_v2_commit (input_method, wic->wayland->serial);
 }
 
 static void
-nimfx_wayland_ic_queue_v2_preedit (NimfxWaylandIC *wic)
+send_preedit_v1 (NimfxWaylandIC *wic)
 {
-  NimfxWayland *wayland = wic->wayland;
-  const gchar *preedit_string = wic->preedit_string;
+  struct zwp_input_method_context_v1 *context = wic->wayland->context;
+  const gchar *text    = wic->preedit_string;
+  glong        n_chars = g_utf8_strlen (text, -1);
 
-  if (preedit_string == NULL || *preedit_string == '\0')
+  for (gint i = 0; wic->preedit_attrs && wic->preedit_attrs[i]; i++)
+  {
+    NimfxPreeditAttr *attr  = wic->preedit_attrs[i];
+    guint             start = byte_offset_uint (text, n_chars, attr->start_index);
+    guint             end   = byte_offset_uint (text, n_chars, attr->end_index);
+
+    if (end > start)
+      zwp_input_method_context_v1_preedit_styling (context, start, end - start,
+        attr->type == NIMFX_PREEDIT_ATTR_HIGHLIGHT ? ZWP_TEXT_INPUT_V1_PREEDIT_STYLE_HIGHLIGHT
+                                                   : ZWP_TEXT_INPUT_V1_PREEDIT_STYLE_UNDERLINE);
+  }
+
+  zwp_input_method_context_v1_preedit_cursor (context, byte_offset_int (text, n_chars,
+                                                                        wic->preedit_cursor));
+  zwp_input_method_context_v1_preedit_string (context, wic->wayland->serial, text, text);
+}
+
+static void
+send_v1 (NimfxWaylandIC *wic)
+{
+  struct zwp_input_method_context_v1 *context = wic->wayland->context;
+  guint32  delete_length = wic->delete_before + wic->delete_after;
+  gboolean has_commit    = delete_length > 0 || wic->commit_text->len > 0;
+
+  if (delete_length > 0)
+    zwp_input_method_context_v1_delete_surrounding_text (context, -(int32_t) wic->delete_before,
+                                                         delete_length);
+
+  /* The program also deletes the text with this. */
+  if (has_commit)
+    zwp_input_method_context_v1_commit_string (context, wic->wayland->serial,
+                                               wic->commit_text->str);
+
+  if (!has_commit || *wic->preedit_string)
+    send_preedit_v1 (wic);
+
+  wic->has_sent_preedit = *wic->preedit_string != '\0';
+}
+
+/* Sends all changes together, so that the program never shows a state between
+ * them. */
+void
+nimfx_wayland_ic_flush (NimfxWaylandIC *wic)
+{
+  if (!wic->is_changed)
     return;
 
-  glong n_chars = g_utf8_strlen (preedit_string, -1);
-  gint  cursor_bytes = (gint) byte_offset_int (preedit_string, n_chars,
-                                               wic->preedit_cursor);
-  zwp_input_method_v2_set_preedit_string (wayland->input_method_v2,
-                                          preedit_string,
-                                          cursor_bytes,
-                                          cursor_bytes);
+  g_debug (G_STRLOC ": %s", G_STRFUNC);
+
+  if (wic->wayland->context)
+    send_v1 (wic);
+  else if (wic->wayland->v2_active)
+    send_v2 (wic);
+
+  nimfx_wayland_ic_discard (wic);
 }
 
 void
+nimfx_wayland_ic_discard (NimfxWaylandIC *wic)
+{
+  wic->is_changed    = FALSE;
+  wic->delete_before = 0;
+  wic->delete_after  = 0;
+  g_string_truncate (wic->commit_text, 0);
+}
+
+/* The program has ended the composition, for input-method-v1. It has already
+ * replaced the preedit with its text, so what the engine enters now would come a
+ * second time. The text of the keys before the reset still goes to the program. */
+void
+nimfx_wayland_ic_follow_reset (NimfxWaylandIC *wic)
+{
+  nimfx_wayland_ic_flush (wic);
+  nimfx_service_ic_reset (NIMFX_SERVICE_IC (wic));
+  nimfx_wayland_ic_discard (wic);
+
+  /* The program can have received the last preedit after its reset. The next flush
+   * sends an empty one. */
+  wic->is_changed = wic->has_sent_preedit;
+}
+
+static void
 nimfx_wayland_ic_emit_commit (NimfxServiceIC *ic,
                               const gchar    *text)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxWayland *wayland = NIMFX_WAYLAND_IC (ic)->wayland;
+  NimfxWaylandIC *wic = NIMFX_WAYLAND_IC (ic);
 
-  if (wayland == NULL)
-    return;
-
-  if (nimfx_wayland_ic_v2_ready (wayland))
-  {
-    if (text != NULL && *text != '\0')
-      zwp_input_method_v2_commit_string (wayland->input_method_v2, text);
-    zwp_input_method_v2_commit (wayland->input_method_v2, wayland->serial);
-    g_clear_pointer (&wayland->surrounding_text, g_free);
-    wayland->surrounding_cursor = 0;
-    return;
-  }
-
-  if (wayland->context == NULL)
-    return;
-
-  zwp_input_method_context_v1_commit_string (wayland->context,
-                                             wayland->serial,
-                                             text);
-  /* The commit changes the text; wait for the client's fresh copy. */
-  g_clear_pointer (&wayland->surrounding_text, g_free);
-  wayland->surrounding_cursor = 0;
-}
-
-void
-nimfx_wayland_ic_emit_preedit_start (G_GNUC_UNUSED NimfxServiceIC *ic)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
+  g_string_append (wic->commit_text, text);
+  wic->is_changed = TRUE;
+  /* It is outdated until the program sends the new text. */
+  nimfx_wayland_ic_set_surrounding (wic, NULL, 0);
 }
 
 static void
-nimfx_wayland_ic_send_preedit (NimfxWaylandIC *wic)
-{
-  NimfxWayland *wayland = wic->wayland;
-  const gchar *preedit_string = wic->preedit_string;
-  NimfxPreeditAttr **attrs = wic->preedit_attrs;
-  glong n_chars;
-
-  if (wayland == NULL || preedit_string == NULL)
-    return;
-
-  if (nimfx_wayland_ic_v2_ready (wayland))
-  {
-    nimfx_wayland_ic_queue_v2_preedit (wic);
-    zwp_input_method_v2_commit (wayland->input_method_v2, wayland->serial);
-    return;
-  }
-
-  if (wayland->context == NULL)
-    return;
-
-  n_chars = g_utf8_strlen (preedit_string, -1);
-
-  for (guint i = 0; attrs && attrs[i]; i++)
-  {
-    guint start = byte_offset_uint (preedit_string, n_chars, attrs[i]->start_index);
-    guint end   = byte_offset_uint (preedit_string, n_chars, attrs[i]->end_index);
-
-    if (end <= start)
-      continue;
-
-    zwp_input_method_context_v1_preedit_styling (wayland->context,
-      start, end - start,
-      attrs[i]->type == NIMFX_PREEDIT_ATTR_HIGHLIGHT
-        ? ZWP_TEXT_INPUT_V1_PREEDIT_STYLE_HIGHLIGHT
-        : ZWP_TEXT_INPUT_V1_PREEDIT_STYLE_UNDERLINE);
-  }
-
-  zwp_input_method_context_v1_preedit_cursor (wayland->context,
-    byte_offset_int (preedit_string, n_chars, wic->preedit_cursor));
-  zwp_input_method_context_v1_preedit_string (wayland->context,
-               wayland->serial, preedit_string, preedit_string);
-}
-
-void
 nimfx_wayland_ic_emit_preedit_changed (NimfxServiceIC    *ic,
                                        const gchar       *preedit_string,
                                        NimfxPreeditAttr **attrs,
@@ -159,113 +187,52 @@ nimfx_wayland_ic_emit_preedit_changed (NimfxServiceIC    *ic,
 
   NimfxWaylandIC *wic = NIMFX_WAYLAND_IC (ic);
 
-  /* Track the engine state even without a context, so it stays current. */
   g_free (wic->preedit_string);
   nimfx_preedit_attr_freev (wic->preedit_attrs);
   wic->preedit_string = g_strdup (preedit_string);
-  wic->preedit_attrs  = attrs ? nimfx_preedit_attrs_copy (attrs) : NULL;
+  wic->preedit_attrs  = nimfx_preedit_attrs_copy (attrs);
   wic->preedit_cursor = cursor_pos;
-
-  nimfx_wayland_ic_send_preedit (wic);
+  wic->is_changed     = TRUE;
 }
 
-static gboolean
-nimfx_wayland_ic_emit_retrieve_surrounding (NimfxServiceIC *ic)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxWayland *wayland = NIMFX_WAYLAND_IC (ic)->wayland;
-  const gchar *text;
-
-  if (wayland == NULL || wayland->surrounding_text == NULL)
-    return FALSE;
-
-  text = wayland->surrounding_text;
-  nimfx_service_ic_set_surrounding (ic, text, -1,
-    g_utf8_pointer_to_offset (text, text + wayland->surrounding_cursor));
-
-  return TRUE;
-}
-
-static gboolean
+static void
 nimfx_wayland_ic_emit_delete_surrounding (NimfxServiceIC *ic,
                                           gint            offset,
                                           gint            n_chars)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
+  g_debug (G_STRLOC ": %s: %d, %d", G_STRFUNC, offset, n_chars);
 
   NimfxWaylandIC *wic = NIMFX_WAYLAND_IC (ic);
-  NimfxWayland   *wayland = wic->wayland;
-  const gchar    *text, *cursor, *start, *end;
-  glong           cursor_index, text_chars;
+  guint32         before, after;
 
-  if (wayland == NULL || wayland->surrounding_text == NULL || n_chars < 0)
-    return FALSE;
-
-  if (nimfx_wayland_ic_v2_ready (wayland))
+  if (!nimfx_wayland_get_delete_lengths (wic->surrounding_text, wic->surrounding_cursor,
+                                         offset, n_chars, &before, &after))
   {
-    uint32_t before_length = 0;
-    uint32_t after_length = 0;
-
-    if (!nimfx_wayland_v2_delete_lengths (wayland->surrounding_text,
-                                          wayland->surrounding_cursor,
-                                          offset, n_chars,
-                                          &before_length, &after_length))
-      return FALSE;
-
-    zwp_input_method_v2_delete_surrounding_text (wayland->input_method_v2,
-                                                 before_length,
-                                                 after_length);
-    nimfx_wayland_ic_queue_v2_preedit (wic);
-    zwp_input_method_v2_commit (wayland->input_method_v2, wayland->serial);
-    g_clear_pointer (&wayland->surrounding_text, g_free);
-    wayland->surrounding_cursor = 0;
-    return TRUE;
+    g_debug ("The text to delete is unknown");
+    return;
   }
 
-  if (wayland->context == NULL)
-    return FALSE;
-
-  text         = wayland->surrounding_text;
-  cursor       = text + wayland->surrounding_cursor;
-  cursor_index = g_utf8_pointer_to_offset (text, cursor);
-  text_chars   = g_utf8_strlen (text, -1);
-
-  if (cursor_index + offset < 0 ||
-      cursor_index + offset + n_chars > text_chars)
-    return FALSE;
-
-  start = g_utf8_offset_to_pointer (text, cursor_index + offset);
-  end   = g_utf8_offset_to_pointer (start, n_chars);
-
-  zwp_input_method_context_v1_delete_surrounding_text (wayland->context,
-                                                       start - cursor,
-                                                       end - start);
-  /* The client applies the deletion with the next commit, which also drops
-   * its preedit, so send the live preedit again. */
-  nimfx_wayland_ic_emit_commit (ic, "");
-  if (wic->preedit_string && *wic->preedit_string)
-    nimfx_wayland_ic_send_preedit (wic);
-
-  return TRUE;
+  wic->delete_before = before;
+  wic->delete_after  = after;
+  wic->is_changed    = TRUE;
+  nimfx_wayland_ic_set_surrounding (wic, NULL, 0);
 }
 
-static const gchar *
-nimfx_wayland_ic_get_service_id (G_GNUC_UNUSED NimfxServiceIC *ic)
+static NimfxPopup *
+nimfx_wayland_ic_get_popup (NimfxServiceIC *ic)
 {
-  return NIMFX_WAYLAND_ID;
-}
+  NimfxWaylandPopup *popup = NIMFX_WAYLAND_IC (ic)->wayland->popup;
 
-void
-nimfx_wayland_ic_emit_preedit_end (G_GNUC_UNUSED NimfxServiceIC *ic)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
+  return popup && nimfx_wayland_popup_is_supported (popup) ? NIMFX_POPUP (popup) : NULL;
 }
 
 static void
-nimfx_wayland_ic_init (G_GNUC_UNUSED NimfxWaylandIC *wic)
+nimfx_wayland_ic_init (NimfxWaylandIC *wic)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
+
+  wic->commit_text    = g_string_new (NULL);
+  wic->preedit_string = g_strdup ("");
 }
 
 static void
@@ -275,9 +242,11 @@ nimfx_wayland_ic_finalize (GObject *object)
 
   NimfxWaylandIC *wic = NIMFX_WAYLAND_IC (object);
 
-  g_clear_weak_pointer (&wic->wayland);
+  g_free (wic->surrounding_text);
+  g_string_free (wic->commit_text, TRUE);
   g_free (wic->preedit_string);
   nimfx_preedit_attr_freev (wic->preedit_attrs);
+
   G_OBJECT_CLASS (nimfx_wayland_ic_parent_class)->finalize (object);
 }
 
@@ -286,18 +255,12 @@ nimfx_wayland_ic_class_init (NimfxWaylandICClass *class)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  GObjectClass        *object_class     = G_OBJECT_CLASS (class);
-  NimfxServiceICClass *service_im_class = NIMFX_SERVICE_IC_CLASS (class);
+  NimfxServiceICClass *ic_class = NIMFX_SERVICE_IC_CLASS (class);
 
-  object_class->finalize = nimfx_wayland_ic_finalize;
+  ic_class->emit_commit             = nimfx_wayland_ic_emit_commit;
+  ic_class->emit_preedit_changed    = nimfx_wayland_ic_emit_preedit_changed;
+  ic_class->emit_delete_surrounding = nimfx_wayland_ic_emit_delete_surrounding;
+  ic_class->get_popup               = nimfx_wayland_ic_get_popup;
 
-  service_im_class->emit_commit          = nimfx_wayland_ic_emit_commit;
-  service_im_class->emit_preedit_start   = nimfx_wayland_ic_emit_preedit_start;
-  service_im_class->emit_preedit_changed = nimfx_wayland_ic_emit_preedit_changed;
-  service_im_class->emit_preedit_end     = nimfx_wayland_ic_emit_preedit_end;
-  service_im_class->emit_retrieve_surrounding =
-    nimfx_wayland_ic_emit_retrieve_surrounding;
-  service_im_class->emit_delete_surrounding =
-    nimfx_wayland_ic_emit_delete_surrounding;
-  service_im_class->get_service_id = nimfx_wayland_ic_get_service_id;
+  G_OBJECT_CLASS (class)->finalize = nimfx_wayland_ic_finalize;
 }

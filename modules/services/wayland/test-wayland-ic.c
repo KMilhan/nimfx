@@ -17,16 +17,16 @@
  * along with this program;  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "nimfx-wayland.h"
+#include "nimfx-test-ic.h"
 #include <string.h>
-#include "nimfx-wayland-helpers.h"
 
 #ifdef HAVE_WAYLAND_SERVER_TESTS
-#include <fcntl.h>
-#include <glib/gstdio.h>
+#include <errno.h>
+#include <linux/input-event-codes.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #include <wayland-server.h>
-#include "nimfx-module-private.h"
-#include "nimfx-server-private.h"
 #include "input-method-unstable-v1-server-protocol.h"
 #include "input-method-unstable-v2-server-protocol.h"
 #include "virtual-keyboard-unstable-v1-server-protocol.h"
@@ -86,19 +86,22 @@ test_v2_surrounding_and_delete (void)
   g_assert_false (nimfx_wayland_surrounding_is_valid (NULL, 0));
 
   /* Cursor at char 2 (byte 4, right after "a한"): delete 1 char before and 1 after. */
-  g_assert_true (nimfx_wayland_v2_delete_lengths (text, 4, -1, 2, &before, &after));
+  g_assert_true (nimfx_wayland_get_delete_lengths (text, 4, -1, 2, &before, &after));
   g_assert_cmpuint (before, ==, 3);
   g_assert_cmpuint (after, ==, 4);
 
   /* Delete strictly before cursor (offset -2, n_chars 2 -> "a한" = 4 bytes). */
-  g_assert_true (nimfx_wayland_v2_delete_lengths (text, 4, -2, 2, &before, &after));
+  g_assert_true (nimfx_wayland_get_delete_lengths (text, 4, -2, 2, &before, &after));
   g_assert_cmpuint (before, ==, 4);
   g_assert_cmpuint (after, ==, 0);
 
-  /* Disjoint ranges that do not touch the cursor are rejected by v2 semantics. */
-  g_assert_false (nimfx_wayland_v2_delete_lengths (text, 4, 1, 1, &before, &after));
-  g_assert_false (nimfx_wayland_v2_delete_lengths (text, 4, -2, 1, &before, &after));
-  g_assert_false (nimfx_wayland_v2_delete_lengths (text, 4, -3, 3, &before, &after));
+  /* The protocols cannot delete ranges that do not touch the cursor. */
+  g_assert_false (nimfx_wayland_get_delete_lengths (text, 4, 1, 1, &before, &after));
+  g_assert_false (nimfx_wayland_get_delete_lengths (text, 4, -2, 1, &before, &after));
+  g_assert_false (nimfx_wayland_get_delete_lengths (text, 4, -3, 3, &before, &after));
+
+  /* The program does not tell its text. */
+  g_assert_false (nimfx_wayland_get_delete_lengths (NULL, 0, -1, 1, &before, &after));
 }
 
 static void
@@ -161,6 +164,7 @@ test_xkb_locked_modifiers (void)
 }
 
 #ifdef HAVE_WAYLAND_SERVER_TESTS
+/* A compositor that runs in its own thread. Only that thread uses the resources. */
 typedef struct
 {
   struct wl_display  *display;
@@ -170,6 +174,10 @@ typedef struct
   struct wl_resource *vk_resource;
   struct wl_resource *keyboard_resource;  /* of input-method-v1 */
   struct wl_resource *context_resource;   /* of input-method-v1 */
+  struct wl_resource *pointer_resource;
+  struct wl_resource *output_resource;
+  struct wl_resource *popup_surface;      /* The wl_surface of the popup */
+  gboolean            ignores_popup;      /* Like Sway before 1.10 */
   gint                stop;
   gint                got_im;
   gint                got_grab;
@@ -179,12 +187,12 @@ typedef struct
   GAsyncQueue        *calls;  /* functions to run in the compositor thread */
   GMutex              lock;
   GPtrArray          *log;    /* requests from the input method, in order */
-} MockV2Compositor;
+} MockCompositor;
 
-typedef void (* MockCall) (MockV2Compositor *comp);
+typedef void (* MockCall) (MockCompositor *comp);
 
 static void
-mock_log (MockV2Compositor *comp, const gchar *format, ...)
+mock_log (MockCompositor *comp, const gchar *format, ...)
 {
   va_list args;
 
@@ -196,16 +204,221 @@ mock_log (MockV2Compositor *comp, const gchar *format, ...)
 }
 
 static void
+mock_destroy (G_GNUC_UNUSED struct wl_client *client,
+              struct wl_resource             *resource)
+{
+  wl_resource_destroy (resource);
+}
+
+/* wl_compositor and wl_surface */
+typedef struct
+{
+  MockCompositor     *comp;
+  struct wl_resource *buffer;
+  struct wl_resource *frame; /* The callback for the next picture */
+  gint                scale;
+} MockSurface;
+
+static void
+mock_surface_attach (G_GNUC_UNUSED struct wl_client *client,
+                     struct wl_resource             *resource,
+                     struct wl_resource             *buffer,
+                     G_GNUC_UNUSED int32_t           x,
+                     G_GNUC_UNUSED int32_t           y)
+{
+  ((MockSurface *) wl_resource_get_user_data (resource))->buffer = buffer;
+}
+
+static void
+mock_surface_damage (G_GNUC_UNUSED struct wl_client   *client,
+                     G_GNUC_UNUSED struct wl_resource *resource,
+                     G_GNUC_UNUSED int32_t             x,
+                     G_GNUC_UNUSED int32_t             y,
+                     G_GNUC_UNUSED int32_t             width,
+                     G_GNUC_UNUSED int32_t             height)
+{
+}
+
+static void
+mock_surface_frame (struct wl_client   *client,
+                    struct wl_resource *resource,
+                    uint32_t            id)
+{
+  ((MockSurface *) wl_resource_get_user_data (resource))->frame =
+    wl_resource_create (client, &wl_callback_interface, 1, id);
+}
+
+static void
+mock_surface_set_buffer_scale (G_GNUC_UNUSED struct wl_client *client,
+                               struct wl_resource             *resource,
+                               int32_t                         scale)
+{
+  ((MockSurface *) wl_resource_get_user_data (resource))->scale = scale;
+}
+
+/* Says how large the picture is, and whether something is drawn on it. */
+static void
+mock_surface_commit (G_GNUC_UNUSED struct wl_client *client,
+                     struct wl_resource             *resource)
+{
+  MockSurface          *surface = wl_resource_get_user_data (resource);
+  struct wl_shm_buffer *buffer  = surface->buffer ? wl_shm_buffer_get (surface->buffer) : NULL;
+
+  if (buffer == NULL || resource != surface->comp->popup_surface)
+    return;
+
+  gint     width   = wl_shm_buffer_get_width (buffer);
+  gint     height  = wl_shm_buffer_get_height (buffer);
+  gint     n_dark  = 0;
+
+  wl_shm_buffer_begin_access (buffer);
+  const guint32 *pixels = wl_shm_buffer_get_data (buffer);
+
+  for (gint i = 0; i < width * height; i++)
+    n_dark += (pixels[i] & 0xff) < 0x60;
+  wl_shm_buffer_end_access (buffer);
+  wl_buffer_send_release (surface->buffer);
+  surface->buffer = NULL;
+
+  if (surface->frame && !surface->comp->ignores_popup)
+  {
+    wl_callback_send_done (surface->frame, 0);
+    g_clear_pointer (&surface->frame, wl_resource_destroy);
+  }
+
+  mock_log (surface->comp, "popup %dx%d scale %d%s", width, height, surface->scale,
+            n_dark > 20 ? "" : " empty");
+}
+
+static const struct wl_surface_interface mock_surface_iface = {
+  .destroy          = mock_destroy,
+  .attach           = mock_surface_attach,
+  .damage           = mock_surface_damage,
+  .frame            = mock_surface_frame,
+  .commit           = mock_surface_commit,
+  .set_buffer_scale = mock_surface_set_buffer_scale,
+};
+
+static void
+mock_surface_destroyed (struct wl_resource *resource)
+{
+  MockSurface *surface = wl_resource_get_user_data (resource);
+
+  if (surface->comp->popup_surface == resource)
+  {
+    surface->comp->popup_surface = NULL;
+    mock_log (surface->comp, "popup gone");
+  }
+  g_clear_pointer (&surface->frame, wl_resource_destroy);
+  g_free (surface);
+}
+
+static void
+mock_create_surface (struct wl_client   *client,
+                     struct wl_resource *resource,
+                     uint32_t            id)
+{
+  MockSurface        *surface = g_new0 (MockSurface, 1);
+  struct wl_resource *res     = wl_resource_create (client, &wl_surface_interface,
+                                                    wl_resource_get_version (resource), id);
+
+  surface->comp  = wl_resource_get_user_data (resource);
+  surface->scale = 1;
+  wl_resource_set_implementation (res, &mock_surface_iface, surface, mock_surface_destroyed);
+}
+
+static const struct wl_compositor_interface mock_compositor_iface = {
+  .create_surface = mock_create_surface,
+};
+
+static void
+bind_compositor (struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+  struct wl_resource *res = wl_resource_create (client, &wl_compositor_interface, version, id);
+  wl_resource_set_implementation (res, &mock_compositor_iface, data, NULL);
+}
+
+static void
+bind_output (struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+  struct wl_resource *res = wl_resource_create (client, &wl_output_interface, version, id);
+  wl_resource_set_implementation (res, NULL, data, NULL);
+  ((MockCompositor *) data)->output_resource = res;
+  wl_output_send_scale (res, 2);
+  wl_output_send_done (res);
+}
+
+/* wl_seat with a pointer */
+static void
+mock_pointer_set_cursor (G_GNUC_UNUSED struct wl_client   *client,
+                         struct wl_resource               *resource,
+                         G_GNUC_UNUSED uint32_t            serial,
+                         G_GNUC_UNUSED struct wl_resource *surface,
+                         G_GNUC_UNUSED int32_t             hotspot_x,
+                         G_GNUC_UNUSED int32_t             hotspot_y)
+{
+  mock_log (wl_resource_get_user_data (resource), "pointer image");
+}
+
+static const struct wl_pointer_interface mock_pointer_iface = {
+  .set_cursor = mock_pointer_set_cursor,
+};
+
+static void
+mock_pointer_destroyed (struct wl_resource *resource)
+{
+  MockCompositor *comp = wl_resource_get_user_data (resource);
+
+  if (comp->pointer_resource == resource)
+    comp->pointer_resource = NULL;
+}
+
+static void
+mock_seat_get_pointer (struct wl_client   *client,
+                       struct wl_resource *resource,
+                       uint32_t            id)
+{
+  MockCompositor     *comp = wl_resource_get_user_data (resource);
+  struct wl_resource *res  = wl_resource_create (client, &wl_pointer_interface,
+                                                 wl_resource_get_version (resource), id);
+
+  wl_resource_set_implementation (res, &mock_pointer_iface, comp, mock_pointer_destroyed);
+  comp->pointer_resource = res;
+}
+
+static const struct wl_seat_interface mock_seat_iface = {
+  .get_pointer = mock_seat_get_pointer,
+};
+
+static void
+bind_seat (struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+  struct wl_resource *res = wl_resource_create (client, &wl_seat_interface, version, id);
+  wl_resource_set_implementation (res, &mock_seat_iface, data, NULL);
+  wl_seat_send_capabilities (res, WL_SEAT_CAPABILITY_POINTER);
+}
+
+/* virtual-keyboard-v1 */
+static void
 mock_vk_keymap (G_GNUC_UNUSED struct wl_client   *client,
                 struct wl_resource               *resource,
                 G_GNUC_UNUSED uint32_t            format,
                 int32_t                           fd,
                 G_GNUC_UNUSED uint32_t            size)
 {
-  MockV2Compositor *comp = wl_resource_get_user_data (resource);
+  MockCompositor *comp = wl_resource_get_user_data (resource);
   if (fd >= 0)
     close (fd);
   g_atomic_int_inc (&comp->got_vk_keymap);
+}
+
+static const gchar *
+get_state_name (uint32_t state)
+{
+  static const gchar *names[] = { "up", "down", "repeat" };
+
+  g_assert_cmpuint (state, <, G_N_ELEMENTS (names));
+  return names[state];
 }
 
 static void
@@ -215,32 +428,25 @@ mock_vk_key (G_GNUC_UNUSED struct wl_client   *client,
              uint32_t                          key,
              uint32_t                          state)
 {
-  mock_log (wl_resource_get_user_data (resource), "key %u %s", key,
-            state == WL_KEYBOARD_KEY_STATE_RELEASED ? "up" : "down");
+  mock_log (wl_resource_get_user_data (resource), "key %u %s", key, get_state_name (state));
 }
 
 static void
 mock_vk_modifiers (G_GNUC_UNUSED struct wl_client   *client,
-                   G_GNUC_UNUSED struct wl_resource *resource,
-                   G_GNUC_UNUSED uint32_t            mods_depressed,
+                   struct wl_resource               *resource,
+                   uint32_t                          mods_depressed,
                    G_GNUC_UNUSED uint32_t            mods_latched,
                    G_GNUC_UNUSED uint32_t            mods_locked,
                    G_GNUC_UNUSED uint32_t            group)
 {
-}
-
-static void
-mock_vk_destroy (G_GNUC_UNUSED struct wl_client *client,
-                 struct wl_resource             *resource)
-{
-  wl_resource_destroy (resource);
+  mock_log (wl_resource_get_user_data (resource), "modifiers %u", mods_depressed);
 }
 
 static const struct zwp_virtual_keyboard_v1_interface mock_vk_iface = {
   .keymap    = mock_vk_keymap,
   .key       = mock_vk_key,
   .modifiers = mock_vk_modifiers,
-  .destroy   = mock_vk_destroy,
+  .destroy   = mock_destroy,
 };
 
 static void
@@ -249,7 +455,7 @@ mock_vk_manager_create (struct wl_client   *client,
                         G_GNUC_UNUSED struct wl_resource *seat,
                         uint32_t            id)
 {
-  MockV2Compositor *comp = wl_resource_get_user_data (resource);
+  MockCompositor *comp = wl_resource_get_user_data (resource);
   struct wl_resource *vk = wl_resource_create (client,
                                                &zwp_virtual_keyboard_v1_interface,
                                                1, id);
@@ -263,10 +469,20 @@ static const struct zwp_virtual_keyboard_manager_v1_interface mock_vk_manager_if
 };
 
 static void
+bind_vk_manager_v1 (struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+  struct wl_resource *res = wl_resource_create (client,
+                                                &zwp_virtual_keyboard_manager_v1_interface,
+                                                version, id);
+  wl_resource_set_implementation (res, &mock_vk_manager_iface, data, NULL);
+}
+
+/* input-method-v2 */
+static void
 mock_grab_release (G_GNUC_UNUSED struct wl_client *client,
                    struct wl_resource             *resource)
 {
-  MockV2Compositor *comp = wl_resource_get_user_data (resource);
+  MockCompositor *comp = wl_resource_get_user_data (resource);
 
   mock_log (comp, "ungrab");
   comp->grab_resource = NULL;
@@ -289,18 +505,20 @@ static void
 mock_im_set_preedit_string (G_GNUC_UNUSED struct wl_client   *client,
                             struct wl_resource               *resource,
                             const char                       *text,
-                            G_GNUC_UNUSED int32_t             cursor_begin,
-                            G_GNUC_UNUSED int32_t             cursor_end)
+                            int32_t                           cursor_begin,
+                            int32_t                           cursor_end)
 {
+  g_assert_cmpint (cursor_begin, ==, cursor_end);
   mock_log (wl_resource_get_user_data (resource), "preedit %s", text);
 }
 
 static void
 mock_im_delete_surrounding (G_GNUC_UNUSED struct wl_client   *client,
-                            G_GNUC_UNUSED struct wl_resource *resource,
-                            G_GNUC_UNUSED uint32_t            before_length,
-                            G_GNUC_UNUSED uint32_t            after_length)
+                            struct wl_resource               *resource,
+                            uint32_t                          before_length,
+                            uint32_t                          after_length)
 {
+  mock_log (wl_resource_get_user_data (resource), "delete %u %u", before_length, after_length);
 }
 
 static void
@@ -311,12 +529,22 @@ mock_im_commit (G_GNUC_UNUSED struct wl_client   *client,
   mock_log (wl_resource_get_user_data (resource), "commit");
 }
 
+static const struct zwp_input_popup_surface_v2_interface mock_popup_iface = {
+  .destroy = mock_destroy,
+};
+
 static void
-mock_im_get_popup (G_GNUC_UNUSED struct wl_client   *client,
-                   G_GNUC_UNUSED struct wl_resource *resource,
-                   G_GNUC_UNUSED uint32_t            id,
-                   G_GNUC_UNUSED struct wl_resource *surface)
+mock_im_get_popup (struct wl_client   *client,
+                   struct wl_resource *resource,
+                   uint32_t            id,
+                   struct wl_resource *surface)
 {
+  MockCompositor     *comp = wl_resource_get_user_data (resource);
+  struct wl_resource *res  = wl_resource_create (client, &zwp_input_popup_surface_v2_interface,
+                                                 1, id);
+
+  wl_resource_set_implementation (res, &mock_popup_iface, comp, NULL);
+  comp->popup_surface = surface;
 }
 
 static int
@@ -347,7 +575,7 @@ mock_im_grab_keyboard (struct wl_client   *client,
                        struct wl_resource *resource,
                        uint32_t            keyboard_id)
 {
-  MockV2Compositor *comp = wl_resource_get_user_data (resource);
+  MockCompositor *comp = wl_resource_get_user_data (resource);
   struct wl_resource *grab = wl_resource_create (client,
                                                  &zwp_input_method_keyboard_grab_v2_interface,
                                                  1, keyboard_id);
@@ -364,13 +592,6 @@ mock_im_grab_keyboard (struct wl_client   *client,
   close (fd);
 }
 
-static void
-mock_im_destroy (G_GNUC_UNUSED struct wl_client *client,
-                 struct wl_resource             *resource)
-{
-  wl_resource_destroy (resource);
-}
-
 static const struct zwp_input_method_v2_interface mock_im_iface = {
   .commit_string           = mock_im_commit_string,
   .set_preedit_string      = mock_im_set_preedit_string,
@@ -378,7 +599,7 @@ static const struct zwp_input_method_v2_interface mock_im_iface = {
   .commit                  = mock_im_commit,
   .get_input_popup_surface = mock_im_get_popup,
   .grab_keyboard           = mock_im_grab_keyboard,
-  .destroy                 = mock_im_destroy,
+  .destroy                 = mock_destroy,
 };
 
 static void
@@ -387,7 +608,7 @@ mock_im_manager_get_im (struct wl_client   *client,
                         G_GNUC_UNUSED struct wl_resource *seat,
                         uint32_t            id)
 {
-  MockV2Compositor *comp = wl_resource_get_user_data (resource);
+  MockCompositor *comp = wl_resource_get_user_data (resource);
   struct wl_resource *im = wl_resource_create (client,
                                                &zwp_input_method_v2_interface,
                                                1, id);
@@ -400,42 +621,18 @@ mock_im_manager_get_im (struct wl_client   *client,
   zwp_input_method_v2_send_done (im);
 }
 
-static void
-mock_im_manager_destroy (G_GNUC_UNUSED struct wl_client *client,
-                         struct wl_resource             *resource)
-{
-  wl_resource_destroy (resource);
-}
-
 static const struct zwp_input_method_manager_v2_interface mock_im_manager_iface = {
   .get_input_method = mock_im_manager_get_im,
-  .destroy          = mock_im_manager_destroy,
+  .destroy          = mock_destroy,
 };
-
-static void
-bind_seat (struct wl_client *client, void *data, uint32_t version, uint32_t id)
-{
-  struct wl_resource *res = wl_resource_create (client, &wl_seat_interface,
-                                                MIN (version, 1), id);
-  wl_resource_set_implementation (res, NULL, data, NULL);
-}
 
 static void
 bind_im_manager_v2 (struct wl_client *client, void *data, uint32_t version, uint32_t id)
 {
   struct wl_resource *res = wl_resource_create (client,
                                                 &zwp_input_method_manager_v2_interface,
-                                                MIN (version, 1), id);
+                                                version, id);
   wl_resource_set_implementation (res, &mock_im_manager_iface, data, NULL);
-}
-
-static void
-bind_vk_manager_v1 (struct wl_client *client, void *data, uint32_t version, uint32_t id)
-{
-  struct wl_resource *res = wl_resource_create (client,
-                                                &zwp_virtual_keyboard_manager_v1_interface,
-                                                MIN (version, 1), id);
-  wl_resource_set_implementation (res, &mock_vk_manager_iface, data, NULL);
 }
 
 /* input-method-v1 as KWin implements it */
@@ -475,20 +672,22 @@ mock_context_preedit_cursor (G_GNUC_UNUSED struct wl_client   *client,
 }
 
 static void
-mock_keyboard_release (G_GNUC_UNUSED struct wl_client *client,
-                       struct wl_resource             *resource)
+mock_context_delete_surrounding (G_GNUC_UNUSED struct wl_client   *client,
+                                 struct wl_resource               *resource,
+                                 int32_t                           index,
+                                 uint32_t                          length)
 {
-  wl_resource_destroy (resource);
+  mock_log (wl_resource_get_user_data (resource), "delete %d %u", index, length);
 }
 
 static const struct wl_keyboard_interface mock_keyboard_iface = {
-  .release = mock_keyboard_release,
+  .release = mock_destroy,
 };
 
 static void
 mock_keyboard_destroyed (struct wl_resource *resource)
 {
-  MockV2Compositor *comp = wl_resource_get_user_data (resource);
+  MockCompositor *comp = wl_resource_get_user_data (resource);
 
   if (comp->keyboard_resource == resource)
     comp->keyboard_resource = NULL;
@@ -499,7 +698,7 @@ mock_context_grab_keyboard (struct wl_client   *client,
                             struct wl_resource *resource,
                             uint32_t            id)
 {
-  MockV2Compositor *comp = wl_resource_get_user_data (resource);
+  MockCompositor *comp = wl_resource_get_user_data (resource);
   /* KWin ignores that the client expects version 1 here. */
   struct wl_resource *keyboard = wl_resource_create (client,
                                                      &wl_keyboard_interface,
@@ -524,57 +723,125 @@ mock_context_key (G_GNUC_UNUSED struct wl_client   *client,
                   uint32_t                          key,
                   uint32_t                          state)
 {
-  static const gchar *names[] = { "up", "down", "repeat" };
-
-  g_assert_cmpuint (state, <, G_N_ELEMENTS (names));
-  mock_log (wl_resource_get_user_data (resource), "key %u %s", key, names[state]);
+  mock_log (wl_resource_get_user_data (resource), "key %u %s", key, get_state_name (state));
 }
 
 static void
-mock_context_destroy (G_GNUC_UNUSED struct wl_client *client,
-                      struct wl_resource             *resource)
+mock_context_modifiers (G_GNUC_UNUSED struct wl_client   *client,
+                        struct wl_resource               *resource,
+                        G_GNUC_UNUSED uint32_t            serial,
+                        uint32_t                          mods_depressed,
+                        G_GNUC_UNUSED uint32_t            mods_latched,
+                        G_GNUC_UNUSED uint32_t            mods_locked,
+                        G_GNUC_UNUSED uint32_t            group)
 {
-  wl_resource_destroy (resource);
+  mock_log (wl_resource_get_user_data (resource), "modifiers %u", mods_depressed);
 }
 
 static const struct zwp_input_method_context_v1_interface mock_context_iface = {
-  .destroy         = mock_context_destroy,
-  .commit_string   = mock_context_commit_string,
-  .preedit_string  = mock_context_preedit_string,
-  .preedit_styling = mock_context_preedit_styling,
-  .preedit_cursor  = mock_context_preedit_cursor,
-  .grab_keyboard   = mock_context_grab_keyboard,
-  .key             = mock_context_key,
+  .destroy                 = mock_destroy,
+  .commit_string           = mock_context_commit_string,
+  .preedit_string          = mock_context_preedit_string,
+  .preedit_styling         = mock_context_preedit_styling,
+  .preedit_cursor          = mock_context_preedit_cursor,
+  .delete_surrounding_text = mock_context_delete_surrounding,
+  .grab_keyboard           = mock_context_grab_keyboard,
+  .key                     = mock_context_key,
+  .modifiers               = mock_context_modifiers,
 };
+
+static void
+mock_context_destroyed (struct wl_resource *resource)
+{
+  MockCompositor *comp = wl_resource_get_user_data (resource);
+
+  if (comp->context_resource == resource)
+    comp->context_resource = NULL;
+}
+
+static void
+activate_v1 (MockCompositor *comp)
+{
+  struct wl_client *client = wl_resource_get_client (comp->im_resource);
+
+  comp->context_resource = wl_resource_create (client, &zwp_input_method_context_v1_interface,
+                                               1, 0);
+  wl_resource_set_implementation (comp->context_resource, &mock_context_iface, comp,
+                                  mock_context_destroyed);
+  zwp_input_method_v1_send_activate (comp->im_resource, comp->context_resource);
+}
 
 static void
 bind_im_v1 (struct wl_client *client, void *data, G_GNUC_UNUSED uint32_t version, uint32_t id)
 {
-  struct wl_resource *im = wl_resource_create (client,
-                                               &zwp_input_method_v1_interface,
-                                               1, id);
-  struct wl_resource *context = wl_resource_create (client,
-                                                    &zwp_input_method_context_v1_interface,
-                                                    1, 0);
+  MockCompositor *comp = data;
 
-  wl_resource_set_implementation (im, NULL, data, NULL);
-  wl_resource_set_implementation (context, &mock_context_iface, data, NULL);
-  ((MockV2Compositor *) data)->context_resource = context;
-  zwp_input_method_v1_send_activate (im, context);
+  comp->im_resource = wl_resource_create (client, &zwp_input_method_v1_interface, 1, id);
+  wl_resource_set_implementation (comp->im_resource, NULL, comp, NULL);
+  activate_v1 (comp);
+}
+
+/* input-panel-v1 */
+static void
+mock_panel_set_toplevel (G_GNUC_UNUSED struct wl_client   *client,
+                         G_GNUC_UNUSED struct wl_resource *resource,
+                         G_GNUC_UNUSED struct wl_resource *output,
+                         G_GNUC_UNUSED uint32_t            position)
+{
+  g_assert_not_reached ();
 }
 
 static void
-switch_to_v1 (MockV2Compositor *comp)
+mock_panel_set_overlay (G_GNUC_UNUSED struct wl_client *client,
+                        struct wl_resource             *resource)
+{
+  mock_log (wl_resource_get_user_data (resource), "overlay");
+}
+
+static const struct zwp_input_panel_surface_v1_interface mock_panel_surface_iface = {
+  .set_toplevel      = mock_panel_set_toplevel,
+  .set_overlay_panel = mock_panel_set_overlay,
+};
+
+static void
+mock_panel_get_surface (struct wl_client   *client,
+                        struct wl_resource *resource,
+                        uint32_t            id,
+                        struct wl_resource *surface)
+{
+  MockCompositor     *comp = wl_resource_get_user_data (resource);
+  struct wl_resource *res  = wl_resource_create (client, &zwp_input_panel_surface_v1_interface,
+                                                 1, id);
+
+  wl_resource_set_implementation (res, &mock_panel_surface_iface, comp, NULL);
+  comp->popup_surface = surface;
+}
+
+static const struct zwp_input_panel_v1_interface mock_panel_iface = {
+  .get_input_panel_surface = mock_panel_get_surface,
+};
+
+static void
+bind_panel_v1 (struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+  struct wl_resource *res = wl_resource_create (client, &zwp_input_panel_v1_interface,
+                                                version, id);
+  wl_resource_set_implementation (res, &mock_panel_iface, data, NULL);
+}
+
+static void
+switch_to_v1 (MockCompositor *comp)
 {
   wl_global_destroy (comp->im_global);
   comp->im_global = wl_global_create (comp->display, &zwp_input_method_v1_interface,
                                       1, comp, bind_im_v1);
+  wl_global_create (comp->display, &zwp_input_panel_v1_interface, 1, comp, bind_panel_v1);
 }
 
 static gpointer
-serve_v2 (gpointer data)
+serve (gpointer data)
 {
-  MockV2Compositor *comp = data;
+  MockCompositor *comp = data;
   struct wl_event_loop *loop = wl_display_get_event_loop (comp->display);
 
   while (!g_atomic_int_get (&comp->stop))
@@ -590,13 +857,16 @@ serve_v2 (gpointer data)
   return NULL;
 }
 
-/* Composes one jamo per "z" like a Hangul engine and leaves other keys alone. */
+/* Composes one jamo per "z" like a Hangul engine and leaves other keys alone. It
+ * shows candidates for F8. */
 typedef struct
 {
   NimfxEngine parent_instance;
-  const gchar *id;
   gboolean    composing;
   gboolean    consume_releases;
+  gboolean    is_slow;  /* The test decides when it answers. */
+  gboolean    is_waiting;
+  NimfxEvent  event;
 } TestEngine;
 
 typedef struct
@@ -609,69 +879,126 @@ G_DEFINE_TYPE (TestEngine, test_engine, NIMFX_TYPE_ENGINE)
 
 #define TEST_KEY_BACKSPACE 14
 #define TEST_KEY_ENTER     28
+#define TEST_KEY_A         30
+#define TEST_KEY_SHIFT     42
 #define TEST_KEY_Z         44
+#define TEST_KEY_SPACE     57
+#define TEST_KEY_F7        65
+#define TEST_KEY_F8        66
 #define TEST_KEY_F9        67
 #define TEST_KEY_F10       68
 #define TEST_KEY_HANGUL    122  /* a default hotkey */
 
 static void
-test_engine_set_composing (TestEngine     *self,
-                           NimfxServiceIC *ic,
-                           gboolean        composing)
+test_engine_set_composing (TestEngine *self,
+                           gboolean    composing)
 {
-  NimfxPreeditAttr *attrs[] = { NULL };
-
   self->composing = composing;
-  nimfx_engine_emit_preedit_changed (NIMFX_ENGINE (self), ic,
-                                     composing ? "ㅋ" : "", attrs,
-                                     composing ? 1 : 0);
+  nimfx_engine_set_preedit (NIMFX_ENGINE (self), composing ? "ㅋ" : "", NULL,
+                            composing ? 1 : 0);
 }
 
 static void
-test_engine_reset (NimfxEngine    *engine,
-                   NimfxServiceIC *ic)
+test_engine_commit (TestEngine *self)
+{
+  if (self->composing)
+    nimfx_engine_commit (NIMFX_ENGINE (self), "ㅋ");
+}
+
+static void
+test_engine_reset (NimfxEngine *engine)
 {
   TestEngine *self = (TestEngine *) engine;
 
-  if (!self->composing)
-    return;
+  self->is_waiting = FALSE;
+  test_engine_commit (self);
+  test_engine_set_composing (self, FALSE);
+  nimfx_candidates_clear (nimfx_engine_get_candidates (engine));
+}
 
-  nimfx_engine_emit_commit (engine, ic, "ㅋ");
-  test_engine_set_composing (self, ic, FALSE);
+static void
+show_page (NimfxEngine *engine,
+           guint        page)
+{
+  NimfxCandidates *candidates = nimfx_engine_get_candidates (engine);
+
+  nimfx_candidates_clear (candidates);
+  nimfx_candidates_append (candidates, page == 1 ? "가나" : "다라", "comment");
+  nimfx_candidates_append (candidates, "마바", NULL);
+  nimfx_candidates_select (candidates, 0);
+  nimfx_candidates_set_page (candidates, page, 2, 3);
 }
 
 static gboolean
-test_engine_filter_event (NimfxEngine    *engine,
-                          NimfxServiceIC *ic,
-                          NimfxEvent     *event)
+test_engine_process (TestEngine       *self,
+                     const NimfxEvent *event)
 {
-  TestEngine *self = (TestEngine *) engine;
+  NimfxEngine *engine = NIMFX_ENGINE (self);
+  gint         cursor;
 
   if (event->key.type == NIMFX_EVENT_KEY_RELEASE)
     return self->consume_releases;
 
-  if (event->key.hardware_keycode == TEST_KEY_Z + 8)
+  switch (event->key.hardware_keycode - 8)
   {
-    if (self->composing)
-      nimfx_engine_emit_commit (engine, ic, "ㅋ");
-    test_engine_set_composing (self, ic, TRUE);
-    return TRUE;
+    case TEST_KEY_Z:
+      test_engine_commit (self);
+      test_engine_set_composing (self, TRUE);
+      return TRUE;
+    case TEST_KEY_F7:
+      /* Replaces the character before the cursor. */
+      if (nimfx_engine_get_surrounding (engine, &cursor) == NULL)
+        return FALSE;
+      nimfx_engine_delete_surrounding (engine, -1, 1);
+      nimfx_engine_commit (engine, "漢");
+      return TRUE;
+    case TEST_KEY_F8:
+      show_page (engine, 1);
+      return TRUE;
+    case TEST_KEY_BACKSPACE:
+      if (self->composing)
+      {
+        test_engine_set_composing (self, FALSE);
+        return TRUE;
+      }
+      break;
+    default:
+      break;
   }
 
-  if (event->key.hardware_keycode == TEST_KEY_BACKSPACE + 8 && self->composing)
-  {
-    test_engine_set_composing (self, ic, FALSE);
-    return TRUE;
-  }
-
-  test_engine_reset (engine, ic);
+  if (event->key.hardware_keycode != TEST_KEY_SHIFT + 8)
+    test_engine_reset (engine);
   return FALSE;
 }
 
-static const gchar *
-test_engine_get_id (NimfxEngine *engine)
+static NimfxEventResult
+test_engine_filter_event (NimfxEngine      *engine,
+                          const NimfxEvent *event)
 {
-  return ((TestEngine *) engine)->id;
+  TestEngine *self = (TestEngine *) engine;
+
+  if (!self->is_slow)
+    return test_engine_process (self, event) ? NIMFX_EVENT_HANDLED : NIMFX_EVENT_NOT_HANDLED;
+
+  self->is_waiting = TRUE;
+  self->event      = *event;
+  return NIMFX_EVENT_PENDING;
+}
+
+static gboolean
+test_engine_needs_surrounding (G_GNUC_UNUSED NimfxEngine *engine,
+                               const NimfxEvent          *event)
+{
+  return event->key.hardware_keycode == TEST_KEY_F7 + 8;
+}
+
+static void
+test_engine_select_candidate (NimfxEngine *engine,
+                              guint        index)
+{
+  nimfx_engine_commit (engine, nimfx_candidates_get_text (nimfx_engine_get_candidates (engine),
+                                                          index));
+  nimfx_candidates_clear (nimfx_engine_get_candidates (engine));
 }
 
 static const gchar *
@@ -681,10 +1008,8 @@ test_engine_get_icon_name (G_GNUC_UNUSED NimfxEngine *engine)
 }
 
 static void
-test_engine_init (TestEngine *self)
+test_engine_init (G_GNUC_UNUSED TestEngine *self)
 {
-  /* The default value of the default-engine setting. */
-  self->id = "nimfx-system-keyboard";
 }
 
 static void
@@ -692,45 +1017,16 @@ test_engine_class_init (TestEngineClass *klass)
 {
   NimfxEngineClass *engine_class = NIMFX_ENGINE_CLASS (klass);
 
-  engine_class->filter_event  = test_engine_filter_event;
-  engine_class->reset         = test_engine_reset;
-  engine_class->get_id        = test_engine_get_id;
-  engine_class->get_icon_name = test_engine_get_icon_name;
+  engine_class->filter_event      = test_engine_filter_event;
+  engine_class->needs_surrounding = test_engine_needs_surrounding;
+  engine_class->reset             = test_engine_reset;
+  engine_class->select_candidate  = test_engine_select_candidate;
+  engine_class->go_to_page        = show_page;
+  engine_class->get_icon_name     = test_engine_get_icon_name;
 }
 
-/* A context of another program */
-typedef struct
-{
-  NimfxServiceIC parent_instance;
-} TestIC;
-
-typedef struct
-{
-  NimfxServiceICClass parent_class;
-} TestICClass;
-
-static GType test_ic_get_type (void);
-G_DEFINE_TYPE (TestIC, test_ic, NIMFX_TYPE_SERVICE_IC)
-
-static const gchar *
-test_ic_get_service_id (G_GNUC_UNUSED NimfxServiceIC *ic)
-{
-  return "test-service";
-}
-
-static void
-test_ic_init (G_GNUC_UNUSED TestIC *self)
-{
-}
-
-static void
-test_ic_class_init (TestICClass *klass)
-{
-  NIMFX_SERVICE_IC_CLASS (klass)->get_service_id = test_ic_get_service_id;
-}
-
-/* One daemon session shared by the v2 tests, since the module can register its
- * type only once in a process. */
+/* One daemon session shared by all tests, since the module can register its type
+ * only once in a process. */
 static struct
 {
   gboolean          started;
@@ -738,12 +1034,24 @@ static struct
   gchar            *schema_dir;
   NimfxServer      *server;
   NimfxService     *service;
-  TestEngine       *engine;
   gchar            *tray_icon;
   guint             tray_changes;
-  MockV2Compositor  comp;
+  MockCompositor    comp;
   GThread          *thread;
-} v2;
+} session;
+
+/* The context and the engine of the text input that has the focus */
+static NimfxServiceIC *
+get_ic (void)
+{
+  return NIMFX_SERVICE_IC (NIMFX_WAYLAND (session.service)->wic);
+}
+
+static TestEngine *
+get_engine (void)
+{
+  return (TestEngine *) nimfx_service_ic_get_engine (get_ic ());
+}
 
 static void
 pump (guint milliseconds)
@@ -761,7 +1069,7 @@ pump (guint milliseconds)
 static void
 on_compositor (MockCall call)
 {
-  g_async_queue_push (v2.comp.calls, (gpointer) call);
+  g_async_queue_push (session.comp.calls, (gpointer) call);
 }
 
 static guint
@@ -769,10 +1077,10 @@ count_logged (const gchar *entry)
 {
   guint count = 0;
 
-  g_mutex_lock (&v2.comp.lock);
-  for (guint i = 0; i < v2.comp.log->len; i++)
-    count += g_str_equal (g_ptr_array_index (v2.comp.log, i), entry);
-  g_mutex_unlock (&v2.comp.lock);
+  g_mutex_lock (&session.comp.lock);
+  for (guint i = 0; i < session.comp.log->len; i++)
+    count += g_str_equal (g_ptr_array_index (session.comp.log, i), entry);
+  g_mutex_unlock (&session.comp.lock);
 
   return count;
 }
@@ -787,22 +1095,72 @@ wait_logged (const gchar *entry,
   return count_logged (entry) >= count;
 }
 
+/* Counts what the program got. Texts that come at the same time are sent together. */
+static guint
+count_committed (void)
+{
+  guint count = 0;
+
+  g_mutex_lock (&session.comp.lock);
+  for (guint i = 0; i < session.comp.log->len; i++)
+  {
+    const gchar *entry = g_ptr_array_index (session.comp.log, i);
+
+    if (g_str_has_prefix (entry, "text "))
+      count += g_utf8_strlen (entry, -1) - strlen ("text ");
+  }
+  g_mutex_unlock (&session.comp.lock);
+
+  return count;
+}
+
 static gchar *
 steal_log (void)
 {
   gchar *joined;
 
-  g_mutex_lock (&v2.comp.lock);
-  g_ptr_array_add (v2.comp.log, NULL);
-  joined = g_strjoinv (", ", (gchar **) v2.comp.log->pdata);
-  g_ptr_array_set_size (v2.comp.log, 0);
-  g_mutex_unlock (&v2.comp.lock);
+  g_mutex_lock (&session.comp.lock);
+  g_ptr_array_add (session.comp.log, NULL);
+  joined = g_strjoinv (", ", (gchar **) session.comp.log->pdata);
+  g_ptr_array_set_size (session.comp.log, 0);
+  g_mutex_unlock (&session.comp.lock);
 
   return joined;
 }
 
 static void
-mock_send_key (MockV2Compositor *comp, uint32_t key, uint32_t state)
+clear_log (void)
+{
+  pump (30);
+  g_free (steal_log ());
+}
+
+/* Waits until everything has arrived, and compares it. */
+static void
+assert_log (const gchar *expected)
+{
+  pump (50);
+  g_autofree gchar *log = steal_log ();
+  g_assert_cmpstr (log, ==, expected);
+}
+
+/* The slow engine answers the key that it got. */
+static void
+answer (void)
+{
+  for (guint i = 0; i < 400 && !get_engine ()->is_waiting; i++)
+    pump (5);
+  g_assert_true (get_engine ()->is_waiting);
+
+  TestEngine *engine = get_engine ();
+  NimfxEvent  event  = engine->event;
+
+  engine->is_waiting = FALSE;
+  nimfx_engine_finish_event (NIMFX_ENGINE (engine), test_engine_process (engine, &event));
+}
+
+static void
+mock_send_key (MockCompositor *comp, uint32_t key, uint32_t state)
 {
   static uint32_t serial = 100;
 
@@ -818,25 +1176,61 @@ mock_send_key (MockV2Compositor *comp, uint32_t key, uint32_t state)
                                               serial * 10, key, state);
 }
 
-static void press_z   (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_Z, 1); }
-static void release_z (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_Z, 0); }
-static void press_f9       (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_F9, 1); }
-static void release_f9     (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_F9, 0); }
-static void press_f10      (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_F10, 1); }
-static void release_f10    (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_F10, 0); }
-static void press_hangul   (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_HANGUL, 1); }
-static void release_hangul (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_HANGUL, 0); }
-static void press_enter       (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_ENTER, 1); }
-static void release_enter     (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_ENTER, 0); }
-static void press_backspace   (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_BACKSPACE, 1); }
-static void release_backspace (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_BACKSPACE, 0); }
+static void
+mock_send_modifiers (MockCompositor *comp, uint32_t mods)
+{
+  if (comp->keyboard_resource != NULL)
+    wl_keyboard_send_modifiers (comp->keyboard_resource, 1, mods, 0, 0, 0);
+  else
+    zwp_input_method_keyboard_grab_v2_send_modifiers (comp->grab_resource, 1, mods, 0, 0, 0);
+}
+
+static void press_a   (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_A, 1); }
+static void release_a (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_A, 0); }
+static void press_z   (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_Z, 1); }
+static void release_z (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_Z, 0); }
+static void press_space   (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_SPACE, 1); }
+static void release_space (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_SPACE, 0); }
+static void press_f7       (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_F7, 1); }
+static void release_f7     (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_F7, 0); }
+static void press_f8       (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_F8, 1); }
+static void release_f8     (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_F8, 0); }
+static void press_f9       (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_F9, 1); }
+static void release_f9     (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_F9, 0); }
+static void press_f10      (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_F10, 1); }
+static void release_f10    (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_F10, 0); }
+static void press_hangul   (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_HANGUL, 1); }
+static void release_hangul (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_HANGUL, 0); }
+static void press_enter       (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_ENTER, 1); }
+static void release_enter     (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_ENTER, 0); }
+static void press_backspace   (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_BACKSPACE, 1); }
+static void release_backspace (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_BACKSPACE, 0); }
 /* The "repeated" state of wl_keyboard version 10 */
-static void repeat_z         (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_Z, 2); }
-static void repeat_enter     (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_ENTER, 2); }
-static void repeat_backspace (MockV2Compositor *comp) { mock_send_key (comp, TEST_KEY_BACKSPACE, 2); }
+static void repeat_z         (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_Z, 2); }
+static void repeat_space     (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_SPACE, 2); }
+static void repeat_enter     (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_ENTER, 2); }
+static void repeat_backspace (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_BACKSPACE, 2); }
+static void repeat_hangul    (MockCompositor *comp) { mock_send_key (comp, TEST_KEY_HANGUL, 2); }
+
+/* A compositor sends the modifiers after the key that changes them. */
+static void
+press_shift (MockCompositor *comp)
+{
+  mock_send_key (comp, TEST_KEY_SHIFT, 1);
+  mock_send_modifiers (comp, 1);
+}
 
 static void
-fast_repeat (MockV2Compositor *comp)
+release_shift (MockCompositor *comp)
+{
+  mock_send_key (comp, TEST_KEY_SHIFT, 0);
+  mock_send_modifiers (comp, 0);
+}
+
+static void no_modifiers (MockCompositor *comp) { mock_send_modifiers (comp, 0); }
+
+static void
+fast_repeat (MockCompositor *comp)
 {
   if (comp->keyboard_resource != NULL)
     wl_keyboard_send_repeat_info (comp->keyboard_resource, 50, 60);
@@ -845,35 +1239,49 @@ fast_repeat (MockV2Compositor *comp)
 }
 
 static void
-no_repeat (MockV2Compositor *comp)
+no_repeat (MockCompositor *comp)
 {
   zwp_input_method_keyboard_grab_v2_send_repeat_info (comp->grab_resource, 0, 60);
 }
 
 static void
-activate (MockV2Compositor *comp)
+activate (MockCompositor *comp)
 {
   zwp_input_method_v2_send_activate (comp->im_resource);
   zwp_input_method_v2_send_done (comp->im_resource);
 }
 
 static void
-deactivate (MockV2Compositor *comp)
+deactivate (MockCompositor *comp)
 {
   zwp_input_method_v2_send_deactivate (comp->im_resource);
   zwp_input_method_v2_send_done (comp->im_resource);
 }
 
 static void
-change_text (MockV2Compositor *comp)
+change_text (MockCompositor *comp)
 {
   zwp_input_method_v2_send_surrounding_text (comp->im_resource, "ab", 0, 0);
   zwp_input_method_v2_send_text_change_cause (comp->im_resource, 1 /* other */);
   zwp_input_method_v2_send_done (comp->im_resource);
 }
 
+/* The cursor is after the second character. */
 static void
-send_content_type (MockV2Compositor *comp, uint32_t hint, uint32_t purpose)
+tell_text (MockCompositor *comp)
+{
+  if (comp->context_resource != NULL)
+  {
+    zwp_input_method_context_v1_send_surrounding_text (comp->context_resource, "a한b", 4, 4);
+    return;
+  }
+
+  zwp_input_method_v2_send_surrounding_text (comp->im_resource, "a한b", 4, 4);
+  zwp_input_method_v2_send_done (comp->im_resource);
+}
+
+static void
+send_content_type (MockCompositor *comp, uint32_t hint, uint32_t purpose)
 {
   if (comp->context_resource != NULL)
   {
@@ -886,11 +1294,66 @@ send_content_type (MockV2Compositor *comp, uint32_t hint, uint32_t purpose)
   zwp_input_method_v2_send_done (comp->im_resource);
 }
 
-static void normal_field   (MockV2Compositor *comp) { send_content_type (comp, 0x0, 0); }
-static void password_field (MockV2Compositor *comp) { send_content_type (comp, 0x0, 8); }
-static void hidden_field   (MockV2Compositor *comp) { send_content_type (comp, 0x40, 0); }
+static void normal_field   (MockCompositor *comp) { send_content_type (comp, 0x0, 0); }
+static void password_field (MockCompositor *comp) { send_content_type (comp, 0x0, 8); }
+static void hidden_field   (MockCompositor *comp) { send_content_type (comp, 0x40, 0); }
 /* A PIN in text-input-v3, a date in text-input-v1 */
-static void purpose_9      (MockV2Compositor *comp) { send_content_type (comp, 0x0, 9); }
+static void purpose_9      (MockCompositor *comp) { send_content_type (comp, 0x0, 9); }
+
+static void
+send_reset_v1 (MockCompositor *comp)
+{
+  zwp_input_method_context_v1_send_reset (comp->context_resource);
+}
+
+static void
+press_z_and_reset (MockCompositor *comp)
+{
+  press_z (comp);
+  send_reset_v1 (comp);
+}
+
+static void
+type_z_and_reset (MockCompositor *comp)
+{
+  press_z (comp);
+  release_z (comp);
+  send_reset_v1 (comp);
+}
+
+static void
+deactivate_v1 (MockCompositor *comp)
+{
+  zwp_input_method_v1_send_deactivate (comp->im_resource, comp->context_resource);
+}
+
+/* Points at the second candidate. The first one starts below the border. */
+static void
+point_at_second_row (MockCompositor *comp)
+{
+  wl_pointer_send_enter (comp->pointer_resource, 1, comp->popup_surface,
+                         wl_fixed_from_int (50), wl_fixed_from_int (32 + 10));
+}
+
+static void
+click (MockCompositor *comp)
+{
+  wl_pointer_send_button (comp->pointer_resource, 2, 0, BTN_LEFT, 1);
+  wl_pointer_send_button (comp->pointer_resource, 3, 0, BTN_LEFT, 0);
+}
+
+static void
+scroll_down (MockCompositor *comp)
+{
+  wl_pointer_send_axis (comp->pointer_resource, 0, WL_POINTER_AXIS_VERTICAL_SCROLL,
+                        wl_fixed_from_int (15));
+}
+
+static void low_scale  (MockCompositor *comp) { wl_output_send_scale (comp->output_resource, 1); }
+static void high_scale (MockCompositor *comp) { wl_output_send_scale (comp->output_resource, 2); }
+
+static void ignore_popup (MockCompositor *comp) { comp->ignores_popup = TRUE; }
+static void show_popup   (MockCompositor *comp) { comp->ignores_popup = FALSE; }
 
 static void
 on_engine_changed (G_GNUC_UNUSED NimfxServer *server,
@@ -898,177 +1361,230 @@ on_engine_changed (G_GNUC_UNUSED NimfxServer *server,
                    const gchar               *icon_name,
                    G_GNUC_UNUSED gpointer     user_data)
 {
-  g_free (v2.tray_icon);
-  v2.tray_icon = g_strdup (icon_name);
-  v2.tray_changes++;
-}
-
-static gboolean
-v2_session_start (void)
-{
-  if (v2.started)
-    return TRUE;
-
-  if (!g_file_test (NIMFX_WAYLAND_MODULE_PATH, G_FILE_TEST_EXISTS))
-  {
-    g_test_skip ("libnimfx-wayland.so not built yet");
-    return FALSE;
-  }
-
-  v2.started = TRUE;
-  v2.runtime_dir = g_dir_make_tmp ("nimfx-wl-v2-test-XXXXXX", NULL);
-  g_assert_nonnull (v2.runtime_dir);
-  v2.schema_dir = g_build_filename (v2.runtime_dir, "schemas", NULL);
-  g_assert_cmpint (g_mkdir_with_parents (v2.schema_dir, 0700), ==, 0);
-
-  gchar *compile_argv[] = {
-    "glib-compile-schemas",
-    "--targetdir", v2.schema_dir,
-    LIBNIMFX_SCHEMA_SRCDIR,
-    NULL
-  };
-  gint exit_status = 0;
-  g_assert_true (g_spawn_sync (NULL, compile_argv, NULL, G_SPAWN_SEARCH_PATH,
-                               NULL, NULL, NULL, NULL, &exit_status, NULL));
-  g_assert_cmpint (exit_status, ==, 0);
-
-  g_setenv ("GSETTINGS_SCHEMA_DIR", v2.schema_dir, TRUE);
-  g_setenv ("GSETTINGS_BACKEND", "memory", TRUE);
-  g_setenv ("XDG_RUNTIME_DIR", v2.runtime_dir, TRUE);
-  g_setenv ("XDG_SESSION_TYPE", "wayland", TRUE);
-
-  v2.server = g_object_new (NIMFX_TYPE_SERVER, NULL);
-  g_assert_nonnull (v2.server);
-  v2.engine = g_object_new (test_engine_get_type (), NULL);
-  v2.server->priv->engines = g_list_append (v2.server->priv->engines, v2.engine);
-  g_signal_connect (v2.server, "engine-changed", G_CALLBACK (on_engine_changed), NULL);
-
-  v2.comp.display = wl_display_create ();
-  g_assert_nonnull (v2.comp.display);
-  v2.comp.calls = g_async_queue_new ();
-  v2.comp.log = g_ptr_array_new_with_free_func (g_free);
-  g_mutex_init (&v2.comp.lock);
-  wl_global_create (v2.comp.display, &wl_seat_interface, 1, &v2.comp, bind_seat);
-  v2.comp.im_global = wl_global_create (v2.comp.display,
-                                        &zwp_input_method_manager_v2_interface,
-                                        1, &v2.comp, bind_im_manager_v2);
-  wl_global_create (v2.comp.display, &zwp_virtual_keyboard_manager_v1_interface, 1,
-                    &v2.comp, bind_vk_manager_v1);
-
-  const char *socket_name = wl_display_add_socket_auto (v2.comp.display);
-  g_assert_nonnull (socket_name);
-  g_setenv ("WAYLAND_DISPLAY", socket_name, TRUE);
-
-  v2.thread = g_thread_new ("mock-wl-v2", serve_v2, &v2.comp);
-
-  NimfxModule *module = nimfx_module_new (NIMFX_WAYLAND_MODULE_PATH);
-  g_assert_true (g_type_module_use (G_TYPE_MODULE (module)));
-
-  v2.service = g_object_new (module->type, NULL);
-  g_assert_true (nimfx_service_start (v2.service));
-  g_assert_true (nimfx_service_is_active (v2.service));
-
-  return TRUE;
+  g_free (session.tray_icon);
+  session.tray_icon = g_strdup (icon_name);
+  session.tray_changes++;
 }
 
 static void
-v2_session_stop (void)
+session_start (void)
 {
-  if (!v2.started)
+  if (session.started)
     return;
 
-  nimfx_service_stop (v2.service);
-  g_assert_false (nimfx_service_is_active (v2.service));
-  g_object_unref (v2.service);
-  g_object_unref (v2.server);
+  session.started = TRUE;
+  session.runtime_dir = g_dir_make_tmp ("nimfx-wayland-test-XXXXXX", NULL);
+  g_assert_nonnull (session.runtime_dir);
+  session.schema_dir = nimfx_test_use_schemas (SCHEMA_SRCDIR);
 
-  g_atomic_int_set (&v2.comp.stop, 1);
-  g_thread_join (v2.thread);
-  wl_display_destroy_clients (v2.comp.display);
-  wl_display_destroy (v2.comp.display);
-  g_async_queue_unref (v2.comp.calls);
-  g_ptr_array_unref (v2.comp.log);
-  g_mutex_clear (&v2.comp.lock);
+  g_setenv ("XDG_RUNTIME_DIR", session.runtime_dir, TRUE);
+  g_setenv ("XDG_SESSION_TYPE", "wayland", TRUE);
 
-  g_autofree gchar *compiled = g_build_filename (v2.schema_dir, "gschemas.compiled", NULL);
-  g_unlink (compiled);
-  g_rmdir (v2.schema_dir);
-  g_rmdir (v2.runtime_dir);
-  g_free (v2.schema_dir);
-  g_free (v2.runtime_dir);
-  g_free (v2.tray_icon);
+  session.server = g_object_new (NIMFX_TYPE_SERVER, NULL);
+  g_assert_nonnull (session.server);
+  nimfx_test_add_language (session.server, NIMFX_SYSTEM_KEYBOARD_ID, test_engine_get_type ());
+  g_signal_connect (session.server, "engine-changed", G_CALLBACK (on_engine_changed), NULL);
+
+  MockCompositor *comp = &session.comp;
+
+  comp->display = wl_display_create ();
+  g_assert_nonnull (comp->display);
+  comp->calls = g_async_queue_new ();
+  comp->log = g_ptr_array_new_with_free_func (g_free);
+  g_mutex_init (&comp->lock);
+  wl_display_init_shm (comp->display);
+  wl_global_create (comp->display, &wl_compositor_interface, 4, comp, bind_compositor);
+  wl_global_create (comp->display, &wl_output_interface, 2, comp, bind_output);
+  wl_global_create (comp->display, &wl_seat_interface, 5, comp, bind_seat);
+  comp->im_global = wl_global_create (comp->display, &zwp_input_method_manager_v2_interface,
+                                      1, comp, bind_im_manager_v2);
+  wl_global_create (comp->display, &zwp_virtual_keyboard_manager_v1_interface, 1,
+                    comp, bind_vk_manager_v1);
+
+  const char *socket_name = wl_display_add_socket_auto (comp->display);
+  g_assert_nonnull (socket_name);
+  g_setenv ("WAYLAND_DISPLAY", socket_name, TRUE);
+
+  session.thread = g_thread_new ("mock-compositor", serve, comp);
+
+  session.service = g_object_new (nimfx_test_register_engine (module_register_type,
+                                                              module_get_type), NULL);
+  g_assert_true (nimfx_service_start (session.service));
+  g_assert_true (nimfx_service_is_active (session.service));
+}
+
+static void
+session_stop (void)
+{
+  if (!session.started)
+    return;
+
+  clear_log (); /* The compositor finishes its calls. */
+  nimfx_service_stop (session.service);
+  g_assert_false (nimfx_service_is_active (session.service));
+  g_object_unref (session.service);
+  g_object_unref (session.server);
+
+  g_atomic_int_set (&session.comp.stop, 1);
+  g_thread_join (session.thread);
+  wl_display_destroy_clients (session.comp.display);
+  wl_display_destroy (session.comp.display);
+  g_async_queue_unref (session.comp.calls);
+  g_ptr_array_unref (session.comp.log);
+  g_mutex_clear (&session.comp.lock);
+
+  nimfx_test_remove_schemas (session.schema_dir);
+  g_rmdir (session.runtime_dir);
+  g_free (session.runtime_dir);
+  g_free (session.tray_icon);
+}
+
+static void
+begin (void)
+{
+  TestEngine *engine = get_engine ();
+
+  engine->is_slow          = FALSE;
+  engine->consume_releases = FALSE;
+  nimfx_service_ic_reset (get_ic ());
+  clear_log ();
 }
 
 /* Leaves an active, idle input method with an empty log. */
-static gboolean
-v2_test_begin (void)
+static void
+v2_begin (void)
 {
-  if (!v2_session_start ())
-    return FALSE;
+  session_start ();
 
-  for (gint i = 0; i < 400 && g_atomic_int_get (&v2.comp.got_vk_keymap) == 0; i++)
+  for (gint i = 0; i < 400 && g_atomic_int_get (&session.comp.got_vk_keymap) == 0; i++)
     pump (5);
-  g_assert_cmpint (g_atomic_int_get (&v2.comp.got_vk_keymap), >=, 1);
+  g_assert_cmpint (g_atomic_int_get (&session.comp.got_vk_keymap), >=, 1);
 
-  v2.engine->composing = FALSE;
-  v2.engine->consume_releases = FALSE;
   on_compositor (fast_repeat);
-  pump (50);
-  g_free (steal_log ());
-
-  return TRUE;
+  pump (30);
+  begin ();
 }
 
 static void
 v2_reactivate (void)
 {
-  gint grabs = g_atomic_int_get (&v2.comp.got_vk_keymap);
+  gint grabs = g_atomic_int_get (&session.comp.got_vk_keymap);
 
   on_compositor (activate);
-  for (gint i = 0; i < 400 && g_atomic_int_get (&v2.comp.got_vk_keymap) == grabs; i++)
+  for (gint i = 0; i < 400 && g_atomic_int_get (&session.comp.got_vk_keymap) == grabs; i++)
     pump (5);
-  g_assert_cmpint (g_atomic_int_get (&v2.comp.got_vk_keymap), >, grabs);
+  g_assert_cmpint (g_atomic_int_get (&session.comp.got_vk_keymap), >, grabs);
+}
+
+static void
+v2_start (void)
+{
+  gint grabs = g_atomic_int_get (&session.comp.got_vk_keymap);
+
+  g_assert_true (nimfx_service_start (session.service));
+  for (gint i = 0; i < 400 && g_atomic_int_get (&session.comp.got_vk_keymap) == grabs; i++)
+    pump (5);
+  g_assert_cmpint (g_atomic_int_get (&session.comp.got_vk_keymap), >, grabs);
+  clear_log ();
+}
+
+static void
+v2_restart (void)
+{
+  nimfx_service_stop (session.service);
+  v2_start ();
 }
 
 static void
 test_v2_compositor_handshake (void)
 {
-  if (!v2_test_begin ())
-    return;
+  v2_begin ();
 
-  g_assert_cmpint (g_atomic_int_get (&v2.comp.got_im), ==, 1);
-  g_assert_cmpint (g_atomic_int_get (&v2.comp.got_grab), ==, 1);
-  g_assert_cmpint (g_atomic_int_get (&v2.comp.got_vk), ==, 1);
-  g_assert_cmpint (g_atomic_int_get (&v2.comp.got_vk_keymap), ==, 1);
+  g_assert_cmpint (g_atomic_int_get (&session.comp.got_im), ==, 1);
+  g_assert_cmpint (g_atomic_int_get (&session.comp.got_grab), ==, 1);
+  g_assert_cmpint (g_atomic_int_get (&session.comp.got_vk), ==, 1);
+  g_assert_cmpint (g_atomic_int_get (&session.comp.got_vk_keymap), ==, 1);
+}
+
+/* Every commit of input-method-v2 also ends the preedit, so both have to go out
+ * together, also if the preedit stays the same. */
+static void
+test_v2_text_and_preedit (void)
+{
+  v2_begin ();
+
+  on_compositor (press_z);
+  on_compositor (release_z);
+  assert_log ("preedit ㅋ, commit, key 44 up");
+  on_compositor (press_z);
+  on_compositor (release_z);
+  assert_log ("text ㅋ, preedit ㅋ, commit, key 44 up");
+  /* The text comes before the key. */
+  on_compositor (press_enter);
+  on_compositor (release_enter);
+  assert_log ("text ㅋ, commit, key 28 down, key 28 up");
+}
+
+static void
+check_replacing_text (const gchar *expected)
+{
+  get_engine ()->consume_releases = TRUE;
+  on_compositor (tell_text);
+  on_compositor (press_f7);
+  on_compositor (release_f7);
+  assert_log (expected);
+
+  /* The program has not told its new text yet. */
+  on_compositor (press_f7);
+  on_compositor (release_f7);
+  assert_log ("key 65 down, key 65 up");
+}
+
+static void
+test_v2_replaces_text (void)
+{
+  v2_begin ();
+  check_replacing_text ("delete 3 0, text 漢, commit");
 }
 
 /* Enter closes the entry while the key is still down. */
 static void
 test_v2_deactivate_releases_keys (void)
 {
-  if (!v2_test_begin ())
-    return;
+  v2_begin ();
 
   on_compositor (press_enter);
   g_assert_true (wait_logged ("key 28 down", 1));
   on_compositor (deactivate);
   g_assert_true (wait_logged ("ungrab", 1));
-
-  g_autofree gchar *log = steal_log ();
-  g_assert_cmpstr (log, ==, "key 28 down, key 28 up, ungrab");
+  assert_log ("key 28 down, key 28 up, ungrab");
 
   v2_reactivate ();
+}
+
+/* Nobody can get the text any more, least of all the next text input. */
+static void
+test_v2_deactivate_drops_text (void)
+{
+  v2_begin ();
+
+  on_compositor (press_z);
+  on_compositor (release_z);
+  clear_log ();
+  on_compositor (deactivate);
+  on_compositor (activate);
+  g_assert_true (wait_logged ("ungrab", 1));
+  assert_log ("ungrab");
 }
 
 static void
 test_v2_consumed_release_reaches_client (void)
 {
-  if (!v2_test_begin ())
-    return;
+  v2_begin ();
 
   on_compositor (press_enter);
   g_assert_true (wait_logged ("key 28 down", 1));
-  v2.engine->consume_releases = TRUE;
+  get_engine ()->consume_releases = TRUE;
   on_compositor (release_enter);
   g_assert_true (wait_logged ("key 28 up", 1));
 
@@ -1084,31 +1600,80 @@ test_v2_consumed_release_reaches_client (void)
 static void
 test_v2_external_change_keeps_text (void)
 {
-  if (!v2_test_begin ())
-    return;
+  v2_begin ();
 
   on_compositor (press_z);
   on_compositor (release_z);
   g_assert_true (wait_logged ("preedit ㅋ", 1));
-  pump (30);
-  g_free (steal_log ());
-
-  on_compositor (change_text);
-  g_assert_true (wait_logged ("text ㅋ", 1));
-  pump (30);
+  clear_log ();
 
   /* A commit without a preedit clears the one that the client shows. */
-  g_autofree gchar *log = steal_log ();
-  g_assert_true (g_str_has_prefix (log, "text ㅋ, commit"));
-  g_assert_null (strstr (log, "preedit"));
-  g_assert_false (v2.engine->composing);
+  on_compositor (change_text);
+  assert_log ("text ㅋ, commit");
+  g_assert_false (get_engine ()->composing);
+}
+
+/* An engine that asks another process answers later. The program must get the
+ * keys and modifiers in the order in which the user pressed them. */
+static void
+check_slow_engine (const gchar *commit)
+{
+  g_autofree gchar *expected =
+    g_strdup_printf ("key 30 down, key 30 up, key 42 down, "
+                     "preedit ㅋ, %smodifiers 1, key 44 up, "
+                     "text ㅋ, %skey 30 down, key 30 up, key 42 up, modifiers 0", commit, commit);
+
+  on_compositor (no_modifiers);
+  clear_log ();
+  get_engine ()->is_slow = TRUE;
+
+  on_compositor (press_a);
+  on_compositor (release_a);
+  on_compositor (press_shift);
+  on_compositor (press_z);
+  on_compositor (release_z);
+  on_compositor (press_a);
+  on_compositor (release_a);
+  on_compositor (release_shift);
+  assert_log ("");
+
+  for (gint i = 0; i < 8; i++)
+    answer ();
+  assert_log (expected);
+}
+
+static void
+test_v2_slow_engine (void)
+{
+  v2_begin ();
+  check_slow_engine ("commit, ");
+}
+
+/* The compositor asks for the text input to go away while a key waits. */
+static void
+test_v2_deactivate_while_waiting (void)
+{
+  v2_begin ();
+
+  on_compositor (press_enter);
+  g_assert_true (wait_logged ("key 28 down", 1));
+  get_engine ()->is_slow = TRUE;
+  on_compositor (press_z);
+  on_compositor (release_enter);
+  pump (50);
+  on_compositor (deactivate);
+  g_assert_true (wait_logged ("ungrab", 1));
+  /* The program saw this key pressed. */
+  assert_log ("key 28 down, key 28 up, ungrab");
+  g_assert_false (get_engine ()->is_waiting);
+
+  v2_reactivate ();
 }
 
 static void
 test_v2_repeat_consumed_key (void)
 {
-  if (!v2_test_begin ())
-    return;
+  v2_begin ();
 
   on_compositor (press_z);
   g_assert_true (wait_logged ("text ㅋ", 4));
@@ -1125,8 +1690,7 @@ test_v2_repeat_consumed_key (void)
 static void
 test_v2_repeat_falls_through (void)
 {
-  if (!v2_test_begin ())
-    return;
+  v2_begin ();
 
   on_compositor (press_z);
   on_compositor (release_z);
@@ -1147,8 +1711,7 @@ test_v2_repeat_falls_through (void)
 static void
 test_v2_no_repeat_for_forwarded_key (void)
 {
-  if (!v2_test_begin ())
-    return;
+  v2_begin ();
 
   on_compositor (press_enter);
   pump (250);
@@ -1160,8 +1723,7 @@ test_v2_no_repeat_for_forwarded_key (void)
 static void
 test_v2_repeat_stops (void)
 {
-  if (!v2_test_begin ())
-    return;
+  v2_begin ();
 
   /* The compositor disables repeating. */
   on_compositor (no_repeat);
@@ -1179,18 +1741,48 @@ test_v2_repeat_stops (void)
 
   g_free (steal_log ());
   pump (200);
-  g_autofree gchar *log = steal_log ();
-  g_assert_cmpstr (log, ==, "");
+  assert_log ("");
 
   v2_reactivate ();
+}
+
+static void
+test_v2_repeat_with_slow_engine (void)
+{
+  v2_begin ();
+  get_engine ()->is_slow = TRUE;
+
+  /* The user releases the key before the engine answers. */
+  on_compositor (press_z);
+  on_compositor (release_z);
+  answer ();
+  answer ();
+  assert_log ("preedit ㅋ, commit, key 44 up");
+  pump (200);
+  assert_log ("");
+  g_assert_false (get_engine ()->is_waiting);
+
+  /* Repeats do not pile up while the engine is busy. */
+  on_compositor (press_z);
+  answer ();
+  pump (300);
+  answer ();
+  assert_log ("text ㅋ, preedit ㅋ, commit, text ㅋ, preedit ㅋ, commit");
+  on_compositor (release_z);
+  answer ();
+  pump (50);
+  while (get_engine ()->is_waiting)
+    answer ();
+  clear_log ();
+  pump (200);
+  assert_log ("");
 }
 
 /* Types "z" and returns what the compositor saw. */
 static gchar *
 type_z (void)
 {
-  pump (30);
-  g_free (steal_log ());
+  clear_log ();
   on_compositor (press_z);
   on_compositor (release_z);
   pump (50);
@@ -1203,7 +1795,7 @@ assert_composes (void)
   g_autofree gchar *log = type_z ();
   g_assert_nonnull (strstr (log, "preedit ㅋ"));
   g_assert_null (strstr (log, "key 44 down"));
-  g_assert_cmpstr (v2.tray_icon, ==, "test-icon");
+  g_assert_cmpstr (session.tray_icon, ==, "test-icon");
 }
 
 static void
@@ -1211,7 +1803,7 @@ assert_types_as_system_keyboard (void)
 {
   g_autofree gchar *log = type_z ();
   g_assert_cmpstr (log, ==, "key 44 down, key 44 up");
-  g_assert_cmpstr (v2.tray_icon, ==, "nimfx-system-keyboard");
+  g_assert_cmpstr (session.tray_icon, ==, "nimfx-system-keyboard");
 }
 
 /* The text input can turn into a password field and back while it has the
@@ -1220,7 +1812,7 @@ static void
 check_password_fields (void)
 {
   assert_composes ();
-  g_assert_true (v2.engine->composing);
+  g_assert_true (get_engine ()->composing);
 
   /* The composed text stays in the field. */
   on_compositor (password_field);
@@ -1234,13 +1826,11 @@ check_password_fields (void)
   assert_types_as_system_keyboard ();
 
   /* A hotkey neither selects a language nor reaches the client. */
-  guint changes = v2.tray_changes;
+  guint changes = session.tray_changes;
   on_compositor (press_hangul);
   on_compositor (release_hangul);
-  pump (50);
-  g_autofree gchar *log = steal_log ();
-  g_assert_cmpstr (log, ==, "");
-  g_assert_cmpuint (v2.tray_changes, ==, changes);
+  assert_log ("");
+  g_assert_cmpuint (session.tray_changes, ==, changes);
   assert_types_as_system_keyboard ();
 
   on_compositor (normal_field);
@@ -1250,8 +1840,7 @@ check_password_fields (void)
 static void
 test_v2_password_fields (void)
 {
-  if (!v2_test_begin ())
-    return;
+  v2_begin ();
 
   check_password_fields ();
 
@@ -1269,126 +1858,463 @@ test_v2_password_fields (void)
   assert_composes ();
 }
 
-/* F9 selects a language and F10 leaves it, so that no key does both. */
+/* Adds a second language, which F9 selects and F10 leaves, so that no key does
+ * both. */
+static NimfxLanguage *
+add_language (void)
+{
+  NimfxLanguage *language  = nimfx_test_add_language (session.server, "test-language",
+                                                      test_engine_get_type ());
+  const gchar   *to_lang[] = { "F9", NULL };
+  const gchar   *to_sys[]  = { "F10", NULL };
+
+  language->to_lang = nimfx_key_newv (to_lang);
+  language->to_sys  = nimfx_key_newv (to_sys);
+
+  return language;
+}
+
+static void
+remove_language (NimfxLanguage *language)
+{
+  nimfx_service_ic_change_engine (get_ic (), NIMFX_SYSTEM_KEYBOARD_ID, NULL);
+  nimfx_service_ic_remove_engine (get_ic (), "test-language");
+  g_ptr_array_remove (session.server->priv->languages, language);
+}
+
+static void
+assert_language (const gchar *engine_id)
+{
+  pump (50);
+  g_assert_cmpstr (nimfx_service_ic_get_engine_id (get_ic ()), ==, engine_id);
+}
+
 static void
 test_v2_language_keys_in_password_fields (void)
 {
-  if (!v2_test_begin ())
-    return;
+  v2_begin ();
 
-  NimfxServerPrivate *priv = v2.server->priv;
-  NimfxServiceIC     *ic   = priv->last_focused_im;
-  TestEngine         *language = g_object_new (test_engine_get_type (), NULL);
-  const gchar        *to_lang[] = { "F9", NULL };
-  const gchar        *to_sys[]  = { "F10", NULL };
-  NimfxShortcut       shortcut  = { NULL, nimfx_key_newv (to_lang),
-                                    nimfx_key_newv (to_sys) };
-
-  language->id = "test-language";
-  priv->engines = g_list_append (priv->engines, language);
-  GHashTable *shortcuts = priv->shortcuts;
-  priv->shortcuts = g_hash_table_new (g_str_hash, g_str_equal);
-  g_hash_table_insert (priv->shortcuts, (gpointer) language->id, &shortcut);
+  NimfxLanguage *language = add_language ();
 
   on_compositor (press_f9);
   on_compositor (release_f9);
-  pump (50);
-  g_assert_true (nimfx_service_ic_get_engine (ic) == NIMFX_ENGINE (language));
+  assert_language ("test-language");
 
   on_compositor (password_field);
-  pump (30);
-  g_free (steal_log ());
+  clear_log ();
   on_compositor (press_f9);
   on_compositor (release_f9);
   on_compositor (press_f10);
   on_compositor (release_f10);
-  pump (50);
-  g_autofree gchar *log = steal_log ();
-  g_assert_cmpstr (log, ==, "");
-  g_assert_true (nimfx_service_ic_get_engine (ic) == NIMFX_ENGINE (language));
+  assert_log ("");
+  assert_language ("test-language");
 
   on_compositor (normal_field);
   on_compositor (press_f10);
   on_compositor (release_f10);
-  pump (50);
-  g_assert_true (nimfx_service_ic_get_engine (ic) == NIMFX_ENGINE (v2.engine));
+  assert_language (NIMFX_SYSTEM_KEYBOARD_ID);
 
-  g_hash_table_unref (priv->shortcuts);
-  priv->shortcuts = shortcuts;
-  priv->engines = g_list_remove (priv->engines, language);
-  g_object_unref (language);
-  nimfx_key_freev (shortcut.to_lang);
-  nimfx_key_freev (shortcut.to_sys);
+  remove_language (language);
+}
+
+/* Without this, the language would change with every repeat. */
+static void
+test_v2_held_hotkey (void)
+{
+  v2_begin ();
+
+  NimfxLanguage *language = add_language ();
+
+  on_compositor (press_hangul);
+  pump (250);
+  assert_language ("test-language");
+  on_compositor (release_hangul);
+  on_compositor (press_hangul);
+  pump (250);
+  assert_language (NIMFX_SYSTEM_KEYBOARD_ID);
+  on_compositor (release_hangul);
+
+  remove_language (language);
 }
 
 /* The next program can get the focus before the last one loses it. */
 static void
 test_v2_password_mode_of_the_last_program (void)
 {
-  if (!v2_test_begin ())
-    return;
+  v2_begin ();
 
-  NimfxServiceIC *ic    = v2.server->priv->last_focused_im;
-  NimfxServiceIC *other = g_object_new (test_ic_get_type (), NULL);
+  NimfxServiceIC *ic    = get_ic ();
+  NimfxServiceIC *other = g_object_new (nimfx_test_ic_get_type (), NULL);
 
   nimfx_service_ic_focus_in (other);
   nimfx_service_ic_focus_in (ic);
   assert_composes ();
 
-  guint changes = v2.tray_changes;
+  guint changes = session.tray_changes;
   nimfx_service_ic_set_password_mode (other, TRUE);
-  g_assert_true (v2.engine->composing);
-  g_assert_cmpuint (v2.tray_changes, ==, changes);
+  g_assert_true (get_engine ()->composing);
+  g_assert_cmpuint (session.tray_changes, ==, changes);
   nimfx_service_ic_focus_out (other);
-  g_assert_cmpuint (v2.tray_changes, ==, changes);
+  g_assert_cmpuint (session.tray_changes, ==, changes);
 
   nimfx_service_ic_focus_in (other);
-  g_assert_cmpstr (v2.tray_icon, ==, "nimfx-system-keyboard");
+  g_assert_cmpstr (session.tray_icon, ==, "nimfx-system-keyboard");
   nimfx_service_ic_focus_in (ic);
-  g_assert_cmpstr (v2.tray_icon, ==, "test-icon");
+  g_assert_cmpstr (session.tray_icon, ==, "test-icon");
   g_object_unref (other);
+}
+
+/* The popup has two of three rows and a line for the pages, on a monitor with
+ * twice as many pixels. */
+static void
+check_popup (const gchar *role)
+{
+  g_autofree gchar *shown = g_strconcat (role, "popup 400x248 scale 2", NULL);
+
+  /* With the text cursor of the first row, it is the compositor that places it. */
+  on_compositor (press_f8);
+  on_compositor (release_f8);
+  g_assert_true (wait_logged ("popup 400x248 scale 2", 1));
+  pump (50);
+  g_autofree gchar *log = steal_log ();
+  g_assert_nonnull (strstr (log, shown));
+
+  /* The mouse wheel shows the other page, and only that one. */
+  on_compositor (point_at_second_row);
+  g_assert_true (wait_logged ("pointer image", 1));
+  clear_log ();
+  on_compositor (scroll_down);
+  assert_log ("popup 400x248 scale 2");
+  g_assert_cmpstr (nimfx_candidates_get_text (nimfx_service_ic_get_candidates (get_ic ()), 0),
+                   ==, "다라");
+  on_compositor (scroll_down);
+  assert_log ("");
+
+  /* A click selects a candidate. */
+  on_compositor (click);
+  g_assert_true (wait_logged ("popup gone", 1));
+  pump (50);
+  g_autofree gchar *click_log = steal_log ();
+  g_assert_nonnull (strstr (click_log, "text 마바"));
+
+  /* It opens again, and goes away with the list. */
+  on_compositor (press_f8);
+  on_compositor (release_f8);
+  g_assert_true (wait_logged ("popup 400x248 scale 2", 1));
+  on_compositor (press_enter);
+  on_compositor (release_enter);
+  g_assert_true (wait_logged ("popup gone", 1));
+}
+
+static void
+test_v2_popup (void)
+{
+  v2_begin ();
+  check_popup ("");
+
+  /* It must not stay behind for the next text input. */
+  on_compositor (press_f8);
+  g_assert_true (wait_logged ("popup 400x248 scale 2", 2));
+  on_compositor (deactivate);
+  g_assert_true (wait_logged ("popup gone", 2));
+  v2_reactivate ();
+}
+
+/* The user sets another scale, or takes the best monitor away. */
+static void
+test_v2_popup_scale (void)
+{
+  v2_begin ();
+
+  on_compositor (press_f8);
+  on_compositor (release_f8);
+  g_assert_true (wait_logged ("popup 400x248 scale 2", 1));
+  on_compositor (point_at_second_row);
+  on_compositor (low_scale);
+  g_assert_true (wait_logged ("pointer image", 1));
+  clear_log ();
+  on_compositor (scroll_down);
+  assert_log ("popup 200x124 scale 1");
+
+  on_compositor (high_scale);
+  on_compositor (press_enter);
+  on_compositor (release_enter);
+  g_assert_true (wait_logged ("popup gone", 1));
+}
+
+/* Without an answer, the popup of the server shows the list. */
+static void
+test_v2_ignored_popup (void)
+{
+  NimfxTestPopup *popup = g_object_new (nimfx_test_popup_get_type (), NULL);
+
+  v2_begin ();
+  session.server->priv->popup = NIMFX_POPUP (popup);
+  on_compositor (ignore_popup);
+
+  /* A new connection tries it again. */
+  for (guint i = 1; i <= 2; i++)
+  {
+    v2_restart ();
+    g_test_expect_message ("nimfx", G_LOG_LEVEL_MESSAGE, "*does not show*");
+    on_compositor (press_f8);
+    on_compositor (release_f8);
+    g_assert_true (wait_logged ("popup 400x248 scale 2", 1));
+    g_assert_cmpstr (popup->log->str, ==, "");
+    g_assert_true (wait_logged ("popup gone", 1));
+    pump (50);
+    g_test_assert_expected_messages ();
+    g_assert_cmpstr (popup->log->str, ==, "show(,2) ");
+
+    on_compositor (press_enter);
+    on_compositor (release_enter);
+    clear_log ();
+    g_assert_cmpstr (popup->log->str, ==, "show(,2) hide ");
+
+    /* The next list opens there at once. */
+    on_compositor (press_f8);
+    on_compositor (release_f8);
+    assert_log ("key 66 up");
+    g_assert_cmpstr (popup->log->str, ==, "show(,2) hide show(,2) ");
+    on_compositor (press_enter);
+    on_compositor (release_enter);
+    clear_log ();
+    g_string_truncate (popup->log, 0);
+  }
+
+  /* A popup that is open for a short time only says nothing about the next one. */
+  v2_restart ();
+  on_compositor (press_f8);
+  on_compositor (release_f8);
+  g_assert_true (wait_logged ("popup 400x248 scale 2", 1));
+  on_compositor (press_enter);
+  on_compositor (release_enter);
+  g_assert_true (wait_logged ("popup gone", 1));
+  on_compositor (show_popup);
+  pump (1500);
+  clear_log ();
+  on_compositor (press_f8);
+  on_compositor (release_f8);
+  g_assert_true (wait_logged ("popup 400x248 scale 2", 1));
+  pump (1500);
+  g_assert_cmpuint (count_logged ("popup gone"), ==, 0);
+  g_assert_cmpstr (popup->log->str, ==, "");
+
+  begin ();
+  session.server->priv->popup = NULL;
+  g_assert_finalize_object (popup);
+}
+
+/* When the server ends, the program keeps the text that is being composed and sees
+ * the release of every key that it saw pressed. */
+static void
+test_v2_stop (void)
+{
+  v2_begin ();
+
+  on_compositor (press_enter);
+  on_compositor (press_z);
+  g_assert_true (wait_logged ("preedit ㅋ", 1));
+  clear_log ();
+  nimfx_service_ic_reset (get_ic ());
+  nimfx_service_stop (session.service);
+  assert_log ("text ㅋ, commit, key 28 up, ungrab");
+
+  v2_start ();
+}
+
+static void
+read_nothing (G_GNUC_UNUSED MockCompositor *comp)
+{
+  g_usleep (100 * G_TIME_SPAN_MILLISECOND);
+}
+
+/* The last requests have to wait until the compositor makes room for them. */
+static void
+test_v2_stop_when_socket_is_full (void)
+{
+  gint size = 0; /* The system uses its lowest limit. */
+
+  v2_begin ();
+
+  struct wl_display *display = NIMFX_WAYLAND (session.service)->display;
+
+  on_compositor (press_z);
+  g_assert_true (wait_logged ("preedit ㅋ", 1));
+  clear_log ();
+  g_assert_cmpint (setsockopt (wl_display_get_fd (display), SOL_SOCKET, SO_SNDBUF,
+                               &size, sizeof size), ==, 0);
+  on_compositor (read_nothing);
+  while (wl_display_flush (display) >= 0)
+    wl_callback_destroy (wl_display_sync (display));
+  g_assert_cmpint (errno, ==, EAGAIN);
+
+  nimfx_service_ic_reset (get_ic ());
+  nimfx_service_stop (session.service);
+  assert_log ("text ㅋ, commit, ungrab");
+
+  v2_start ();
 }
 
 /* Restarts the service against a compositor that has only input-method-v1.
  * The v2 tests cannot run after this. */
-static gboolean
-v1_test_begin (void)
+static void
+v1_begin (void)
 {
-  if (!v2_session_start ())
-    return FALSE;
+  session_start ();
 
-  if (g_atomic_int_get (&v2.comp.got_keyboard) == 0)
+  if (g_atomic_int_get (&session.comp.got_keyboard) == 0)
   {
-    nimfx_service_stop (v2.service);
+    nimfx_service_stop (session.service);
     on_compositor (switch_to_v1);
     pump (50);
-    g_assert_true (nimfx_service_start (v2.service));
-    for (gint i = 0; i < 400 && g_atomic_int_get (&v2.comp.got_keyboard) == 0; i++)
+    g_assert_true (nimfx_service_start (session.service));
+    for (gint i = 0; i < 400 && g_atomic_int_get (&session.comp.got_keyboard) == 0; i++)
       pump (5);
   }
-  g_assert_cmpint (g_atomic_int_get (&v2.comp.got_keyboard), ==, 1);
+  g_assert_cmpint (g_atomic_int_get (&session.comp.got_keyboard), >=, 1);
 
-  v2.engine->composing = FALSE;
-  v2.engine->consume_releases = FALSE;
   pump (50);
-  g_free (steal_log ());
+  begin ();
+}
 
-  return TRUE;
+static void
+v1_reactivate (void)
+{
+  gint grabs = g_atomic_int_get (&session.comp.got_keyboard);
+
+  on_compositor (activate_v1);
+  for (gint i = 0; i < 400 && g_atomic_int_get (&session.comp.got_keyboard) == grabs; i++)
+    pump (5);
+  g_assert_cmpint (g_atomic_int_get (&session.comp.got_keyboard), >, grabs);
+  pump (50);
+}
+
+static void
+test_v1_text_and_preedit (void)
+{
+  v1_begin ();
+
+  on_compositor (press_z);
+  on_compositor (release_z);
+  assert_log ("preedit ㅋ, key 44 up");
+  on_compositor (press_z);
+  on_compositor (release_z);
+  assert_log ("text ㅋ, preedit ㅋ, key 44 up");
+  on_compositor (press_backspace);
+  on_compositor (release_backspace);
+  assert_log ("preedit , key 14 up");
+}
+
+static void
+test_v1_replaces_text (void)
+{
+  v1_begin ();
+  check_replacing_text ("delete -3 3, text 漢");
+}
+
+/* The client has replaced the preedit itself, so the text must not come twice. A
+ * preedit that the client got after its reset must not stay. What an earlier key has
+ * entered does stay. */
+static void
+test_v1_reset (void)
+{
+  v1_begin ();
+
+  on_compositor (press_z);
+  on_compositor (release_z);
+  clear_log ();
+  on_compositor (send_reset_v1);
+  assert_log ("preedit ");
+  g_assert_false (get_engine ()->composing);
+  on_compositor (send_reset_v1);
+  assert_log ("");
+
+  /* The keys arrive together with the reset. */
+  on_compositor (type_z_and_reset);
+  assert_log ("preedit ㅋ, key 44 up, preedit ");
+  g_assert_false (get_engine ()->composing);
+  on_compositor (press_z);
+  on_compositor (release_z);
+  clear_log ();
+  on_compositor (press_z_and_reset);
+  assert_log ("text ㅋ, preedit ㅋ, preedit ");
+}
+
+/* The next text input can come before the last one goes. */
+static void
+test_v1_deactivate_keeps_text (void)
+{
+  v1_begin ();
+
+  on_compositor (press_z);
+  on_compositor (release_z);
+  clear_log ();
+  on_compositor (deactivate_v1);
+  assert_log ("text ㅋ");
+  v1_reactivate ();
+
+  on_compositor (press_z);
+  on_compositor (release_z);
+  clear_log ();
+  v1_reactivate ();
+  assert_log ("text ㅋ");
+}
+
+static void
+test_v1_slow_engine (void)
+{
+  v1_begin ();
+  check_slow_engine ("");
+}
+
+static void
+test_v1_queued_hotkey (void)
+{
+  v1_begin ();
+
+  NimfxLanguage *language = add_language ();
+
+  nimfx_service_ic_change_engine (get_ic (), "test-language", NULL);
+  on_compositor (no_modifiers);
+  clear_log ();
+  get_engine ()->is_slow = TRUE;
+  guint changes = session.tray_changes;
+
+  /* The compositor repeats Space before the engine answers Shift. */
+  on_compositor (press_shift);
+  on_compositor (press_space);
+  on_compositor (repeat_space);
+  on_compositor (release_space);
+  on_compositor (release_shift);
+
+  /* The next press of Space types spaces again. */
+  on_compositor (press_space);
+  on_compositor (repeat_space);
+  on_compositor (release_space);
+  assert_log ("");
+
+  answer ();
+  assert_language (NIMFX_SYSTEM_KEYBOARD_ID);
+  g_assert_cmpuint (session.tray_changes, ==, changes + 1);
+  assert_log ("key 42 down, modifiers 1, key 42 up, modifiers 0, "
+              "key 57 down, key 57 repeat, key 57 up");
+
+  remove_language (language);
 }
 
 /* KWin sends repeat_info since 6.7 and the repeats themselves since 6.6. */
 static void
 test_v1_compositor_repeats (void)
 {
-  if (!v1_test_begin ())
-    return;
+  v1_begin ();
 
   on_compositor (press_z);
   on_compositor (repeat_z);
   on_compositor (repeat_z);
   on_compositor (release_z);
-  g_assert_true (wait_logged ("text ㅋ", 2));
-  g_assert_cmpuint (count_logged ("preedit ㅋ"), ==, 3);
+  g_assert_true (wait_logged ("key 44 up", 1));
+  g_assert_cmpuint (count_committed (), ==, 2);
 
   /* No second repeat of ours, although KWin 6.6 does not announce a rate. */
   on_compositor (fast_repeat);
@@ -1396,7 +2322,7 @@ test_v1_compositor_repeats (void)
   on_compositor (repeat_z);
   on_compositor (repeat_z);
   pump (250);
-  g_assert_cmpuint (count_logged ("text ㅋ"), ==, 5);
+  g_assert_cmpuint (count_committed (), ==, 5);
   on_compositor (release_z);
   pump (30);
   g_assert_cmpuint (count_logged ("key 44 down"), ==, 0);
@@ -1416,16 +2342,34 @@ test_v1_compositor_repeats (void)
   on_compositor (repeat_enter);
   on_compositor (release_enter);
   g_assert_true (wait_logged ("key 28 up", 1));
-  g_autofree gchar *enter_log = steal_log ();
-  g_assert_cmpstr (enter_log, ==, "key 28 down, key 28 repeat, key 28 up");
+  assert_log ("key 28 down, key 28 repeat, key 28 up");
+
+  /* A hotkey that is held down switches the language only once. */
+  NimfxLanguage *language = add_language ();
+  on_compositor (press_hangul);
+  on_compositor (repeat_hangul);
+  assert_language ("test-language");
+  on_compositor (repeat_hangul);
+  assert_language ("test-language");
+  on_compositor (release_hangul);
+
+  /* Releasing Shift first must not let the held Space type a space. */
+  on_compositor (press_shift);
+  on_compositor (press_space);
+  on_compositor (release_shift);
+  on_compositor (repeat_space);
+  assert_language (NIMFX_SYSTEM_KEYBOARD_ID);
+  assert_log ("key 42 down, modifiers 1, key 42 up, modifiers 0");
+  on_compositor (release_space);
+  pump (30);
+  remove_language (language);
 }
 
 /* KWin leaves the repeat to the input method for clients that repeat keys. */
 static void
 test_v1_own_repeats (void)
 {
-  if (!v1_test_begin ())
-    return;
+  v1_begin ();
 
   on_compositor (fast_repeat);
   on_compositor (press_z);
@@ -1441,13 +2385,86 @@ test_v1_own_repeats (void)
 static void
 test_v1_password_fields (void)
 {
-  if (!v1_test_begin ())
-    return;
+  v1_begin ();
 
   check_password_fields ();
 
   on_compositor (purpose_9);
   assert_composes ();
+}
+
+static void
+test_v1_popup (void)
+{
+  v1_begin ();
+  check_popup ("overlay, ");
+}
+
+static void
+end_connection (MockCompositor *comp)
+{
+  wl_client_destroy (wl_resource_get_client (comp->im_resource));
+}
+
+/* The server goes on for the programs that use an input module. */
+static void
+test_v1_compositor_ends (void)
+{
+  v1_begin ();
+  on_compositor (press_z);
+  on_compositor (release_z);
+  clear_log ();
+
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_MESSAGE, "*compositor has ended*");
+  on_compositor (end_connection);
+  for (guint i = 0; i < 400 && nimfx_service_is_active (session.service); i++)
+    pump (5);
+  g_test_assert_expected_messages ();
+  g_assert_false (nimfx_service_is_active (session.service));
+  g_assert_cmpuint (session.server->priv->ics->len, ==, 0);
+}
+
+static guint
+count_open_files (void)
+{
+  g_autoptr(GDir) dir   = g_dir_open ("/proc/self/fd", 0, NULL);
+  guint           count = 0;
+
+  while (g_dir_read_name (dir))
+    count++;
+
+  return count;
+}
+
+static void
+remove_protocol (MockCompositor *comp)
+{
+  wl_global_destroy (comp->im_global);
+}
+
+/* GNOME has no protocol for input methods. This must be the last test. */
+static void
+test_none_start_fails (void)
+{
+  session_start ();
+  nimfx_service_stop (session.service);
+  on_compositor (remove_protocol);
+  pump (50);
+
+  guint before = count_open_files ();
+
+  for (guint i = 0; i < 20; i++)
+  {
+    g_test_expect_message ("nimfx", G_LOG_LEVEL_MESSAGE, "*offers no input method protocol*");
+    g_assert_false (nimfx_service_start (session.service));
+    g_test_assert_expected_messages ();
+    g_assert_false (nimfx_service_is_active (session.service));
+  }
+
+  /* The compositor closes its side of the connections a little later. */
+  for (guint i = 0; i < 400 && count_open_files () > before; i++)
+    pump (5);
+  g_assert_cmpuint (count_open_files (), ==, before);
 }
 #endif
 
@@ -1457,28 +2474,49 @@ main (int argc, char **argv)
   g_test_init (&argc, &argv, NULL);
   g_test_add_func ("/wayland/ic/byte_offset_uint", test_byte_offset_uint);
   g_test_add_func ("/wayland/ic/byte_offset_int", test_byte_offset_int);
-  g_test_add_func ("/wayland/ic/v2_surrounding_and_delete", test_v2_surrounding_and_delete);
+  g_test_add_func ("/wayland/ic/surrounding_and_delete", test_v2_surrounding_and_delete);
   g_test_add_func ("/wayland/ic/xkb_locked_modifiers", test_xkb_locked_modifiers);
 #ifdef HAVE_WAYLAND_SERVER_TESTS
   g_test_add_func ("/wayland/v2/compositor_handshake", test_v2_compositor_handshake);
+  g_test_add_func ("/wayland/v2/text_and_preedit", test_v2_text_and_preedit);
+  g_test_add_func ("/wayland/v2/replaces_text", test_v2_replaces_text);
   g_test_add_func ("/wayland/v2/deactivate_releases_keys", test_v2_deactivate_releases_keys);
+  g_test_add_func ("/wayland/v2/deactivate_drops_text", test_v2_deactivate_drops_text);
   g_test_add_func ("/wayland/v2/consumed_release_reaches_client", test_v2_consumed_release_reaches_client);
   g_test_add_func ("/wayland/v2/external_change_keeps_text", test_v2_external_change_keeps_text);
+  g_test_add_func ("/wayland/v2/slow_engine", test_v2_slow_engine);
+  g_test_add_func ("/wayland/v2/deactivate_while_waiting", test_v2_deactivate_while_waiting);
   g_test_add_func ("/wayland/v2/repeat_consumed_key", test_v2_repeat_consumed_key);
   g_test_add_func ("/wayland/v2/repeat_falls_through", test_v2_repeat_falls_through);
   g_test_add_func ("/wayland/v2/no_repeat_for_forwarded_key", test_v2_no_repeat_for_forwarded_key);
   g_test_add_func ("/wayland/v2/repeat_stops", test_v2_repeat_stops);
+  g_test_add_func ("/wayland/v2/repeat_with_slow_engine", test_v2_repeat_with_slow_engine);
   g_test_add_func ("/wayland/v2/password_fields", test_v2_password_fields);
   g_test_add_func ("/wayland/v2/language_keys_in_password_fields",
                    test_v2_language_keys_in_password_fields);
+  g_test_add_func ("/wayland/v2/held_hotkey", test_v2_held_hotkey);
   g_test_add_func ("/wayland/v2/password_mode_of_the_last_program",
                    test_v2_password_mode_of_the_last_program);
+  g_test_add_func ("/wayland/v2/popup", test_v2_popup);
+  g_test_add_func ("/wayland/v2/popup_scale", test_v2_popup_scale);
+  g_test_add_func ("/wayland/v2/ignored_popup", test_v2_ignored_popup);
+  g_test_add_func ("/wayland/v2/stop", test_v2_stop);
+  g_test_add_func ("/wayland/v2/stop_when_socket_is_full", test_v2_stop_when_socket_is_full);
+  g_test_add_func ("/wayland/v1/text_and_preedit", test_v1_text_and_preedit);
+  g_test_add_func ("/wayland/v1/replaces_text", test_v1_replaces_text);
+  g_test_add_func ("/wayland/v1/reset", test_v1_reset);
+  g_test_add_func ("/wayland/v1/deactivate_keeps_text", test_v1_deactivate_keeps_text);
+  g_test_add_func ("/wayland/v1/slow_engine", test_v1_slow_engine);
+  g_test_add_func ("/wayland/v1/queued_hotkey", test_v1_queued_hotkey);
   g_test_add_func ("/wayland/v1/compositor_repeats", test_v1_compositor_repeats);
   g_test_add_func ("/wayland/v1/own_repeats", test_v1_own_repeats);
   g_test_add_func ("/wayland/v1/password_fields", test_v1_password_fields);
+  g_test_add_func ("/wayland/v1/popup", test_v1_popup);
+  g_test_add_func ("/wayland/v1/compositor_ends", test_v1_compositor_ends);
+  g_test_add_func ("/wayland/none/start_fails", test_none_start_fails);
 
   gint status = g_test_run ();
-  v2_session_stop ();
+  session_stop ();
   return status;
 #else
   return g_test_run ();

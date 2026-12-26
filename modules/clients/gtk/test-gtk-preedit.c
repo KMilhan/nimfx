@@ -18,10 +18,7 @@
  */
 
 #include "nimfx-gtk-preedit.h"
-#include "nimfx-message-private.h"
-#include <gio/gunixsocketaddress.h>
-#include <glib/gstdio.h>
-#include <string.h>
+#include "nimfx-test-server.h"
 
 typedef struct
 {
@@ -284,96 +281,30 @@ test_get_preedit_string_null_im (void)
   pango_attr_list_unref (attrs);
 }
 
-typedef struct
+static void
+put_preedit (GByteArray             *reply,
+             const gchar            *text,
+             gint                    cursor_pos,
+             const NimfxPreeditAttr *attrs,
+             guint                   n_attrs)
 {
-  GSocket       *listener;
-  GThread       *thread;
-  const gchar   *preedit_text;
-  NimfxPreeditAttr attrs[4];
-  guint          n_attrs;
-  gint           cursor_pos;
-} FakePreeditServer;
+  guint start = nimfx_begin_action (reply, NIMFX_ACTION_PREEDIT_CHANGED);
 
-static gchar *socket_path;
-
-static gpointer
-serve_preedit (gpointer data)
-{
-  FakePreeditServer *server = data;
-  GSocket *conn = g_socket_accept (server->listener, NULL, NULL);
-  g_assert_nonnull (conn);
-
-  NimfxMessage *message;
-  while ((message = nimfx_recv_message (conn)))
+  nimfx_put_text (reply, text);
+  nimfx_put_uint32 (reply, cursor_pos);
+  for (guint i = 0; i < n_attrs; i++)
   {
-    guint16 icid = message->header.icid;
-    NimfxMessageType type = message->header.type;
-    nimfx_message_unref (message);
-
-    if (type == NIMFX_MESSAGE_FOCUS_IN)
-    {
-      gsize text_len = strlen (server->preedit_text);
-      gsize payload_len = text_len + 1 +
-                          server->n_attrs * sizeof (NimfxPreeditAttr) +
-                          sizeof (gint);
-      g_autofree gchar *payload = g_malloc0 (payload_len);
-      memcpy (payload, server->preedit_text, text_len + 1);
-      if (server->n_attrs > 0)
-        memcpy (payload + text_len + 1, server->attrs,
-                server->n_attrs * sizeof (NimfxPreeditAttr));
-      memcpy (payload + payload_len - sizeof (gint),
-              &server->cursor_pos, sizeof (gint));
-
-      g_assert_true (nimfx_send_message (conn, icid,
-                                         NIMFX_MESSAGE_PREEDIT_CHANGED,
-                                         payload, payload_len, NULL));
-      NimfxMessage *reply = nimfx_recv_message (conn);
-      g_assert_nonnull (reply);
-      g_assert_cmpint (reply->header.type, ==,
-                       NIMFX_MESSAGE_PREEDIT_CHANGED_REPLY);
-      nimfx_message_unref (reply);
-    }
-
-    g_assert_true (nimfx_send_message (conn, icid, type + 1, NULL, 0, NULL));
+    nimfx_put_uint32 (reply, attrs[i].type);
+    nimfx_put_uint32 (reply, attrs[i].start_index);
+    nimfx_put_uint32 (reply, attrs[i].end_index);
   }
-
-  g_object_unref (conn);
-  return NULL;
+  nimfx_end_action (reply, start);
 }
 
-static FakePreeditServer *
-start_preedit_server (const gchar *text, const NimfxPreeditAttr *attrs,
-                      guint n_attrs, gint cursor_pos)
-{
-  FakePreeditServer *server = g_new0 (FakePreeditServer, 1);
-  server->preedit_text = text;
-  server->n_attrs = n_attrs;
-  if (n_attrs > 0)
-    memcpy (server->attrs, attrs, n_attrs * sizeof (NimfxPreeditAttr));
-  server->cursor_pos = cursor_pos;
-
-  g_autoptr(GSocketAddress) address =
-    g_unix_socket_address_new_with_type (socket_path, -1,
-                                         G_UNIX_SOCKET_ADDRESS_PATH);
-  server->listener = g_socket_new (G_SOCKET_FAMILY_UNIX, G_SOCKET_TYPE_STREAM,
-                                   G_SOCKET_PROTOCOL_DEFAULT, NULL);
-  g_assert_true (g_socket_bind (server->listener, address, FALSE, NULL));
-  g_assert_true (g_socket_listen (server->listener, NULL));
-  server->thread = g_thread_new ("fake-gtk-preedit", serve_preedit, server);
-  return server;
-}
-
-static void
-stop_preedit_server (FakePreeditServer *server)
-{
-  g_thread_join (server->thread);
-  g_object_unref (server->listener);
-  g_assert_cmpint (g_unlink (socket_path), ==, 0);
-  g_free (server);
-}
-
-static void
-test_get_preedit_string_with_im (void)
+/* A server that has wrong numbers in its preedit */
+static NimfxStatus
+answer_key (guint32     key,
+            GByteArray *reply)
 {
   const NimfxPreeditAttr attrs[] = {
     { NIMFX_PREEDIT_ATTR_UNDERLINE, 0, 2 },
@@ -381,14 +312,37 @@ test_get_preedit_string_with_im (void)
     { NIMFX_PREEDIT_ATTR_UNDERLINE, 0, 0 },
     { NIMFX_PREEDIT_ATTR_UNDERLINE, 2, 1 },
   };
-  FakePreeditServer *server = start_preedit_server ("한글", attrs, 4, 99);
-  NimfxIM *im = nimfx_im_new ();
 
-  nimfx_im_focus_in (im);
+  if (key == '1')
+    put_preedit (reply, "한글", 99, attrs, G_N_ELEMENTS (attrs));
+  else
+    put_preedit (reply, "한", -5, attrs, 1);
 
-  gchar *str = NULL;
+  return NIMFX_STATUS_HANDLED;
+}
+
+static void
+press (NimfxIM *im,
+       gchar    key)
+{
+  NimfxEvent event = { .key = { NIMFX_EVENT_KEY_PRESS, 0, key, 0 } };
+
+  g_assert_true (nimfx_im_filter_event (im, &event));
+}
+
+static void
+test_get_preedit_string_with_im (void)
+{
+  TestServer    *server      = test_server_start (TEST_SERVER_NORMAL);
+  NimfxIM       *im          = nimfx_im_new ();
+  gchar         *str         = NULL;
   PangoAttrList *pango_attrs = NULL;
-  gint cursor_pos = -1;
+  gint           cursor_pos  = -1;
+
+  test_server_answer_key = answer_key;
+  nimfx_im_focus_in (im);
+  press (im, '1');
+
   nimfx_gtk_get_preedit_string (im, &str, &pango_attrs, &cursor_pos);
   g_assert_cmpstr (str, ==, "한글");
   g_assert_cmpint (cursor_pos, ==, 2);
@@ -416,30 +370,20 @@ test_get_preedit_string_with_im (void)
   g_assert_cmpstr (str, ==, "한글");
   g_free (str);
 
-  g_object_unref (im);
-  stop_preedit_server (server);
-
   /* Negative cursor position is clamped to 0. */
-  server = start_preedit_server ("한", attrs, 1, -5);
-  im = nimfx_im_new ();
-  nimfx_im_focus_in (im);
+  press (im, '2');
   cursor_pos = 99;
   nimfx_gtk_get_preedit_string (im, NULL, NULL, &cursor_pos);
   g_assert_cmpint (cursor_pos, ==, 0);
+
   g_object_unref (im);
-  stop_preedit_server (server);
+  test_server_stop (server);
 }
 
 int
 main (int argc, char **argv)
 {
-  g_autofree gchar *runtime = g_dir_make_tmp ("nimfx-test-gtk-preedit-XXXXXX", NULL);
-  g_assert_nonnull (runtime);
-  g_setenv ("XDG_RUNTIME_DIR", runtime, TRUE);
-  g_autofree gchar *directory = g_build_filename (runtime, "nimfx", NULL);
-  g_assert_cmpint (g_mkdir (directory, 0700), ==, 0);
-  socket_path = g_build_filename (directory, "socket", NULL);
-
+  test_server_init ();
   g_test_init (&argc, &argv, NULL);
   g_test_add_func ("/gtk/preedit/multibyte-utf8", test_attrs_multibyte_utf8);
   g_test_add_func ("/gtk/preedit/clamping-and-filtering", test_attrs_clamping_and_filtering);
@@ -449,8 +393,6 @@ main (int argc, char **argv)
   g_test_add_func ("/gtk/event-dedup", test_event_dedup);
   gint status = g_test_run ();
 
-  g_rmdir (directory);
-  g_rmdir (runtime);
-  g_free (socket_path);
+  test_server_exit ();
   return status;
 }

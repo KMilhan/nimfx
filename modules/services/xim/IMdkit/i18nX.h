@@ -48,6 +48,7 @@ Bool Xi18nXWait (NimfxXim *xim,
                  CARD8 major_opcode,
                  CARD8 minor_opcode);
 Bool Xi18nXDisconnect (NimfxXim *xim, CARD16 connect_id);
+CARD16 Xi18nXFindConnection (NimfxXim *xim, Window client_win);
 Bool Xi18nXSend (NimfxXim *xim,
                  CARD16 connect_id,
                  unsigned char *reply,

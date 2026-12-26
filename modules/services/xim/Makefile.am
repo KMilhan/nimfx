@@ -29,6 +29,7 @@ libimdkit_la_CFLAGS = \
 	-Wno-sign-compare \
 	-Wno-unused-parameter \
 	-I$(top_srcdir)/libnimfx \
+	-I$(top_srcdir)/libnimfx-server \
 	-DG_LOG_DOMAIN=\"nimfx\" \
 	$(NIMFX_XIM_DEPS_CFLAGS)
 
@@ -45,15 +46,24 @@ libnimfx_xim_la_SOURCES = \
 libnimfx_xim_la_CFLAGS = \
 	$(EXTRA_CFLAGS) \
 	-I$(top_srcdir)/libnimfx \
+	-I$(top_srcdir)/libnimfx-server \
 	-I$(top_builddir)/libnimfx \
 	-DG_LOG_DOMAIN=\"nimfx\" \
 	$(NIMFX_XIM_DEPS_CFLAGS)
 
 libnimfx_xim_la_LDFLAGS = -avoid-version -module $(NIMFX_XIM_DEPS_LIBS)
-libnimfx_xim_la_LIBADD  = libimdkit.la $(top_builddir)/libnimfx/libnimfx.la
+libnimfx_xim_la_LIBADD  = libimdkit.la $(top_builddir)/libnimfx-server/libnimfx-server.la $(top_builddir)/libnimfx/libnimfx.la
 
-check_PROGRAMS = test-xim-feedback test-xim-imdkit
+check_PROGRAMS = test-xim test-xim-feedback test-xim-imdkit
 TESTS = $(check_PROGRAMS)
+
+test_xim_SOURCES = test-xim.c nimfx-xim.c nimfx-xim-ic.c
+test_xim_CFLAGS  = $(libnimfx_xim_la_CFLAGS) -DNIMFX_COMPILATION
+test_xim_LDADD   = \
+	libimdkit.la \
+	$(top_builddir)/libnimfx-server/libnimfx-server-private.la \
+	$(NIMFX_XIM_DEPS_LIBS)
+
 test_xim_feedback_SOURCES = test-xim-feedback.c nimfx-xim-feedback.h
 test_xim_feedback_CFLAGS  = $(libnimfx_xim_la_CFLAGS)
 test_xim_feedback_LDADD   = $(top_builddir)/libnimfx/libnimfx.la $(NIMFX_XIM_DEPS_LIBS)

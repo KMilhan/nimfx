@@ -28,9 +28,10 @@
 
 #include <glib-object.h>
 #include "nimfx-events.h"
+#include "nimfx-macros.h"
 #include "nimfx-types.h"
 
-G_BEGIN_DECLS
+NIMFX_BEGIN_DECLS
 
 #define NIMFX_TYPE_IM             (nimfx_im_get_type ())
 #define NIMFX_IM(obj)             (G_TYPE_CHECK_INSTANCE_CAST ((obj), NIMFX_TYPE_IM, NimfxIM))
@@ -88,6 +89,6 @@ void      nimfx_im_set_surrounding         (NimfxIM              *im,
                                             gint                  len,
                                             gint                  cursor_index);
 
-G_END_DECLS
+NIMFX_END_DECLS
 
 #endif /* __NIMFX_IM_H__ */

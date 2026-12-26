@@ -64,7 +64,22 @@ static XClient *NewXClient (NimfxXim *xim, Window new_client)
                                                 DefaultRootWindow (xim->display),
                                                 0, 0, 1, 1, 0, 0, 0);
     client->trans_rec = x_client;
+    /* Tells when the program is gone. Most programs exit without XCloseIM (). */
+    XSelectInput (xim->display, new_client, StructureNotifyMask);
     return ((XClient *) x_client);
+}
+
+/* Returns 0 if no program uses this window for its messages. */
+CARD16 Xi18nXFindConnection (NimfxXim *xim, Window client_win)
+{
+    Xi18nClient *client;
+
+    for (client = xim->address.clients; client != NULL; client = client->next)
+        if (client->trans_rec != NULL &&
+            ((XClient *) client->trans_rec)->client_win == client_win)
+            return client->connect_id;
+
+    return 0;
 }
 
 static unsigned char *ReadXIMMessage (NimfxXim *xim,

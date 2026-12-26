@@ -1,11 +1,13 @@
-.TH nimfx 1 "7 Jun 2019"
+.TH nimfx 1 "26 Dec 2026"
 .SH NAME
 nimfx \- Nimfx input method daemon
 .SH SYNOPSIS
 .B nimfx
 [OPTIONS]
 .SH DESCRIPTION
-nimfx is an input method daemon.
+nimfx is an input method daemon. Each user needs only one. If one runs already, this
+program ends at once. A daemon that the compositor starts as its input method, as KWin
+does, replaces the one that runs.
 .SH OPTIONS
 .TP
 .B \-h, \-\-help
@@ -14,9 +16,13 @@ Show help messages
 .B \-\-debug
 Log debugging messages
 .TP
+.B \-\-no\-daemon
+Stay in the foreground
+.TP
 .B \-\-version
 Show version
 .SH "EXIT STATUS"
 It returns 0 on success, non-zero on failure.
 .SH "SEE ALSO"
-.BR nimfx-settings (1)
+.BR nimfx-settings (1),
+.BR nimfx-doctor (1)

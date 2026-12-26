@@ -40,8 +40,8 @@ test_parse_engine_method (void)
   g_assert_null (method_id);
   g_clear_pointer (&engine_id, g_free);
 
-  g_assert_true (nimfx_indicator_parse_engine_method ("nimfx-m17n,ko,han2", &engine_id, &method_id));
-  g_assert_cmpstr (engine_id, ==, "nimfx-m17n");
+  g_assert_true (nimfx_indicator_parse_engine_method ("nimfx-test,ko,han2", &engine_id, &method_id));
+  g_assert_cmpstr (engine_id, ==, "nimfx-test");
   g_assert_cmpstr (method_id, ==, "ko,han2");
   g_clear_pointer (&engine_id, g_free);
   g_clear_pointer (&method_id, g_free);

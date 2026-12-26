@@ -29,21 +29,6 @@
  * @section_id: nimfx-types
  */
 
-/**
- * nimfx_key_new:
- *
- * Creates a new #NimfxKey. All fields are set to 0.
- *
- * Return: a new #NimfxKey, which should be freed with nimfx_key_free().
- */
-NimfxKey *
-nimfx_key_new ()
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  return g_new0 (NimfxKey, 1);
-}
-
 /* g_enum_get_value_by_nick() ignores case since GLib 2.87. It returns J for j,
  * and no key press matches such a shortcut. */
 static const GEnumValue *
@@ -58,17 +43,9 @@ nimfx_key_sym_from_nick (GEnumClass *enum_class, const gchar *nick)
   return NULL;
 }
 
-/**
- * nimfx_key_new_from_nicks:
- * @nicks: an array of gchar
- *
- * Return: a new #NimfxKey, which should be freed with nimfx_key_free().
- */
-NimfxKey *
+static NimfxKey *
 nimfx_key_new_from_nicks (const gchar **nicks)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
   NimfxKey         *key = g_new0 (NimfxKey, 1);
   const GEnumValue *enum_value;  /* Do not free */
   GFlagsValue      *flags_value; /* Do not free */
@@ -186,26 +163,10 @@ nimfx_key_freev (NimfxKey **keys)
   {
     int i;
     for (i = 0; keys[i] != NULL; i++)
-      nimfx_key_free (keys[i]);
+      g_free (keys[i]);
 
     g_free (keys);
   }
-}
-
-/**
- * nimfx_key_free:
- * @key: a #NimfxKey
- *
- * Frees a @key
- */
-void
-nimfx_key_free (NimfxKey *key)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  g_return_if_fail (key != NULL);
-
-  g_free (key);
 }
 
 /**

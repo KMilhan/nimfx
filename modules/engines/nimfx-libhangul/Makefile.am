@@ -11,35 +11,31 @@ libnimfx_libhangul_la_SOURCES = nimfx-libhangul.c
 libnimfx_libhangul_la_CFLAGS  = \
 	$(EXTRA_CFLAGS) \
 	-I$(top_srcdir)/libnimfx \
+	-I$(top_srcdir)/libnimfx-server \
 	-DG_LOG_DOMAIN=\"nimfx\" \
 	-DMSSYMBOL_PATH=\"$(mssymboldir)/$(mssymbol_DATA)\" \
 	$(NIMFX_LIBHANGUL_DEPS_CFLAGS)
 
 libnimfx_libhangul_la_LDFLAGS = -avoid-version -module $(NIMFX_LIBHANGUL_DEPS_LIBS)
-libnimfx_libhangul_la_LIBADD  = $(top_builddir)/libnimfx/libnimfx.la
+libnimfx_libhangul_la_LIBADD  = $(top_builddir)/libnimfx-server/libnimfx-server.la $(top_builddir)/libnimfx/libnimfx.la
 
 check_PROGRAMS = test-nimfx-libhangul
 TESTS = $(check_PROGRAMS)
 test_nimfx_libhangul_SOURCES = \
 	test-nimfx-libhangul.c \
-	nimfx-libhangul.c \
-	$(top_srcdir)/libnimfx/nimfx-types.c \
-	$(top_srcdir)/libnimfx/nimfx-events.c \
-	$(top_srcdir)/libnimfx/nimfx-utils.c
-nodist_test_nimfx_libhangul_SOURCES = \
-	$(top_builddir)/libnimfx/nimfx-enum-types.c
+	nimfx-libhangul.c
 test_nimfx_libhangul_CFLAGS  = \
 	$(EXTRA_CFLAGS) \
 	-DNIMFX_COMPILATION \
 	-I$(top_srcdir)/libnimfx \
-	-I$(top_builddir)/libnimfx \
+	-I$(top_srcdir)/libnimfx-server \
 	-DG_LOG_DOMAIN=\"nimfx\" \
 	-DMSSYMBOL_PATH=\"$(abs_srcdir)/mssymbol.txt\" \
 	-DSCHEMA_SRCDIR=\"$(abs_srcdir)\" \
 	$(NIMFX_LIBHANGUL_DEPS_CFLAGS)
-test_nimfx_libhangul_LDADD   = $(NIMFX_LIBHANGUL_DEPS_LIBS)
+test_nimfx_libhangul_LDADD   = $(top_builddir)/libnimfx-server/libnimfx-server-private.la $(NIMFX_LIBHANGUL_DEPS_LIBS)
 
-EXTRA_DIST = $(mssymbol_DATA)
+EXTRA_DIST = $(mssymbol_DATA) $(gsettings_SCHEMAS)
 
 DISTCLEANFILES = Makefile.in
 

@@ -3,7 +3,7 @@ set -euo pipefail
 toolkit=$1
 if [[ ${NIMFX_CHECK_MODE:-} == sanitize ]]; then
     # The Xvfb test uses Cairo; do not initialize unused GPU driver caches
-    # in either GTK4 clients or the GTK4 candidate/preedit daemon modules.
+    # in either GTK4 clients or the GTK4 popup of the daemon.
     export GDK_DISABLE=gl,vulkan GTK_A11Y=none
     if ! pkg-config --atleast-version=4.18 gtk4; then
         export GDK_DEBUG=gl-disable,vulkan-disable
@@ -150,9 +150,7 @@ clear_entry
 old_helper=$(pgrep -P "$nimfx_pid" -f mozc_emacs_helper)
 kill "$old_helper"
 sleep 0.2
-xdotool type --clearmodifiers x
-sleep 0.2
-clear_entry
+# The first key starts a new helper, and must not get lost.
 xdotool type --clearmodifiers --delay 80 nihongo
 xdotool key space Return
 wait_text 日本語

@@ -22,10 +22,8 @@
 #ifndef __NIMFX_XIM_IC_H__
 #define __NIMFX_XIM_IC_H__
 
-#include <glib-object.h>
-#include "nimfx.h"
+#include <nimfx-modules.h>
 #include "IMdkit/Xi18n.h"
-#include "nimfx-xim.h"
 
 G_BEGIN_DECLS
 
@@ -47,25 +45,24 @@ struct _NimfxXimICClass
 
 struct _NimfxXimIC
 {
-  NimfxServiceIC parent_instance;
-  guint16    connect_id;
-  guint16    icid;
-  gint       prev_preedit_length;
-  CARD32     input_style;
-  Window     client_window;
-  Window     focus_window;
-  NimfxXim  *xim;
+  NimfxServiceIC  parent_instance;
+
+  NimfxXim       *xim;
+  guint16         connect_id;
+  guint16         icid;
+  gint            preedit_length; /* What the program shows, in characters */
+  Window          client_window;
+  Window          focus_window;
+  gboolean        has_spot;
+  XPoint          spot; /* Where the text goes, in the focus window */
 };
 
-GType       nimfx_xim_ic_get_type (void) G_GNUC_CONST;
-NimfxXimIC *nimfx_xim_ic_new      (NimfxXim *xim,
-                                   guint16   connect_id,
-                                   guint16   icid);
-void        nimfx_xim_ic_set_cursor_location (NimfxXimIC  *xic,
-                                              gint         x,
-                                              gint         y);
+GType       nimfx_xim_ic_get_type               (void) G_GNUC_CONST;
+NimfxXimIC *nimfx_xim_ic_new                    (NimfxXim   *xim,
+                                                 guint16     connect_id,
+                                                 guint16     icid);
+void        nimfx_xim_ic_update_cursor_location (NimfxXimIC *xic);
 
 G_END_DECLS
 
 #endif /* __NIMFX_XIM_IC_H__ */
-
