@@ -1,5 +1,14 @@
 lib_LTLIBRARIES = libnimfx.la
 
+# The server and nimfx-doctor speak the protocol too, but other programs must not.
+noinst_LTLIBRARIES = libnimfx-protocol.la
+
+libnimfx_protocol_la_SOURCES = \
+	nimfx-protocol.c \
+	nimfx-protocol-private.h \
+	$(NULL)
+libnimfx_protocol_la_CFLAGS = -fvisibility=hidden $(libnimfx_la_CFLAGS)
+
 BUILT_SOURCES = \
 	nimfx-enum-types.c \
 	nimfx-enum-types-private.h \
@@ -120,8 +129,11 @@ gsettings_SCHEMAS = org.nimfx.gschema.xml
 
 EXTRA_DIST = nimfx.pc.in
 
-check_PROGRAMS = test-memory test-im test-engine
+check_PROGRAMS = test-protocol test-memory test-im test-engine
 TESTS = $(check_PROGRAMS)
+test_protocol_SOURCES = test-protocol.c
+test_protocol_CFLAGS = $(libnimfx_la_CFLAGS)
+test_protocol_LDADD = libnimfx-protocol.la libnimfx.la $(LIBNIMFX_DEPS_LIBS)
 test_memory_SOURCES = test-memory.c
 test_memory_CFLAGS = $(libnimfx_la_CFLAGS) -I$(top_builddir)/libnimfx
 test_memory_LDADD = libnimfx.la $(LIBNIMFX_DEPS_LIBS)
