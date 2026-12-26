@@ -1,3 +1,6 @@
+AUTOMAKE_OPTIONS = foreign
+EXTRA_DIST = Changelog.md
+
 # "." comes first, so that install-data-local runs before anything is installed.
 SUBDIRS = . libnimfx modules bin po data docs
 
@@ -12,10 +15,6 @@ DISTCLEANFILES = \
 	config.h.in~ \
 	configure \
 	gtk-doc.make
-
-clean-local:
-	@debian/rules clean || true
-	rm -rf $(STAMP_DIR) $(SOURCE_DIR) debian/tmp config.log config.status
 
 distclean-local:
 	rm -rf autom4te.cache build-aux m4
@@ -41,7 +40,3 @@ endif
 
 update-gtk-icon-cache:
 	(cd data/icons; make update-gtk-icon-cache)
-
-ChangeLog:
-
-.PHONY: ChangeLog
