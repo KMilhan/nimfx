@@ -10,9 +10,9 @@ USER root
 # Upstream still needs these packages. This fork does not, so its image lacks them.
 RUN if command -v apt-get > /dev/null; then \
       apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        intltool libayatana-appindicator3-dev libxklavier-dev; \
+        git intltool libayatana-appindicator3-dev libxklavier-dev; \
     else \
-      pacman -Syu --noconfirm --needed intltool libayatana-appindicator libxklavier; \
+      pacman -Syu --noconfirm --needed git intltool libayatana-appindicator libxklavier; \
     fi
 RUN git init /opt/upstream-nimf \
  && git -C /opt/upstream-nimf remote add origin "$UPSTREAM_REPOSITORY" \

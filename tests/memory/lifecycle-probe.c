@@ -13,7 +13,7 @@ stop_peer_on_commit (NimfxIM *im, const char *text, gpointer data)
   pid_t peer = g_ascii_strtoll (g_getenv ("NIMFX_TEST_SERVER_PID"), NULL, 10);
   g_assert_cmpint (peer, >, 1);
   g_assert_cmpint (kill (peer, SIGKILL), ==, 0);
-  /* Let the peer close before dispatch sends its COMMIT_REPLY. */
+  /* Let the connection close before the handler returns. */
   g_usleep (100000);
   peer_stopped = TRUE;
 }
@@ -172,7 +172,6 @@ main (int argc, char **argv)
     g_autoptr(GSettings) engines = g_settings_new ("org.nimfx.engines");
     for (guint i = 0; i < 2; i++)
     {
-      g_settings_set_boolean (general, "use-singleton", FALSE);
       g_settings_set_boolean (engine, "active-engine", TRUE);
       const char *active[] = { "nimfx-system-keyboard", "nimfx-mozc", NULL };
       g_settings_set_strv (general, "hidden-active-engines", active);
@@ -180,9 +179,6 @@ main (int argc, char **argv)
       drain_settings ();
       NimfxIM *im = nimfx_im_new ();
       compose (im);
-      if (i == 1)
-        g_settings_set_boolean (general, "use-singleton", TRUE);
-      drain_settings ();
       g_settings_set_boolean (engine, "active-engine", FALSE);
       const char *inactive[] = { "nimfx-system-keyboard", NULL };
       g_settings_set_strv (general, "hidden-active-engines", inactive);

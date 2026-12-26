@@ -213,9 +213,9 @@ neither widget callbacks nor these whole-stack results isolate framework CPU cos
 
 ## Related checks
 
-`bash tests/cursor/run.sh nimfx-latency-ubuntu:test` reuses the images built here to prove
-that a window move still produces a fresh cursor location. It is the correctness gate for
-the cached root coordinates in the GTK client modules, described in tests/cursor/README.md.
+`modules/clients/gtk/test-gtk-context.c` proves that a window move still produces a fresh
+cursor location. It is the correctness gate for the cached root coordinates in the GTK
+client modules. `make check` runs it if there is an X server.
 
 ## Recorded results
 

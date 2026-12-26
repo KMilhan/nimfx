@@ -3,14 +3,16 @@ set -euo pipefail
 # shellcheck source=tests/memory/flags.sh
 source /src/tests/memory/flags.sh
 cp /src/memory-analysis.log /results/analysis.log
-cp /src/libnimfx/test-memory.log /results/core-unit.log
+cp /src/libnimfx/test-protocol.log /results/core-unit.log
 if [[ $NIMFX_CHECK_MODE == analyze ]]; then
     echo 'PASS static analysis and unit tests'
     exit
 fi
 export ASAN_OPTIONS="$ASAN_OPTIONS:log_path=/results/asan"
 export NO_AT_BRIDGE=1
-export GDK_BACKEND=x11 GSK_RENDERER=cairo GDK_DISABLE=gl,vulkan GTK_A11Y=none
+# With "none", GTK 4 does not free the labels of a button that has a mnemonic.
+export GTK_A11Y=test
+export GDK_BACKEND=x11 GSK_RENDERER=cairo GDK_DISABLE=gl,vulkan
 if ! pkg-config --atleast-version=4.18 gtk4; then
     export GDK_DEBUG=gl-disable,vulkan-disable
 fi

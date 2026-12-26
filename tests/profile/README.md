@@ -71,23 +71,27 @@ No key values, input strings, surrounding text, or object pointers are recorded.
 | `client.filter` | `nimfx_im_filter_event`, including its lock and synchronous request |
 | `client.lock` | Acquisition of the client transport lock |
 | `client.request` | Send and wait for a client request |
-| `client.dispatch` | Callback delivery to the toolkit and reply acknowledgement |
+| `client.dispatch` | Reading one message from the server and queueing its actions |
 | `client.state` | Copying a received preedit string and attributes into `NimfxIM` |
 | `client.signal` | `NimfxIM` signal emission, including toolkit and application handlers |
 | `gtk.preedit` | GTK module conversion of the preedit to a Pango attribute list |
 | `gtk.cursor` | GTK module conversion of the cursor area to root coordinates |
 | `server.filter` | Shortcut dispatch and language-engine filtering |
-| `engine.filter` | Language-engine call, including its nested callbacks |
-| `server.emit` | Synchronous preedit/commit/surrounding callback round trip |
-| `ipc.send`, `ipc.receive`, `ipc.wait` | Transport, validation, and nested main-context dispatch |
+| `engine.filter` | Language-engine call, including the actions that it emits |
+| `server.emit` | Adding one preedit, commit or other action to the reply |
+| `ipc.send`, `ipc.receive`, `ipc.wait` | Writing, reading, and the wait of the program for the reply |
 | `hangul.process` | The `hangul_ic_process` call only |
-| `mozc.key`, `mozc.start` | Helper key operation and lazy startup check |
-| `mozc.request`, `mozc.read`, `mozc.parse` | Helper request, reply wait/read, and S-expression parsing |
+| `mozc.key`, `mozc.start` | Queueing a key for the helper, and the lazy startup check |
+| `mozc.request`, `mozc.read`, `mozc.parse` | Writing to the helper, reading what has arrived, and S-expression parsing |
 
-`detail` identifies message type for transport/request/dispatch spans, and
-press (0) or release (1) for filter spans. Message numbers are defined in
-`libnimfx/nimfx-message-private.h`: for example, filter/reply are 5/6,
-preedit-start/reply 19/20, preedit-changed/reply 23/24, and commit/reply 25/26.
+`detail` is press (0) or release (1) for filter spans. For the other spans it is
+a number from `libnimfx/nimfx-protocol-private.h`:
+
+- The message type in `client.request`, `client.dispatch` and `ipc.send`. A key is
+  4 and its reply is 257.
+- The action type in `client.state`, `client.signal` and `server.emit`. For
+  example, a changed preedit is 2 and a commit is 4.
+
 No message contents are captured.
 
 Inclusive wall time contains nested calls. Exclusive wall time subtracts only
@@ -102,11 +106,11 @@ existing observer's microsecond injection timestamps.
 Client and server intervals overlap. Do not add their inclusive times.
 `outside_server_us` is client duration minus server duration; it includes client
 work and transport/scheduling outside the server filter, not pure socket cost.
+The Mozc engine does not wait for its helper inside `server.filter`. The time that
+Mozc needs is therefore also in `outside_server_us`.
 `client.signal` self time is toolkit work, such as GTK layout. In the latency
 fixture it also includes the probe's own preedit and text handlers. Nested
 cursor-location requests and the `gtk.*` spans are its instrumented children.
-Similarly, `engine.filter` includes callback waits; use its children and CPU
-columns before calling it an engine-computation hotspot.
 
 ## Validate overhead
 

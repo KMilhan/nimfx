@@ -83,14 +83,13 @@ A performance change is kept only when these pass:
 
 | Gate | Command |
 |---|---|
-| unit and integration tests | `make check`, run by the image build |
+| unit and integration tests | `bash tests/regression/run.sh fedora.latest unit`, which also has a display |
 | leak and sanitizer lifecycle | `REUSE_BASE=1 bash tests/memory/run.sh ubuntu sanitize` |
-| cursor position after a window move | `bash tests/cursor/run.sh <image>` |
 | profiler self checks | `bash tests/profile/check.sh` |
 | runner argument plumbing | `bash tests/latency/check.sh` |
 
-`tests/cursor/run.sh` is the gate that rejected cached cursor variants which reported a stale
-candidate position after a window move.
+The unit tests include `modules/clients/gtk/test-gtk-context.c`. It rejects cached cursor
+variants that report a stale candidate position after a window move.
 
 ## Limits
 

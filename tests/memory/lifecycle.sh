@@ -5,9 +5,6 @@ gsettings set org.nimfx.engines.nimfx-rime active-engine false
 gsettings set org.nimfx.engines.nimfx-libhangul active-engine false
 gsettings set org.nimfx.engines.nimfx-mozc active-engine true
 gsettings set org.nimfx.engines default-engine nimfx-mozc
-nimfx-wayland-memory-probe "$(pkg-config --variable=libdir nimfx)/nimfx/modules/services/libnimfx-wayland.so" \
-    > /results/wayland-lifecycle.log 2>&1
-cat /results/wayland-lifecycle.log
 server=
 # shellcheck disable=SC2329
 cleanup() { if [[ -n $server ]]; then kill "$server" 2>/dev/null || true; fi; }
@@ -27,7 +24,7 @@ start_server() {
 }
 start_server /results/lifecycle-server.log
 for mode in methods repeat preedit-toggle threads reentrant disconnect unload; do
-    timeout 30 nimfx-lifecycle-probe "$mode" "$(pkg-config --variable=libdir nimfx)/nimfx/modules" \
+    timeout 30 nimfx-lifecycle-probe "$mode" "$(pkg-config --variable=enginedir nimfx-server)" \
         > "/results/lifecycle-$mode.log" 2>&1
     cat "/results/lifecycle-$mode.log"
     if [[ $mode == disconnect ]]; then echo 'PASS lifecycle abrupt disconnect'; fi

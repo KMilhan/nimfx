@@ -1,3 +1,5 @@
 # Fontconfig retains process-wide font caches in the GTK/Pango shutdown path.
 # Do not suppress GLib, GTK, Nimfx, or allocation functions: that hides our leaks.
 leak:libfontconfig.so
+# The offscreen platform of Qt 5 never frees its screen. Only a unit test uses it.
+leak:libqoffscreen.so

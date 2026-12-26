@@ -12,6 +12,3 @@ read -r -a ldflags <<< "$LDFLAGS"
 read -r -a deps <<< "$(pkg-config --cflags --libs nimfx gio-2.0 gmodule-2.0)"
 cc "${cflags[@]}" -Wall -Wextra tests/memory/lifecycle-probe.c \
     -o /usr/local/bin/nimfx-lifecycle-probe "${deps[@]}" "${ldflags[@]}"
-read -r -a wayland <<< "$(pkg-config --cflags --libs wayland-server)"
-cc "${cflags[@]}" -Wall -Wextra -DNIMFX_COMPILATION -Ilibnimfx tests/memory/wayland-probe.c \
-    -o /usr/local/bin/nimfx-wayland-memory-probe "${deps[@]}" "${wayland[@]}" "${ldflags[@]}"

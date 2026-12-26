@@ -136,9 +136,9 @@ The screen term is sampled more finely than in the unpinned tables above, which 
 
 The GTK3 and GTK4 client modules cache the root coordinates of the client window and reuse
 them while the geometry GDK already tracks stays the same. This removes an
-`XTranslateCoordinates` round trip from the key path. `bash tests/cursor/run.sh <image>` is
-the correctness gate: it moves a window and requires one cursor report before the move and
-one after it.
+`XTranslateCoordinates` round trip from the key path.
+`modules/clients/gtk/test-gtk-context.c` is the correctness gate: it moves a window and
+requires one cursor report before the move and one after it.
 
 Both arms were built from the same tree, so they carry the same driver and probe, and the
 arm order is reversed between repeats. Arch, Korean, `POLL_US=150`, `CPUSET=0-3`, 100
@@ -176,7 +176,6 @@ iterations, 10 warmup, four repeats. Both negative controls passed in all eight 
   Mozc first conversion work rather than Nimfx startup.
 
     REUSE_BASE=1 CPUSET=0-3 POLL_US=150 INPUT_LANGUAGE=ko bash tests/latency/run.sh arch
-    bash tests/cursor/run.sh nimfx-latency-arch:test
 
 ## Reproduce
 
