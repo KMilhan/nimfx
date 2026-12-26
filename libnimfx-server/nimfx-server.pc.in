@@ -1,0 +1,13 @@
+prefix=@prefix@
+exec_prefix=@exec_prefix@
+libdir=@libdir@
+includedir=@includedir@
+enginedir=${libdir}/nimfx/modules
+servicedir=${libdir}/nimfx/modules/services
+
+Name: Nimfx Server
+Description: Library for the engines and services of the Nimfx input method server
+Version: @VERSION@
+Requires: nimfx = @VERSION@
+Libs: -L${libdir} -lnimfx-server
+Cflags: -I${includedir}/nimfx
