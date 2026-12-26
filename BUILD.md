@@ -1,231 +1,155 @@
-# Building Nimfx Packages
+# Building Nimfx
 
 To install Nimfx, start with [INSTALL.md](INSTALL.md). It builds the package in a container, so you do not need the dependencies listed here. After a build from this page, continue with [the setup](INSTALL.md#2-set-up-your-desktop).
 
-## Debian Package
-To build a Debian package for Nimfx, follow these steps:
+## Get the source and the dependencies
 
-### Install Dependencies:
-
-```bash
-sudo apt-get update
-sudo apt-get install build-essential devscripts debhelper autoconf automake libtool \
-    gettext autopoint pkg-config gtk-doc-tools \
-    libglib2.0-dev libgtk-3-dev libgtk-3-bin libgtk-4-dev libgtk-4-bin libibus-1.0-dev \
-    qtbase5-dev qtbase5-private-dev \
-    qt6-base-dev qt6-base-private-dev qt6-tools-dev qt6-tools-dev-tools \
-    librsvg2-bin fonts-noto-cjk libhangul-dev librime-dev \
-    libxkbcommon-dev libxkbregistry-dev libx11-dev libxkbfile-dev \
-    libwayland-dev wayland-protocols
-```
-
-### Clone the Repository:
-
-```bash
-git clone https://github.com/KMilhan/nimfx.git
-cd nimfx
-```
-
-Build the Package:
-```bash
-debuild -us -uc
-```
-Install the Package:
-```bash
-sudo apt install ../nimfx_*.deb
-```
-
-## RPM Package
-To build an RPM package for Nimfx, follow these steps:
-
-### Install Dependencies:
-
-```bash
-# Fedora
-sudo dnf install autoconf automake libtool pkgconf-pkg-config gcc gcc-c++ make \
-    gettext-devel glib2-devel gtk-doc gtk3-devel gtk4-devel ibus-devel \
-    libhangul-devel librime-devel \
-    librsvg2-tools google-noto-cjk-fonts expat-devel im-chooser \
-    libxkbcommon-devel libX11-devel libxkbfile-devel \
-    wayland-devel wayland-protocols-devel \
-    qt5-qtbase-devel qt5-qtbase-private-devel \
-    qt6-qtbase-devel qt6-qtbase-private-devel qt6-qttools-devel \
-    rpm-build rpmdevtools
-
-# openSUSE Leap 16.1
-sudo zypper install -y rpm-build rpmdevtools autoconf automake libtool make \
-    pkgconf-pkg-config gettext-tools gcc gcc-c++ glib2-devel gtk-doc \
-    gtk3-devel gtk4-devel ibus-devel libhangul-devel librime-devel \
-    libexpat-devel libxkbcommon-devel libxkbregistry-devel libX11-devel \
-    libxkbfile-devel wayland-devel wayland-protocols-devel \
-    google-noto-sans-cjk-fonts librsvg-devel rsvg-convert \
-    libqt5-qtbase-devel libqt5-qtbase-private-headers-devel \
-    qt6-base-devel qt6-base-private-devel
-```
-
-### Create RPM and Install:
-```bash
-rpmdev-setuptree
-tar czf ~/rpmbuild/SOURCES/nimfx-1.4.19.tar.gz --transform 'flags=r;s,^,nimfx-1.4.19/,' --exclude=.git --exclude=dist .
-cp nimfx.spec ~/rpmbuild/SPECS/
-rpmbuild -ba ~/rpmbuild/SPECS/nimfx.spec
-# Fedora
-sudo dnf install ~/rpmbuild/RPMS/$(uname -m)/nimfx-*.rpm
-# openSUSE
-sudo zypper install --allow-unsigned-rpm ~/rpmbuild/RPMS/$(uname -m)/nimfx-*.rpm
-```
-
-### Sign an RPM Package
-```bash
-echo "%_signature gpg" >> ~/.rpmmacros
-echo "%_gpg_name HamoniKR Team <pkg@hamonikr.org>" >> ~/.rpmmacros
-rpm --addsign ./dist/opensuse/nimfx-*.rpm
-rpm -Kv ./dist/opensuse/nimfx-*.rpm
-```
-
-## Arch Linux Package
-To build an Arch Linux package for Nimfx, follow these steps:
-
-### Install Dependencies:
-
-```bash
-sudo pacman -S --needed base-devel git glib2 glib2-devel gettext \
-    gtk3 gtk4 qt5-base qt6-base libibus librsvg noto-fonts-cjk libhangul librime \
-    libxkbcommon libxkbfile wayland wayland-protocols gtk-doc
-```
-
-### Clone and Build:
-
-`PKGBUILD` downloads a release tag, and this repository has no tag yet. Until then,
-build from a clone as described in [INSTALL.md](INSTALL.md#arch-linux).
-
-## Build from Source
-Open a terminal and run the steps below for your distribution.
-
-### Install Dependencies:
-```bash
-# Debian, Ubuntu, Linux Mint
-sudo apt-get install build-essential devscripts debhelper autoconf automake libtool \
-    gettext autopoint pkg-config gtk-doc-tools \
-    libglib2.0-dev libgtk-3-dev libgtk-3-bin libgtk-4-dev libgtk-4-bin libibus-1.0-dev \
-    qtbase5-dev qtbase5-private-dev \
-    qt6-base-dev qt6-base-private-dev qt6-tools-dev qt6-tools-dev-tools \
-    librsvg2-bin fonts-noto-cjk libhangul-dev librime-dev \
-    libxkbcommon-dev libxkbregistry-dev libx11-dev libxkbfile-dev \
-    libwayland-dev wayland-protocols
-
-# Fedora
-sudo dnf install autoconf automake libtool pkgconf-pkg-config gcc gcc-c++ make \
-    gettext-devel glib2-devel gtk-doc gtk3-devel gtk4-devel ibus-devel \
-    libhangul-devel librime-devel \
-    librsvg2-tools google-noto-cjk-fonts expat-devel im-chooser \
-    libxkbcommon-devel libX11-devel libxkbfile-devel \
-    wayland-devel wayland-protocols-devel \
-    qt5-qtbase-devel qt5-qtbase-private-devel \
-    qt6-qtbase-devel qt6-qtbase-private-devel qt6-qttools-devel
-
-# openSUSE Leap 16.1
-sudo zypper install autoconf automake libtool make pkgconf-pkg-config \
-    gettext-tools gcc gcc-c++ glib2-devel gtk-doc gtk3-devel gtk4-devel ibus-devel \
-    libhangul-devel librime-devel libexpat-devel \
-    libxkbcommon-devel libxkbregistry-devel libX11-devel libxkbfile-devel \
-    wayland-devel wayland-protocols-devel google-noto-sans-cjk-fonts \
-    librsvg-devel rsvg-convert \
-    libqt5-qtbase-devel libqt5-qtbase-private-headers-devel \
-    qt6-base-devel qt6-base-private-devel
-```
-
-### Compile and Install:
 ```bash
 git clone https://github.com/KMilhan/nimfx
 cd nimfx
+```
+
+The package files in this folder name the dependencies. These commands install them:
+
+```bash
+# Debian, Ubuntu and Linux Mint
+sudo apt-get update
+sudo apt-get build-dep ./
+
+# Fedora
+sudo dnf install rpm-build
+sudo dnf builddep ./nimfx.spec
+
+# openSUSE Leap 16.1
+sudo zypper install rpm-build
+rpmspec -q --buildrequires nimfx.spec | xargs -d '\n' sudo zypper install
+
+# Arch Linux
+(source ./PKGBUILD && sudo pacman -S --needed base-devel git "${depends[@]}" "${makedepends[@]}")
+```
+
+## Debian package
+
+```bash
+dpkg-buildpackage -b -us -uc
+sudo apt install ../nimfx_*.deb
+```
+
+## RPM package
+
+```bash
+version=$(sed -n 's/^Version: *//p' nimfx.spec)
+mkdir -p ~/rpmbuild/SOURCES
+git archive --prefix="nimfx-$version/" -o ~/rpmbuild/SOURCES/nimfx-$version.tar.gz HEAD
+rpmbuild -bb nimfx.spec
+
+# Fedora
+sudo dnf install ~/rpmbuild/RPMS/$(uname -m)/nimfx-$version-*.rpm
+
+# openSUSE
+sudo zypper install --allow-unsigned-rpm ~/rpmbuild/RPMS/$(uname -m)/nimfx-$version-*.rpm
+```
+
+`git archive` takes the last commit, so commit your changes first.
+
+If you want to sign the package, add your GPG key to `~/.rpmmacros` and run `rpm --addsign`:
+
+```bash
+echo "%_gpg_name YOUR NAME <you@example.org>" >> ~/.rpmmacros
+rpm --addsign ~/rpmbuild/RPMS/$(uname -m)/nimfx-$version-*.rpm
+```
+
+## Arch Linux package
+
+`PKGBUILD` downloads a release tag, and this repository has no tag yet. Until then, build from a clone as described in [INSTALL.md](INSTALL.md#arch-linux).
+
+## Build from source
+
+```bash
 NOCONFIGURE=1 ./autogen.sh
 ./configure --prefix=/usr/local
 make -j "$(nproc)"
+make check
 sudo make install    # Stops if nimf is installed. Uninstall nimf first.
 ```
 
-`make install` does not install Mozc. For Japanese input, install
-`mozc_emacs_helper`: `emacs-mozc-bin` on Debian and Ubuntu, `mozc` on Fedora and
-openSUSE, or `emacs-mozc` from the AUR on Arch.
+`make install` does not install Mozc. For Japanese input, install `mozc_emacs_helper`. It is in `emacs-mozc-bin` on Debian and Ubuntu, in `mozc` on Fedora and openSUSE, and in `emacs-mozc` from the AUR on Arch.
 
-Builds use `-Wall -Wextra` and the tree is expected to stay warning free. The
-vendored Xi18n sources under `modules/services/xim/IMdkit` keep their own flags.
+The code must compile without warnings from `-Wall -Wextra`. The Xi18n sources in `modules/services/xim/IMdkit` come from another project and keep their own flags.
 
-m17n is excluded from default builds, packages, support, and validation.
-Its existing source can still be selected with `--enable-nimfx-m17n` after
-installing the m17n development libraries. Debian's legacy `nimfx-i18n` binary
-and its build dependencies require the explicit `pkg.nimfx.m17n` build profile.
-This profile is outside the default validation scope.
+`./configure` stops if a dependency is missing. GTK3, Qt5, Qt6 and IBus are the exceptions: it leaves out their modules and goes on. To make it stop for these too, name them, for example `--enable-qt6`.
 
-Configure options:
-```
---disable-hardening      Disable hardening flags
---disable-gtk3           Disable GTK3 client IM module (default: auto)
---disable-gtk4           Disable GTK4 client IM module (default: enabled)
---disable-qt5            Disable Qt5 client IM module (default: auto)
---disable-qt6            Disable Qt6 client IM module (default: auto)
---disable-ibus           Disable the IBus engine (default: auto)
---disable-x11            Disable X11 support (Wayland-only build)
---disable-nimfx-libhangul Disable nimfx-libhangul
---disable-nimfx-mozc      Disable nimfx-mozc
---disable-nimfx-rime      Disable nimfx-rime
---enable-nimfx-m17n       Build legacy m17n support (disabled by default)
---with-im-config-data    Install im-config data
---with-imsettings-data   Install imsettings data
-```
+These options leave parts out or add them:
 
-If you are using `im-config`:
+| Option | Effect |
+|---|---|
+| `--disable-gtk3`, `--disable-gtk4`, `--disable-qt5`, `--disable-qt6` | Leaves out the input module of a toolkit |
+| `--disable-ibus` | Leaves out the IBus engine |
+| `--disable-x11` | Builds for Wayland only |
+| `--disable-nimfx-libhangul`, `--disable-nimfx-mozc`, `--disable-nimfx-rime` | Leaves out Korean, Japanese or Chinese |
+| `--disable-hardening` | Compiles without hardening flags |
+| `--with-im-config-data` | Installs the data for `im-config` (Debian and Ubuntu) |
+| `--with-imsettings-data` | Installs the data for `im-chooser` (Fedora) |
+
+To remove Nimfx, run `sudo make uninstall`.
+
+## Engines from other projects
+
+An engine is a shared library in the engine folder of Nimfx, with a GSettings schema. It can live in its own repository. The headers and `nimfx-server.pc` come with Nimfx. To print the engine folder, run:
+
 ```bash
-./autogen.sh --with-im-config-data
-```
-If you are using `im-chooser`:
-```bash
-./autogen.sh --with-imsettings-data
+pkg-config --variable=enginedir nimfx-server
 ```
 
-### Uninstall:
-To uninstall nimfx, run the following command.
-```bash
-sudo make uninstall
-```
+`nimfx-m17n` is such a project. It adds 60 languages, for example Hindi and Vietnamese.
 
-## Debugging
+## Debug
+
+`nimfx-doctor` shows what is wrong with the setup. For messages from Nimfx itself, stop the server and start it in a terminal:
+
 ```bash
 nimfx --debug
-
-# for nimfx-settings service
-nimfx-settings --gapplication-service &
-
-tail -f /var/log/syslog
-
-export GTK_IM_MODULE="nimfx"
-export QT_IM_MODULE="nimfx"
-export CLUTTER_IM_MODULE="xim"
-export XMODIFIERS="@im=nimfx"
-export G_MESSAGES_DEBUG=nimfx
-
-# run application
-gedit or kate # for Qt
 ```
 
-## How to remove completely?
+A program with the input module of Nimfx prints its messages too:
+
 ```bash
-sudo apt purge '*nimfx*'
+G_MESSAGES_DEBUG=nimfx gedit
 ```
 
-## Memory checks
+## Translate
 
-See [memory ownership and validation](docs/memory-safety.md) for the ownership
-rules and isolated Ubuntu/Arch sanitizer and static-analysis commands.
+`po/ko.po` is the Korean translation. After a change of the texts in the source, update all translations:
 
-## Regression tests
+```bash
+make -C po update-po
+```
 
-`bash tests/regression/run.sh fedora.latest` builds and installs the package of a
-distribution in a container and types into real programs in sway and KWin. See
-[tests/regression](tests/regression/README.md) for the other distributions.
+To add a language, for example French, create its file and add its code to `po/LINGUAS`:
 
-## Input latency
+```bash
+make -C po nimfx.pot-update
+msginit --input=po/nimfx.pot --locale=fr --output=po/fr.po
+echo fr >> po/LINGUAS
+```
 
-See the [input-to-screen microbenchmark](tests/latency/README.md) for isolated
-GTK3/GTK4 measurements on Ubuntu and Arch, including raw samples and timing bounds.
+## Test
+
+`make check` runs the unit tests. The other tests need Podman:
+
+- [Regression tests](tests/regression/README.md) install the package of a distribution in a container and type into real programs in sway and KWin. Start with `bash tests/regression/run.sh fedora.latest`.
+- [Memory checks](docs/memory-safety.md) run Nimfx with sanitizers.
+- [Latency tests](tests/latency/README.md) measure the time from a key to the screen.
+
+`python3 tests/repository/check.py` checks the version numbers, the scripts, and the links in the guides.
+
+## Make a release
+
+1. Write an entry for the new version at the top of `debian/changelog`.
+2. Run `./update-version.sh 1.5.0`. It sets the version in all files.
+3. Commit the change.
+4. Push the tag `v1.5.0`.
+
+GitHub Actions then runs all tests, builds the packages of all distributions, and publishes them as a release. If a step fails, nothing is published.
+
+To try this without a release, run the workflow **Release** by hand on GitHub. It does everything except the last step.

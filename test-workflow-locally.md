@@ -16,7 +16,7 @@ systemctl --user enable --now podman.socket
 export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock
 
 # workflow 로컬 테스트 실행
-act -j build-packages  # 특정 job만 테스트
+act -j packages         # 특정 job만 테스트
 act                     # 전체 workflow 테스트
 ```
 
@@ -27,7 +27,7 @@ act                     # 전체 workflow 테스트
 gh auth login
 
 # workflow 수동 실행
-gh workflow run "Multi-Platform Release with Podman Build"
+gh workflow run Release
 
 # 실행 상태 확인
 gh run list

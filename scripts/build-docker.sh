@@ -1,328 +1,87 @@
 #!/bin/bash
+# Builds the package of a distribution in a Podman container and writes it to
+# dist/TARGET. The targets are the Dockerfiles in .docker.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# 색상 정의
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+mapfile -t targets < <(basename --multiple --suffix=.Dockerfile .docker/*.Dockerfile)
 
-# 스크립트의 실제 위치 확인
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-PROJECT_ROOT="$( cd "$SCRIPT_DIR/.." && pwd )"
+usage() {
+    cat <<END
+Usage: $0 [OPTION...] TARGET...
+       $0 [OPTION...] --all
 
-# 프로젝트 루트 디렉토리로 이동
-cd "$PROJECT_ROOT"
+Options:
+  --all          Build every target
+  --build-only   Only compile, without a package
+  --clean        Compile again without the cached container layers
+  --help         Show this text
 
-echo -e "${YELLOW}NIMFX Podman 빌드 테스트 스크립트${NC}"
-echo -e "${YELLOW}프로젝트 디렉토리: ${NC}$PROJECT_ROOT"
+Targets:
+$(printf '  %s\n' "${targets[@]}")
 
-# 사용 가능한 Dockerfile 목록
-AVAILABLE_DOCKERFILES=(
-    "ubuntu.2204.Dockerfile"
-    "ubuntu.2404.Dockerfile"
-    "ubuntu.2404.arm64.Dockerfile"
-    "ubuntu.2604.Dockerfile"
-    "ubuntu.2604.arm64.Dockerfile"
-    "debian.bookworm.Dockerfile"
-    "debian.bookworm.arm64.Dockerfile"
-    "debian.trixie.Dockerfile"
-    "debian.trixie.arm64.Dockerfile"
-    "debian.sid.Dockerfile"
-    "fedora.latest.Dockerfile"
-    "fedora.latest.arm64.Dockerfile"
-    "opensuse.Dockerfile"
-    "opensuse.arm64.Dockerfile"
-    "arch.Dockerfile"
-)
-
-# 함수: 사용법 출력
-show_usage() {
-    echo -e "\n${YELLOW}사용법:${NC}"
-    echo -e "  $0 [dockerfile] [options]"
-    echo -e "\n${YELLOW}사용 가능한 Dockerfile:${NC}"
-    for dockerfile in "${AVAILABLE_DOCKERFILES[@]}"; do
-        echo -e "  - ${dockerfile%.Dockerfile}"
-    done
-    echo -e "\n${YELLOW}옵션:${NC}"
-    echo -e "  --build-only    : 빌드만 수행 (패키지 생성 안함)"
-    echo -e "  --package-only  : 패키지만 생성 (빌드 스킵)"
-    echo -e "  --interactive   : 빌드 후 대화형 셸 실행"
-    echo -e "  --clean        : 기존 이미지 삭제 후 새로 빌드"
-    echo -e "  --all          : 모든 환경에서 테스트"
-    echo -e "\n${YELLOW}예제:${NC}"
-    echo -e "  $0 debian.trixie           # Debian Trixie에서 빌드 및 패키지 생성"
-    echo -e "  $0 ubuntu.2404 --interactive  # Ubuntu 24.04에서 빌드 후 셸 실행"
-    echo -e "  $0 --all --build-only      # 모든 환경에서 빌드만 테스트"
+An arm64 target on an x86_64 computer needs ./scripts/setup-multiarch.sh once.
+END
 }
 
-# 함수: 컨테이너 이미지 빌드 및 테스트
-test_dockerfile() {
-    local dockerfile_name=$1
-    local build_only=${2:-false}
-    local package_only=${3:-false}
-    local interactive=${4:-false}
-    local clean=${5:-false}
-    
-    local dockerfile_path=".docker/${dockerfile_name}.Dockerfile"
-    local image_name="nimfx-test-${dockerfile_name}"
-    
-    if [ ! -f "$dockerfile_path" ]; then
-        echo -e "${RED}Error: $dockerfile_path 파일을 찾을 수 없습니다.${NC}"
-        return 1
-    fi
-    
-    echo -e "\n${BLUE}=== $dockerfile_name 환경 테스트 시작 ===${NC}"
-    
-    # 기존 이미지 삭제
-    if [ "$clean" = true ]; then
-        echo -e "${YELLOW}기존 이미지 삭제 중...${NC}"
-        podman rmi "$image_name" 2>/dev/null || true
-    fi
-    
-    # 컨테이너 이미지 빌드
-    echo -e "${YELLOW}컨테이너 이미지 빌드 중...${NC}"
-    if ! podman build -t "$image_name" -f "$dockerfile_path" .; then
-        echo -e "${RED}Error: 이미지 빌드 실패 - $dockerfile_name${NC}"
-        return 1
-    fi
-    
-    if [ "$build_only" = true ]; then
-        echo -e "${GREEN}빌드 완료 - $dockerfile_name${NC}"
-        return 0
-    fi
-    
-    if [ "$package_only" = true ]; then
-        echo -e "${YELLOW}빌드를 건너뛰고 패키지 생성만 수행합니다...${NC}"
-    fi
-    
-    # 패키지 생성 (Debian/Ubuntu의 경우)
-    if [[ "$dockerfile_name" == *"ubuntu"* ]] || [[ "$dockerfile_name" == *"debian"* ]]; then
-        echo -e "${YELLOW}DEB 패키지 생성 중...${NC}"
-
-        # ARM64 빌드인지 확인하여 적절한 아키텍처 설정
-        local debuild_arch_args=""
-        if [[ "$dockerfile_name" == *"arm64"* ]]; then
-            debuild_arch_args="-aarm64 --host-arch arm64"
-            echo -e "${YELLOW}ARM64 아키텍처로 빌드합니다...${NC}"
-        fi
-
-        if ! podman run --rm --security-opt label=disable -v "$PROJECT_ROOT:/packages" --entrypoint="/bin/bash" "$image_name" -c "
-            cd /src &&
-            # ARM64 빌드인 경우 명시적으로 아키텍처 설정
-            if [[ \"$dockerfile_name\" == *\"arm64\"* ]]; then
-                export DEB_BUILD_ARCH=arm64
-                export DEB_HOST_ARCH=arm64
-                export DEB_TARGET_ARCH=arm64
-                debuild -us -uc -aarm64 --host-arch arm64
-            else
-                debuild -us -uc
-            fi &&
-            mkdir -p /packages/dist/$dockerfile_name &&
-            find .. -maxdepth 1 -name '*.deb' -exec cp {} /packages/dist/$dockerfile_name/ \; &&
-            echo -e '${GREEN}DEB 패키지 생성 완료:${NC}' &&
-            ls -la /packages/dist/$dockerfile_name/*.deb 2>/dev/null || echo 'No .deb files created'
-        "; then
-            echo -e "${RED}Warning: DEB 패키지 생성 중 오류 발생 - $dockerfile_name${NC}"
-        else
-            echo -e "${GREEN}DEB 패키지가 $PROJECT_ROOT/dist/$dockerfile_name 디렉토리에 저장되었습니다.${NC}"
-        fi
-    fi
-    
-    # RPM 패키지 생성 (Fedora/OpenSUSE의 경우)
-    if [[ "$dockerfile_name" == *"fedora"* ]] || [[ "$dockerfile_name" == *"opensuse"* ]]; then
-        echo -e "${YELLOW}RPM 패키지 생성 중...${NC}"
-        if ! podman run --rm --security-opt label=disable -v "$PROJECT_ROOT:/packages" --entrypoint="/bin/bash" "$image_name" -c "
-            set -e
-            cd /src && 
-            # 환경 변수 설정
-            export HOME=/root
-            export RPMBUILD_DIR=\$HOME/rpmbuild
-            
-            # RPM 빌드 디렉토리 구조 생성
-            mkdir -p \$RPMBUILD_DIR/{BUILD,RPMS,SOURCES,SPECS,SRPMS} &&
-            
-            # tarball 생성
-            VERSION=\$(grep '^Version:' nimfx.spec | awk '{print \$2}') &&
-            echo \"Creating tarball for version: \${VERSION}\" &&
-            
-            # Create a clean copy for tarball
-            cd /tmp &&
-            cp -r /src nimfx-\${VERSION} &&
-            
-            # Remove unwanted files and stale build artifacts
-            find nimfx-\${VERSION} -name '.git*' -exec rm -rf {} + 2>/dev/null || true &&
-            find nimfx-\${VERSION} \( -name '*.la' -o -name '*.lo' -o -name '*.o' -o -name '*.moc' \) -delete 2>/dev/null || true &&
-            find nimfx-\${VERSION} -name '.libs' -type d -prune -exec rm -rf {} + 2>/dev/null || true &&
-            rm -rf nimfx-\${VERSION}/dist 2>/dev/null || true &&
-            rm -f nimfx-\${VERSION}/*.tar.gz 2>/dev/null || true &&
-            
-            # Create tarball
-            tar czf \$RPMBUILD_DIR/SOURCES/nimfx-\${VERSION}.tar.gz nimfx-\${VERSION} &&
-            
-            # Return to source directory and copy spec file
-            cd /src &&
-            cp nimfx.spec \$RPMBUILD_DIR/SPECS/ &&
-            
-            echo \"Starting RPM build...\" &&
-            # RPM 패키지 빌드
-            rpmbuild -ba \$RPMBUILD_DIR/SPECS/nimfx.spec --define \"_topdir \$RPMBUILD_DIR\" &&
-            
-            # 빌드 결과 확인
-            echo \"Checking build results:\" &&
-            find \$RPMBUILD_DIR -name '*.rpm' -type f &&
-            
-            # 생성된 패키지 복사
-            mkdir -p /packages/dist/$dockerfile_name &&
-            find \$RPMBUILD_DIR -name '*.rpm' -type f -exec cp {} /packages/dist/$dockerfile_name/ \; &&
-            
-            echo \"RPM build completed\" &&
-            ls -la /packages/dist/$dockerfile_name/ 2>/dev/null || echo 'No RPM files found in output directory'
-        "; then
-            echo -e "${RED}Warning: RPM 패키지 생성 중 오류 발생 - $dockerfile_name${NC}"
-        else
-            echo -e "${GREEN}RPM 패키지가 $PROJECT_ROOT/dist/$dockerfile_name 디렉토리에 저장되었습니다.${NC}"
-        fi
-    fi
-    
-    # Arch 패키지 생성
-    if [[ "$dockerfile_name" == *"arch"* ]]; then
-        echo -e "${YELLOW}Arch 패키지 생성 중...${NC}"
-        if ! podman run --rm --security-opt label=disable -v "$PROJECT_ROOT:/packages" --entrypoint="/bin/bash" "$image_name" -c "
-            cd /home/builduser/src && 
-            # builduser로 패키지 빌드 (makepkg는 root로 실행할 수 없음)
-            su - builduser -c 'cd /home/builduser/src && makepkg -sf --noconfirm' &&
-            # 생성된 패키지 복사
-            mkdir -p /packages/dist/$dockerfile_name &&
-            cp /home/builduser/src/*.pkg.tar.* /packages/dist/$dockerfile_name/ 2>/dev/null &&
-            echo -e '${GREEN}Arch 패키지 생성 완료:${NC}' &&
-            ls -la /packages/dist/$dockerfile_name/*.pkg.tar.* 2>/dev/null || echo 'No Arch packages created'
-        "; then
-            echo -e "${RED}Warning: Arch 패키지 생성 중 오류 발생 - $dockerfile_name${NC}"
-        else
-            echo -e "${GREEN}Arch 패키지가 $PROJECT_ROOT/dist/$dockerfile_name 디렉토리에 저장되었습니다.${NC}"
-        fi
-    fi
-    
-    # 대화형 셸 실행
-    if [ "$interactive" = true ]; then
-        echo -e "${YELLOW}대화형 셸을 실행합니다. 'exit'로 종료하세요.${NC}"
-        podman run --rm -it "$image_name"
-    fi
-    
-    # 생성된 패키지 파일 목록 표시
-    if [ "$build_only" != true ]; then
-        echo -e "\n${BLUE}=== 생성된 패키지 파일 ===${NC}"
-        find "$PROJECT_ROOT" -name "*.deb" -o -name "*.rpm" -o -name "*.pkg.tar.*" 2>/dev/null | sort
-    fi
-    
-    echo -e "${GREEN}테스트 완료 - $dockerfile_name${NC}"
+fail() {
+    echo "Error: $*" >&2
+    exit 1
 }
 
-# 파라미터 파싱
-DOCKERFILE=""
-BUILD_ONLY=false
-PACKAGE_ONLY=false
-INTERACTIVE=false
-CLEAN=false
-TEST_ALL=false
-
-for arg in "$@"; do
-    case $arg in
-        --build-only)
-            BUILD_ONLY=true
-            ;;
-        --package-only)
-            PACKAGE_ONLY=true
-            ;;
-        --interactive)
-            INTERACTIVE=true
-            ;;
-        --clean)
-            CLEAN=true
-            ;;
-        --all)
-            TEST_ALL=true
-            ;;
-        --help|-h)
-            show_usage
-            exit 0
-            ;;
-        -*)
-            echo -e "${RED}Error: 알 수 없는 옵션: $arg${NC}"
-            show_usage
-            exit 1
-            ;;
-        *)
-            if [ -z "$DOCKERFILE" ]; then
-                DOCKERFILE=$arg
-            else
-                echo -e "${RED}Error: 여러 개의 Dockerfile이 지정되었습니다.${NC}"
-                show_usage
-                exit 1
-            fi
-            ;;
+all=false
+build_only=false
+selected=()
+options=()
+for argument in "$@"; do
+    case "$argument" in
+    --all) all=true ;;
+    --build-only) build_only=true ;;
+    --clean) options+=(--no-cache) ;;
+    --help|-h) usage; exit 0 ;;
+    -*) usage >&2; fail "unknown option: $argument" ;;
+    *) selected+=("$argument") ;;
     esac
 done
-
-# Podman 설치 확인
-if ! command -v podman &> /dev/null; then
-    echo -e "${RED}Error: Podman이 설치되지 않았습니다.${NC}"
-    exit 1
+if $all; then selected=("${targets[@]}"); fi
+if [[ ${#selected[@]} -eq 0 ]]; then
+    usage >&2
+    fail "no target"
 fi
-
-# Podman 실행 가능 여부 확인
-if ! podman info &> /dev/null; then
-    echo -e "${RED}Error: Podman을 실행할 수 없습니다. 'podman info'의 오류를 확인하세요.${NC}"
-    exit 1
-fi
-
-# 모든 환경 테스트
-if [ "$TEST_ALL" = true ]; then
-    echo -e "${BLUE}모든 환경에서 테스트를 시작합니다...${NC}"
-    SUCCESS_COUNT=0
-    TOTAL_COUNT=${#AVAILABLE_DOCKERFILES[@]}
-    
-    for dockerfile in "${AVAILABLE_DOCKERFILES[@]}"; do
-        dockerfile_name=${dockerfile%.Dockerfile}
-        if test_dockerfile "$dockerfile_name" "$BUILD_ONLY" "$PACKAGE_ONLY" false "$CLEAN"; then
-            ((SUCCESS_COUNT++))
-        fi
-    done
-    
-    echo -e "\n${BLUE}=== 전체 테스트 결과 ===${NC}"
-    echo -e "${GREEN}성공: $SUCCESS_COUNT/${TOTAL_COUNT}${NC}"
-    
-    if [ $SUCCESS_COUNT -eq $TOTAL_COUNT ]; then
-        echo -e "${GREEN}모든 환경에서 테스트가 성공했습니다!${NC}"
-        exit 0
-    else
-        echo -e "${RED}일부 환경에서 테스트가 실패했습니다.${NC}"
-        exit 1
-    fi
-fi
-
-# 단일 환경 테스트
-if [ -z "$DOCKERFILE" ]; then
-    echo -e "${RED}Error: Dockerfile을 지정해야 합니다.${NC}"
-    show_usage
-    exit 1
-fi
-
-# Dockerfile 이름 검증
-DOCKERFILE_FOUND=false
-for dockerfile in "${AVAILABLE_DOCKERFILES[@]}"; do
-    if [ "${dockerfile%.Dockerfile}" = "$DOCKERFILE" ]; then
-        DOCKERFILE_FOUND=true
-        break
-    fi
+for target in "${selected[@]}"; do
+    [[ -f .docker/$target.Dockerfile ]] || fail "unknown target: $target"
 done
+command -v podman > /dev/null || fail "Podman is not installed"
 
-if [ "$DOCKERFILE_FOUND" = false ]; then
-    echo -e "${RED}Error: 지원되지 않는 Dockerfile: $DOCKERFILE${NC}"
-    show_usage
-    exit 1
+# "set -e" has no effect here, because the caller checks the result.
+build() {
+    local target=$1 image=nimfx-build-$1
+    # Without a registered QEMU, Podman only says "exec format error".
+    if [[ $target == *.arm64 && $(uname -m) != aarch64 ]] &&
+       ! compgen -G '/proc/sys/fs/binfmt_misc/qemu-aarch64*' > /dev/null; then
+        echo "Run ./scripts/setup-multiarch.sh first" >&2
+        return 1
+    fi
+    podman build "${options[@]}" -t "$image" -f ".docker/$target.Dockerfile" . || return
+    if $build_only; then return; fi
+
+    # Packages of an older version must not stay next to the new ones.
+    rm -rf "dist/$target" && mkdir -p "dist/$target" || return
+    # The mounted source has the build files of this computer. The copy in the
+    # image does not, because of .dockerignore.
+    podman run --rm --security-opt label=disable --user root \
+        -v "$PWD/dist/$target:/packages" --entrypoint bash "$image" \
+        -c 'source=/src; [[ -d $source ]] || source=/home/builduser/src
+            bash "$source/scripts/build-package.sh" "$source" /packages' || return
+    echo "Packages in dist/$target:"
+    ls "dist/$target"
+}
+
+failed=()
+for target in "${selected[@]}"; do
+    echo "== $target =="
+    build "$target" || failed+=("$target")
+done
+if [[ ${#failed[@]} -gt 0 ]]; then
+    fail "the build failed for: ${failed[*]}"
 fi
-
-# 테스트 실행
-test_dockerfile "$DOCKERFILE" "$BUILD_ONLY" "$PACKAGE_ONLY" "$INTERACTIVE" "$CLEAN"

@@ -23,4 +23,4 @@ fi
 echo "🎉 ARM64 빌드 환경 설정 완료!"
 echo ""
 echo "이제 다음 명령으로 ARM64 빌드를 테스트할 수 있습니다:"
-echo "  ./scripts/build-docker-multiarch.sh ubuntu.2404.arm64"
+echo "  ./scripts/build-docker.sh ubuntu.2404.arm64"
