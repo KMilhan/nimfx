@@ -8,8 +8,8 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: nimfx\n"
-"Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2025-08-14 23:15+0900\n"
+"Report-Msgid-Bugs-To: https://github.com/KMilhan/nimfx/issues\n"
+"POT-Creation-Date: 2026-12-26 10:49+0900\n"
 "PO-Revision-Date: 2019-07-03 19:04+0900\n"
 "Last-Translator: Kevin Kim <root@hamonikr.org>\n"
 "Language-Team: Hodong Kim <cogniti@gmail.com>\n"
@@ -19,306 +19,714 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
 
-#: ../bin/nimfx/nimfx.c:217
+#: bin/nimfx/nimfx.c:275
 msgid "Log debugging message"
 msgstr "디버깅 메시지를 기록합니다"
 
-#: ../bin/nimfx/nimfx.c:218
+#: bin/nimfx/nimfx.c:276 bin/nimfx-doctor/nimfx-doctor.c:58
 msgid "Version"
 msgstr "버전"
 
-#: ../bin/nimfx/nimfx.c:219
+#: bin/nimfx/nimfx.c:277
 msgid "Do not daemonize"
-msgstr ""
+msgstr "백그라운드로 가지 않고 실행합니다"
 
-#: ../bin/nimfx-settings/nimfx-settings.c:649
+#: bin/nimfx/nimfx-autostart.desktop.in:3
+#: bin/nimfx-settings/nimfx-settings.c:1406 modules/clients/gtk/im-nimfx.c:779
+#: modules/services/indicator/nimfx-indicator.c:464
+#: modules/services/indicator/nimfx-indicator.c:480
+msgid "Nimfx"
+msgstr "입력기(Nimfx)"
+
+#: bin/nimfx/nimfx-autostart.desktop.in:4
+msgid "Input method for Korean, Japanese and Chinese"
+msgstr "한국어, 일본어, 중국어 입력기"
+
+#: bin/nimfx-doctor/nimfx-doctor.c:57
+msgid "Set up your account for Nimfx"
+msgstr "내 계정에서 Nimfx를 쓰도록 설정합니다"
+
+#: bin/nimfx-doctor/nimfx-doctor.c:71
+msgid "Finds the reasons why programs do not use Nimfx."
+msgstr "프로그램이 Nimfx를 쓰지 않는 이유를 찾습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor.c:89
+msgid "Run nimfx-doctor without sudo."
+msgstr "nimfx-doctor는 sudo 없이 실행하세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:242
+msgid "unknown desktop"
+msgstr "알 수 없는 데스크톱"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:245
+#, c-format
+msgid "Nimfx %s, %s on %s"
+msgstr "Nimfx %s, %s (%s)"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:342
+msgid "Nimfx does not start."
+msgstr "Nimfx가 시작되지 않습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:343
+msgid ""
+"This command shows the reason:\n"
+"nimfx --no-daemon"
+msgstr ""
+"다음 명령으로 이유를 볼 수 있습니다:\n"
+"nimfx --no-daemon"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:345
+msgid "Start Nimfx"
+msgstr "Nimfx 시작"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:346
+msgid "Nimfx is not running."
+msgstr "Nimfx가 실행 중이 아닙니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:348
+msgid "Nimfx is running, but it does not answer."
+msgstr "Nimfx가 실행 중이지만 응답하지 않습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:349
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:358
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1016
+#: bin/nimfx-settings/nimfx-settings-status.c:222
+msgid "Log out and log in again."
+msgstr "로그아웃한 뒤 다시 로그인하세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:351
+msgid "Nimfx is running now."
+msgstr "Nimfx를 시작했습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:353
+msgid "Nimfx is running."
+msgstr "Nimfx가 실행 중입니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:356
+#, c-format
+msgid "Nimfx was updated to version %s, but the old version is still running."
+msgstr "Nimfx를 버전 %s로 업데이트했지만 이전 버전이 아직 실행 중입니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:392
+#, c-format
+msgid "%s is not set"
+msgstr "%s 변수가 없습니다"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:408
+msgid "The files that select Nimfx cannot be written."
+msgstr "Nimfx를 선택하는 파일을 쓸 수 없습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:409
+msgid ""
+"Check the owner and the permissions of ~/.xprofile, ~/.xinputrc and "
+"~/.config."
+msgstr "~/.xprofile, ~/.xinputrc, ~/.config의 소유자와 권한을 확인하세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:413
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:439
+msgid "New sessions select Nimfx."
+msgstr "새 세션에서는 Nimfx를 씁니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:427
+msgid "This session selects Nimfx."
+msgstr "이 세션에서 Nimfx를 씁니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:434
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:635
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:695
+msgid "Select Nimfx"
+msgstr "Nimfx 선택"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:435
+msgid "Nimfx is not selected."
+msgstr "Nimfx가 선택되어 있지 않습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:446
+msgid "Add this line to ~/.profile, and log in again:"
+msgstr "다음 줄을 ~/.profile에 추가하고 다시 로그인하세요:"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:449
+msgid "X11 programs and Qt 5 programs do not use Nimfx."
+msgstr "X11 프로그램과 Qt 5 프로그램이 Nimfx를 쓰지 않습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:457
+msgid ""
+"Log out and log in again. If that does not help, another file sets these "
+"variables."
+msgstr ""
+"로그아웃한 뒤 다시 로그인하세요. 그래도 그대로이면 다른 파일이 이 변수를 설정"
+"하고 있습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:460
+msgid "This session does not select Nimfx, but new sessions do."
+msgstr "이 세션에서는 Nimfx를 쓰지 않지만 새 세션에서는 씁니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:524
+#, c-format
+msgid "%s is from an old version of Nimfx, and GNOME ignores it."
+msgstr "%s 파일은 이전 버전의 Nimfx에서 온 것이어서 GNOME이 무시합니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:525
+#, c-format
+msgid "%s turns it off."
+msgstr "%s 파일이 자동 시작을 끕니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:526
+msgid "Turn On"
+msgstr "켜기"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:527
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:533
+msgid "Nimfx does not start when you log in."
+msgstr "로그인할 때 Nimfx가 시작되지 않습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:531
+#, c-format
+msgid "The file %s is missing. Install Nimfx again."
+msgstr "%s 파일이 없습니다. Nimfx를 다시 설치하세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:540
+#, c-format
+msgid "%s turned it off. This file is now %s."
+msgstr "%s 파일이 자동 시작을 끄고 있었습니다. 이 파일은 이제 %s입니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:541
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:545
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:562
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:582
+msgid "Nimfx starts when you log in."
+msgstr "로그인할 때 Nimfx가 시작됩니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:566
+#, c-format
+msgid "%s does not start Nimfx."
+msgstr "%s 파일이 Nimfx를 시작하지 않습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:567
+msgid "Add this to the file:"
+msgstr "파일에 다음을 추가하세요:"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:596
+#, c-format
+msgid "%s passes input to Nimfx."
+msgstr "%s에서 입력이 Nimfx로 전달됩니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:598
+#, c-format
+msgid ""
+"%s does not pass input to Nimfx. Some programs, such as Chromium, need this."
+msgstr ""
+"%s에서 입력이 Nimfx로 전달되지 않습니다. Chromium 같은 일부 프로그램에 필요합"
+"니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:604
+msgid "Install the package ibus."
+msgstr "ibus 패키지를 설치하세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:743
+msgid "Install Nimfx with its IBus engine."
+msgstr "IBus 엔진이 포함된 Nimfx를 설치하세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:614
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:683
+msgid "None"
+msgstr "없음"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:622
+#, c-format
+msgid ""
+"Input sources: %s. While another one is active, keys do not reach Nimfx."
+msgstr ""
+"입력 소스: %s. 다른 입력 소스를 쓰는 동안에는 키가 Nimfx로 오지 않습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:629
+#, c-format
+msgid "The input source is Nimfx now. Before: %s"
+msgstr "입력 소스를 Nimfx로 바꿨습니다. 이전 값: %s"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:634
+#, c-format
+msgid "Input sources: %s"
+msgstr "입력 소스: %s"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:687
+msgid "KWin passes input to Nimfx."
+msgstr "KWin에서 입력이 Nimfx로 전달됩니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:688
+msgid ""
+"KWin does not pass input to Nimfx. Some programs, such as Chromium, need "
+"this."
+msgstr ""
+"KWin에서 입력이 Nimfx로 전달되지 않습니다. Chromium 같은 일부 프로그램에 필요"
+"합니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:694
+#, c-format
+msgid "The virtual keyboard is: %s"
+msgstr "가상 키보드: %s"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:699
+#, c-format
+msgid "The virtual keyboard is Nimfx now. Before: %s"
+msgstr "가상 키보드를 Nimfx로 바꿨습니다. 이전 값: %s"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:705
+msgid ""
+"In the System Settings, open the page \"Virtual Keyboard\" and select Nimfx."
+msgstr "시스템 설정에서 \"가상 키보드\" 페이지를 열고 Nimfx를 선택하세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:712
+msgid "KWin did not start the Nimfx that is running. Log out and log in again."
+msgstr ""
+"실행 중인 Nimfx는 KWin이 시작한 것이 아닙니다. 로그아웃한 뒤 다시 로그인하세"
+"요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:829
+#, c-format
+msgid "Line %u: %s"
+msgstr "%u번째 줄: %s"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:837
+msgid "Delete these lines."
+msgstr "이 줄을 지우세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:838
+msgid ""
+"Remove the package of the other input method. If you wrote these lines "
+"yourself, delete them with sudo."
+msgstr "다른 입력기의 패키지를 제거하세요. 직접 쓴 줄이라면 sudo로 지우세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:839
+#, c-format
+msgid "%s still selects another input method."
+msgstr "%s 파일이 아직 다른 입력기를 선택합니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:933
+#, c-format
+msgid "To undo this, rename %s to %s."
+msgstr "되돌리려면 %s 파일의 이름을 %s로 바꾸세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:940
+#, c-format
+msgid "To undo this, delete %s."
+msgstr "되돌리려면 %s 파일을 지우세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:952
+msgid "Another input method starts when you log in."
+msgstr "로그인할 때 다른 입력기가 시작됩니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:974
+msgid "Another input method no longer starts when you log in."
+msgstr "이제 로그인할 때 다른 입력기가 시작되지 않습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:976
+msgid "Turn Off"
+msgstr "끄기"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:989
+msgid "Another input method is running."
+msgstr "다른 입력기가 실행 중입니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1005
+#, c-format
+msgid "%s (process %s)"
+msgstr "%s (프로세스 %s)"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1021
+msgid ""
+"Two input methods can disturb each other. Remove the package of the other "
+"one."
+msgstr ""
+"두 입력기가 서로 방해할 수 있습니다. 다른 입력기의 패키지를 제거하세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1057
+msgid "Japanese input needs the program mozc_emacs_helper."
+msgstr "일본어를 입력하려면 mozc_emacs_helper 프로그램이 필요합니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1058
+msgid "On Arch Linux, install emacs-mozc from the AUR."
+msgstr "Arch Linux에서는 AUR의 emacs-mozc를 설치하세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1394
+msgid "Chinese input needs the Rime configuration file default.yaml."
+msgstr "중국어를 입력하려면 Rime 설정 파일인 default.yaml이 필요합니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1062
+msgid "Chinese input needs a Rime schema."
+msgstr "중국어를 입력하려면 Rime 스키마가 필요합니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1396
+msgid ""
+"On Debian, install librime-data and rime-data-luna-pinyin. "
+"On Fedora, install brise. On openSUSE, install rime-schema-default."
+msgstr ""
+"Debian에서는 librime-data와 rime-data-luna-pinyin을 설치하세요. "
+"Fedora에서는 brise를, openSUSE에서는 rime-schema-default를 설치하세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1090
+msgid "This terminal does not belong to a desktop session."
+msgstr "이 터미널은 데스크톱 세션에 속해 있지 않습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1091
+msgid "To check the session too, run nimfx-doctor in a terminal window."
+msgstr "세션도 확인하려면 터미널 창에서 nimfx-doctor를 실행하세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1123
+#: bin/nimfx-settings/nimfx-settings-status.c:219
+#, c-format
+msgid "%u problem"
+msgid_plural "%u problems"
+msgstr[0] "문제 %u개"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1130
+msgid "This command solves it:"
+msgid_plural "This command solves them:"
+msgstr[0] "다음 명령으로 해결할 수 있습니다:"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1133
+#, c-format
+msgid ""
+"This command solves %u of them:\n"
+"    nimfx-doctor --fix\n"
+msgstr ""
+"다음 명령으로 그중 %u개를 해결할 수 있습니다:\n"
+"    nimfx-doctor --fix\n"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1137
+msgid "Log out and log in again. Then run nimfx-doctor to check."
+msgstr ""
+"로그아웃한 뒤 다시 로그인하세요. 그런 다음 nimfx-doctor를 실행해 확인하세요."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1139
+#: bin/nimfx-settings/nimfx-settings-status.c:224
+msgid "Nimfx is ready."
+msgstr "Nimfx를 쓸 준비가 되었습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1148
+msgctxt "result"
+msgid "ok"
+msgstr "정상"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1150
+msgctxt "result"
+msgid "note"
+msgstr "참고"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1152
+msgctxt "result"
+msgid "fixed"
+msgstr "고침"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1154
+msgctxt "result"
+msgid "login"
+msgstr "로그인"
+
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1156
+msgctxt "result"
+msgid "problem"
+msgstr "문제"
+
+#: bin/nimfx-settings/nimfx-settings.c:518
 #, c-format
 msgid "Please report a bug. (keyval: %d)"
 msgstr "버그를 제보해 주세요. (keyval: %d)"
 
-#: ../bin/nimfx-settings/nimfx-settings.c:711
+#: bin/nimfx-settings/nimfx-settings.c:602
 msgid "Press key combination"
 msgstr "키 조합을 누르세요"
 
-#: ../bin/nimfx-settings/nimfx-settings.c:714
-msgid "_OK"
-msgstr "예 (_O)"
-
-#: ../bin/nimfx-settings/nimfx-settings.c:715
+#: bin/nimfx-settings/nimfx-settings.c:612
 msgid "_Cancel"
 msgstr "취소 (_C)"
 
-#: ../bin/nimfx-settings/nimfx-settings.c:727
+#: bin/nimfx-settings/nimfx-settings.c:613
+msgid "_OK"
+msgstr "예 (_O)"
+
+#: bin/nimfx-settings/nimfx-settings.c:628
 msgid "Click here and then press key combination"
 msgstr "여기를 클릭한 후 키 조합을 누르세요"
 
-#: ../bin/nimfx-settings/nimfx-settings.c:1293
+#: bin/nimfx-settings/nimfx-settings.c:681
+msgid "Add"
+msgstr "추가"
+
+#: bin/nimfx-settings/nimfx-settings.c:683
+msgid "Remove"
+msgstr "제거"
+
+#: bin/nimfx-settings/nimfx-settings.c:1052
 msgid "Default"
 msgstr "기본값"
 
-#. 전역 설정: 단축키 등
-#: ../bin/nimfx-settings/nimfx-settings.c:1463
-msgid "기본 설정"
-msgstr ""
+#: bin/nimfx-settings/nimfx-settings.c:1136
+msgid "General Settings"
+msgstr "기본 설정"
 
-#. 기본 엔진 선택 섹션
-#: ../bin/nimfx-settings/nimfx-settings.c:1479
-msgid "기본 엔진"
-msgstr ""
+#: bin/nimfx-settings/nimfx-settings.c:1144
+msgid "Default Engine"
+msgstr "기본 엔진"
 
-#. XKB 옵션 섹션
-#: ../bin/nimfx-settings/nimfx-settings.c:1495
-msgid "XKB 옵션"
-msgstr ""
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1534
-msgid "엔진 설정"
-msgstr ""
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1537
-msgid "_Close"
-msgstr ""
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1590
-#: ../bin/nimfx-settings/nimfx-settings.c:1770
-#: ../bin/nimfx-settings/nimfx-settings.c:1774
-msgid "언어 엔진"
-msgstr ""
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1633
-msgid "설정…"
-msgstr ""
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1690
-msgid "GTK+"
-msgstr ""
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1691
-msgid "Qt5"
-msgstr ""
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1692
-msgid "Qt6"
-msgstr ""
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1719
+#: bin/nimfx-settings/nimfx-settings.c:1156
 msgid "XKB Options"
 msgstr "XKB 옵션"
 
-#: ../bin/nimfx-settings/nimfx-settings.c:1746
-#: ../bin/nimfx-settings/nimfx-settings.desktop.in.h:1
-#: ../bin/nimfx-settings/nimfx-settings-autostart.desktop.in.h:1
-msgid "Nimfx Settings"
-msgstr "입력기 설정"
+#: bin/nimfx-settings/nimfx-settings.c:1207
+msgid "Engine Settings"
+msgstr "엔진 설정"
 
-#: ../bin/nimfx-settings/nimfx-settings.c:1768
-#: ../bin/nimfx-settings/nimfx-settings.c:1772
-msgid "키보드"
-msgstr ""
+#: bin/nimfx-settings/nimfx-settings.c:1215
+msgid "_Close"
+msgstr "닫기 (_C)"
 
-#: ../bin/nimfx-settings/nimfx-settings.c:1769
-#: ../bin/nimfx-settings/nimfx-settings.c:1773
-msgid "클라이언트"
-msgstr ""
+#: bin/nimfx-settings/nimfx-settings.c:1282
+#: bin/nimfx-settings/nimfx-settings.c:1443
+msgid "Language Engines"
+msgstr "언어 엔진"
 
-#. ID
-#: ../modules/clients/gtk/im-nimfx.c:553
-#: ../modules/services/indicator/nimfx-indicator.c:127
-msgid "Nimfx"
-msgstr "입력기(Nimfx)"
+#: bin/nimfx-settings/nimfx-settings.c:1325
+msgid "Settings..."
+msgstr "설정..."
 
-#: ../modules/engines/nimfx-libhangul/nimfx-libhangul.c:73
-msgid "Dubeolsik"
-msgstr "두벌식"
+#: bin/nimfx-settings/nimfx-settings.c:1352
+msgid "GTK+"
+msgstr "GTK+"
 
-#: ../modules/engines/nimfx-libhangul/nimfx-libhangul.c:74
-msgid "Dubeolsik Yetgeul"
-msgstr "두벌식 옛글"
+#: bin/nimfx-settings/nimfx-settings.c:1353
+msgid "Qt5"
+msgstr "Qt5"
 
-#: ../modules/engines/nimfx-libhangul/nimfx-libhangul.c:75
-msgid "Sebeolsik Dubeol Layout"
-msgstr "세벌식 두벌 배열"
+#: bin/nimfx-settings/nimfx-settings.c:1354
+msgid "Qt6"
+msgstr "Qt6"
 
-#: ../modules/engines/nimfx-libhangul/nimfx-libhangul.c:76
-msgid "Sebeolsik 390"
-msgstr "세벌식 390"
-
-#: ../modules/engines/nimfx-libhangul/nimfx-libhangul.c:77
-msgid "Sebeolsik Final"
-msgstr "세벌식 최종"
-
-#: ../modules/engines/nimfx-libhangul/nimfx-libhangul.c:78
-msgid "Sebeolsik Noshift"
-msgstr "세벌식 순아래"
-
-#: ../modules/engines/nimfx-libhangul/nimfx-libhangul.c:79
-msgid "Sebeolsik Yetgeul"
-msgstr "세벌식 옛글"
-
-#: ../modules/engines/nimfx-libhangul/nimfx-libhangul.c:80
-msgid "Romaja"
-msgstr "로마자"
-
-#: ../modules/engines/nimfx-libhangul/nimfx-libhangul.c:81
-msgid "Ahnmatae"
-msgstr "안마태"
-
-#: ../modules/engines/nimfx-rime/nimfx-rime.c:419
-msgid "Rime"
-msgstr "라임"
-
-#: ../modules/services/indicator/nimfx-indicator.c:109
-#: ../modules/services/indicator/nimfx-indicator.c:110
-#: ../modules/services/indicator/nimfx-indicator.c:111
+#: bin/nimfx-settings/nimfx-settings.c:1386
+#: bin/nimfx-settings/nimfx-settings.c:1387
+#: bin/nimfx-settings/nimfx-settings.c:1388
 msgid "Hodong Kim <cogniti@gmail.com>"
 msgstr "김호동 <cogniti@gmail.com>"
 
-#: ../modules/services/indicator/nimfx-indicator.c:112
+#: bin/nimfx-settings/nimfx-settings.c:1389
 msgid "Bumsik Kim <k.bumsik@gmail.com>"
 msgstr "김범식 <k.bumsik@gmail.com>"
 
-#: ../modules/services/indicator/nimfx-indicator.c:122
+#: bin/nimfx-settings/nimfx-settings.c:1401
 msgid "Nimfx is an input method framework"
 msgstr "Nimfx는 입력기 프레임워크입니다"
 
-#: ../modules/services/indicator/nimfx-indicator.c:123
-
+#: bin/nimfx-settings/nimfx-settings.c:1402
 msgid ""
 "Copyright (c) 2015-2019 Hodong Kim\n"
-"2019-2025 HamoniKR"
+"2019-2026 HamoniKR"
 msgstr ""
-"저작권 (c) 2015-2019 김호동 \n"
-"저작권 (c) 2020-2024 하모니카"
+"저작권 (c) 2015-2019 김호동\n"
+"저작권 (c) 2019-2026 하모니카"
 
-#: ../modules/services/indicator/nimfx-indicator.c:128
+#: bin/nimfx-settings/nimfx-settings.c:1407
 msgid "Hodong Kim, Max Neupert"
 msgstr "김호동, Max Neupert"
 
-#: ../modules/services/indicator/nimfx-indicator.c:131
+#: bin/nimfx-settings/nimfx-settings.c:1410
 msgid "Website"
 msgstr "웹사이트"
 
-#: ../modules/services/indicator/nimfx-indicator.c:340
+#: bin/nimfx-settings/nimfx-settings.c:1427
+#: bin/nimfx-settings/nimfx-settings.desktop.in:3
+msgid "Nimfx Settings"
+msgstr "입력기 설정"
+
+#: bin/nimfx-settings/nimfx-settings.c:1440
+msgid "Status"
+msgstr "상태"
+
+#: bin/nimfx-settings/nimfx-settings.c:1441
+msgid "Keyboard"
+msgstr "키보드"
+
+#: bin/nimfx-settings/nimfx-settings.c:1442
+msgid "Clients"
+msgstr "클라이언트"
+
+#: bin/nimfx-settings/nimfx-settings.c:1566
+msgid "Show about dialog"
+msgstr "프로그램 정보를 엽니다"
+
+#: bin/nimfx-settings/nimfx-settings-status.c:127
+msgid "Open File"
+msgstr "파일 열기"
+
+#: bin/nimfx-settings/nimfx-settings-status.c:309
+msgid "Fixing…"
+msgstr "고치는 중…"
+
+#: bin/nimfx-settings/nimfx-settings-status.c:309
+msgid "Checking…"
+msgstr "확인하는 중…"
+
+#: bin/nimfx-settings/nimfx-settings-status.c:366
+msgid "_Check Again"
+msgstr "다시 확인 (_C)"
+
+#: bin/nimfx-settings/nimfx-settings-status.c:367
+msgid "_Fix All"
+msgstr "모두 고치기 (_F)"
+
+#: modules/engines/nimfx-mozc/nimfx-mozc.c:201
+#, c-format
+msgid ""
+"%s is not installed, so keys are entered as plain text. Install the emacs-"
+"mozc-bin, mozc or emacs-mozc package of your distribution."
+msgstr ""
+"%s 프로그램이 없어서 키가 일반 글자로 입력됩니다. 배포판에 따라 emacs-mozc-"
+"bin, mozc, emacs-mozc 패키지 중 하나를 설치하세요."
+
+#: modules/engines/nimfx-mozc/nimfx-mozc.c:206
+#, c-format
+msgid ""
+"Mozc stopped responding, so keys are entered as plain text. Nimfx tries "
+"again after %d seconds."
+msgstr ""
+"Mozc가 응답하지 않아서 키가 일반 글자로 입력됩니다. %d초 뒤에 다시 시도합니"
+"다."
+
+#: modules/engines/nimfx-mozc/nimfx-mozc.c:214
+msgid "Mozc is unavailable"
+msgstr "Mozc를 사용할 수 없습니다"
+
+#: modules/engines/nimfx-rime/nimfx-rime.c:369
+msgid "Rime"
+msgstr "라임"
+
+#: modules/services/indicator/nimfx-indicator.c:364
 msgid "Settings"
 msgstr "설정"
 
-#: ../modules/services/indicator/nimfx-indicator.c:341
+#: modules/services/indicator/nimfx-indicator.c:365
 msgid "About"
 msgstr "정보"
 
-#: ../bin/nimfx-settings/org.nimfx.settings.gschema.xml.h:1
+#: bin/nimfx-settings/org.nimfx.settings.gschema.xml:7
+#: bin/nimfx-settings/org.nimfx.settings.gschema.xml:8
 msgid "xkb options"
 msgstr "xkb 옵션"
 
-#: ../libnimfx/org.nimfx.gschema.xml.h:1
+#: libnimfx-server/org.nimfx.gschema.xml:8
 msgid "'Nimfx'"
 msgstr "'기본 설정'"
 
-#: ../libnimfx/org.nimfx.gschema.xml.h:2
-#: ../modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml.h:2
-#: ../modules/clients/qt5/org.nimfx.clients.qt5.gschema.xml.h:2
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:2
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:2
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hi.gschema.xml.h:2
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hu.gschema.xml.h:2
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-kn.gschema.xml.h:2
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ml.gschema.xml.h:2
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-mr.gschema.xml.h:2
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ne.gschema.xml.h:2
-#: ../modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml.h:2
-#: ../modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml.h:2
-#: ../modules/engines/nimfx-system-keyboard/org.nimfx.engines.nimfx-system-keyboard.gschema.xml.h:2
+#: libnimfx-server/org.nimfx.gschema.xml:9
+#: libnimfx-server/org.nimfx.gschema.xml:47
+#: libnimfx-server/org.nimfx.gschema.xml:54
+#: libnimfx-server/org.nimfx.gschema.xml:61
+#: modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml:7
+#: modules/clients/qt/org.nimfx.clients.qt5.gschema.xml:7
+#: modules/clients/qt/org.nimfx.clients.qt6.gschema.xml:7
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:7
+#: modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml:7
+#: modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml:7
+#: modules/engines/nimfx-system-keyboard/org.nimfx.engines.nimfx-system-keyboard.gschema.xml:7
 msgid "schema name for nimfx-settings"
 msgstr "nimfx-settings 를 위한 스키마 이름"
 
-#: ../libnimfx/org.nimfx.gschema.xml.h:3
-#: ../modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml.h:3
-#: ../modules/clients/qt5/org.nimfx.clients.qt5.gschema.xml.h:3
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:3
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:3
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hi.gschema.xml.h:3
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hu.gschema.xml.h:3
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-kn.gschema.xml.h:3
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ml.gschema.xml.h:3
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-mr.gschema.xml.h:3
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ne.gschema.xml.h:3
-#: ../modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml.h:3
-#: ../modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml.h:3
-#: ../modules/engines/nimfx-system-keyboard/org.nimfx.engines.nimfx-system-keyboard.gschema.xml.h:3
+#: libnimfx-server/org.nimfx.gschema.xml:10
+#: libnimfx-server/org.nimfx.gschema.xml:48
+#: libnimfx-server/org.nimfx.gschema.xml:55
+#: libnimfx-server/org.nimfx.gschema.xml:62
+#: modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml:8
+#: modules/clients/qt/org.nimfx.clients.qt5.gschema.xml:8
+#: modules/clients/qt/org.nimfx.clients.qt6.gschema.xml:8
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:8
+#: modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml:8
+#: modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml:8
+#: modules/engines/nimfx-system-keyboard/org.nimfx.engines.nimfx-system-keyboard.gschema.xml:8
 msgid "This key is intended for nimfx-settings."
 msgstr "이 키는 nimfx-settings 를 위해 고안되었습니다."
 
-#: ../libnimfx/org.nimfx.gschema.xml.h:4
-msgid "Hotkeys for rotating input method engines"
-msgstr "입력 엔진을 회전시키기 위한 핫키"
+#: libnimfx-server/org.nimfx.gschema.xml:14
+msgid "Keys for the last two languages"
+msgstr "최근에 쓴 두 언어를 오가는 키"
 
-#: ../libnimfx/org.nimfx.gschema.xml.h:5
+#: libnimfx-server/org.nimfx.gschema.xml:15
+msgid ""
+"These keys switch between the last two languages that you used, for example "
+"between Korean and English."
+msgstr ""
+"최근에 쓴 두 언어를 번갈아 전환합니다. 예를 들어 한국어와 영어를 오갑니다."
+
+#: libnimfx-server/org.nimfx.gschema.xml:19
+msgid "Keys for the next language"
+msgstr "다음 언어로 넘어가는 키"
+
+#: libnimfx-server/org.nimfx.gschema.xml:20
+msgid "These keys go through all languages, one after the other."
+msgstr "모든 언어를 차례로 넘어갑니다."
+
+#: libnimfx-server/org.nimfx.gschema.xml:24
 msgid "active engines"
 msgstr "활성된 엔진"
 
-#: ../libnimfx/org.nimfx.gschema.xml.h:6
+#: libnimfx-server/org.nimfx.gschema.xml:25
+#: libnimfx-server/org.nimfx.gschema.xml:30
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:13
+#: modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml:13
+#: modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml:13
 msgid "DO NOT EDIT MANUALLY"
 msgstr "수작업으로 편집하지 마세요"
 
-#: ../libnimfx/org.nimfx.gschema.xml.h:7
-msgid "Use singleton mode"
-msgstr "싱글톤 모드를 사용합니다"
+#: libnimfx-server/org.nimfx.gschema.xml:29
+msgid "last language"
+msgstr "마지막 언어"
 
-#: ../libnimfx/org.nimfx.gschema.xml.h:8
+#: libnimfx-server/org.nimfx.gschema.xml:34
+msgid "Select Nimfx for new sessions"
+msgstr "새 세션에서 Nimfx 쓰기"
+
+#: libnimfx-server/org.nimfx.gschema.xml:35
 msgid ""
-"Create one instance per language engine. Singleton mode reduces memory usage."
+"Programs use Nimfx after you log in again. This option creates the link "
+"$HOME/.config/environment.d/50-input.conf and adds a line to .xprofile that "
+"loads the variables. On Debian and Ubuntu it also runs im-config. On Fedora "
+"it also selects Nimfx in imsettings. On openSUSE it also adds the line "
+"to .xim. Turn off this option to use another input method, such as ibus or "
+"fcitx."
 msgstr ""
-"언어 엔진 당 하나의 인스턴스를 만듭니다. 싱글톤 모드는 메모리 사용량을 감소시"
-"킵니다."
+"다시 로그인하면 프로그램이 Nimfx를 씁니다. 이 옵션을 켜면 $HOME/.config/"
+"environment.d/50-input.conf 링크를 만들고, 변수를 불러오는 줄을 .xprofile에 "
+"추가합니다. Debian과 Ubuntu에서는 im-config도 실행합니다. Fedora에서는 "
+"imsettings에서도 Nimfx를 선택합니다. openSUSE에서는 .xim에도 그 줄을 추가합니"
+"다. ibus, fcitx 같은 다른 입력기를 쓰려면 이 옵션을 끄세요."
 
-#: ../libnimfx/org.nimfx.gschema.xml.h:9
-msgid "Setup environment variables"
-msgstr "환경 변수 설정"
-
-#: ../libnimfx/org.nimfx.gschema.xml.h:10
-msgid ""
-"Select Nimfx for the programs of new login sessions. This option creates the "
-"link $HOME/.config/environment.d/50-input.conf and adds a line to .xprofile "
-"that loads the variables. On Fedora it also selects Nimfx in imsettings. On "
-"openSUSE it also adds the line to .xim. The files change immediately, but you "
-"must log in again to see the effect. Turn off this option to use another "
-"input method, such as ibus or fcitx."
-msgstr ""
-"새 로그인 세션의 프로그램이 Nimfx를 쓰게 합니다. 이 옵션을 켜면 $HOME/.config/"
-"environment.d/50-input.conf 링크를 만들고, 변수를 불러오는 줄을 .xprofile에 추"
-"가합니다. Fedora에서는 imsettings에서도 Nimfx를 선택합니다. openSUSE에서는 "
-".xim에도 그 줄을 추가합니다. 파일은 바로 바뀌지만 효과는 다시 로그인해야 나타"
-"납니다. ibus, fcitx 같은 다른 입력기를 쓰려면 이 옵션을 끄세요."
-
-#: ../libnimfx/org.nimfx.gschema.xml.h:11
+#: libnimfx-server/org.nimfx.gschema.xml:46
 msgid "'Services'"
 msgstr "'서비스'"
 
-#: ../libnimfx/org.nimfx.gschema.xml.h:12
+#: libnimfx-server/org.nimfx.gschema.xml:53
 msgid "'Clients'"
 msgstr "'클라이언트'"
 
-#: ../libnimfx/org.nimfx.gschema.xml.h:13
+#: libnimfx-server/org.nimfx.gschema.xml:60
 msgid "'Language engines'"
 msgstr "'언어 엔진'"
 
-#: ../libnimfx/org.nimfx.gschema.xml.h:14
+#: libnimfx-server/org.nimfx.gschema.xml:66
 msgid "Default language engine"
 msgstr "기본 언어 엔진"
 
-#: ../libnimfx/org.nimfx.gschema.xml.h:15
+#: libnimfx-server/org.nimfx.gschema.xml:67
 msgid "Default language engine on startup"
 msgstr "시작할 때의 기본 언어 엔진"
 
-#: ../modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml.h:1
+#: modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml:6
 msgid "'GTK+'"
-msgstr ""
+msgstr "'GTK+'"
 
-#: ../modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml.h:4
+#: modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml:12
 msgid "Hooking GDK key events"
 msgstr "GDK 키 이벤트 후킹하기"
 
-#: ../modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml.h:5
+#: modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml:13
 msgid ""
 "Filter all key events before delivering them normally, which avoids bugs of "
 "many applications"
@@ -326,1101 +734,120 @@ msgstr ""
 "모든 키 이벤트를 전달하기 전에 그것들을 투과시킵니다. 이것은 여러 응용 프로그"
 "램의 버그를 회피합니다."
 
-#: ../modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml.h:6
-#: ../modules/clients/qt5/org.nimfx.clients.qt5.gschema.xml.h:4
+#: modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml:17
+#: modules/clients/gtk/org.nimfx.clients.gtk.gschema.xml:18
+#: modules/clients/qt/org.nimfx.clients.qt5.gschema.xml:12
+#: modules/clients/qt/org.nimfx.clients.qt5.gschema.xml:13
+#: modules/clients/qt/org.nimfx.clients.qt6.gschema.xml:12
+#: modules/clients/qt/org.nimfx.clients.qt6.gschema.xml:13
 msgid "Reset when clicking the mouse button"
 msgstr "마우스 버튼을 클릭할 때 리셋합니다"
 
-#: ../modules/clients/qt5/org.nimfx.clients.qt5.gschema.xml.h:1
+#: modules/clients/qt/org.nimfx.clients.qt5.gschema.xml:6
 msgid "'Qt5'"
-msgstr ""
+msgstr "'Qt5'"
 
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:4
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:4
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hi.gschema.xml.h:4
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hu.gschema.xml.h:4
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-kn.gschema.xml.h:4
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ml.gschema.xml.h:4
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-mr.gschema.xml.h:4
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ne.gschema.xml.h:4
-#: ../modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml.h:4
-#: ../modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml.h:4
-msgid "Active engine"
-msgstr "엔진 활성화"
+#: modules/clients/qt/org.nimfx.clients.qt6.gschema.xml:6
+msgid "'Qt6'"
+msgstr "'Qt6'"
 
-#: ../modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml.h:5
-msgid "Shortcuts to switch to Japanese"
-msgstr "일본어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml.h:7
-msgid "Shortcuts from Japanese to system keyboard"
-msgstr "일본어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:5
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:8
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hi.gschema.xml.h:8
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hu.gschema.xml.h:8
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-kn.gschema.xml.h:8
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ml.gschema.xml.h:8
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-mr.gschema.xml.h:8
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ne.gschema.xml.h:8
-msgid "Input method"
-msgstr "입력 방법"
-
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:1
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:6
 msgid "'Korean (libhangul)'"
 msgstr "'한국어 (libhangul)'"
 
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:6
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:12
+#: modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml:12
+#: modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml:12
+msgid "languages of this engine"
+msgstr "이 엔진의 언어"
+
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:17
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:18
+#: modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml:17
+#: modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml:18
+#: modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml:17
+#: modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml:18
+msgid "Active engine"
+msgstr "엔진 활성화"
+
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:22
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:23
+msgid "Input method"
+msgstr "입력 방법"
+
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:27
 msgid "Shortcuts to switch to Korean"
 msgstr "한국어로 전환하기 위한 단축키"
 
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:7
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:28
 msgid "Shortcuts to switch to Korean (libhangul)"
 msgstr "한국어로 전환하기 위한 단축키 (libhangul)"
 
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:8
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:32
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:33
 msgid "Shortcuts from Korean to system keyboard"
 msgstr "한국어에서 시스템 키보드로 전환하기 위한 단축키"
 
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:9
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:37
 msgid "Hotkey for Hanja"
 msgstr "한자를 위한 핫키"
 
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:10
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:38
 msgid "Binding to Hanja key"
 msgstr "한자키에 대한 바인딩"
 
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:11
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:42
 msgid "Use a rule composing double consonants"
 msgstr "쌍자음 조합 규칙을 사용합니다"
 
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:12
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:43
 msgid "Compose a double consonant on pressing same consonant twice"
 msgstr "같은 자음을 두 번 누를 때 쌍자음을 조합합니다"
 
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:13
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:47
+#: modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml:48
 msgid "Auto-reordering in Dubeolsik"
 msgstr "두벌식에서 자동 재정렬"
 
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:14
-msgid "Ignore reset() in commit callback"
-msgstr "commit 콜백에서 reset()을 무시합니다"
-
-#: ../modules/engines/nimfx-libhangul/org.nimfx.engines.nimfx-libhangul.gschema.xml.h:15
-msgid "Ignore reset() called by commit callback in application"
-msgstr "응용 어플리케이션에서 commit 콜백에 의해 호출되는 reset()을 무시합니다"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:1
-msgid "'Amharic (m17n)'"
-msgstr "'암하라어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:5
-msgid "Shortcuts to switch to Amharic"
-msgstr "암하라어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:6
-msgid "Shortcuts to switch to Amharic (m17n)"
-msgstr "암하라어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:7
-msgid "Shortcuts from Amharic to system keyboard"
-msgstr "암하라어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:9
-msgid "'Arabic (m17n)'"
-msgstr "'아랍어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:10
-msgid "Shortcuts to switch to Arabic"
-msgstr "아랍어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:11
-msgid "Shortcuts to switch to Arabic (m17n)"
-msgstr "아랍어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:12
-msgid "Shortcuts from Arabic to system keyboard"
-msgstr "아랍어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:13
-msgid "'Assamese (m17n)'"
-msgstr "'아삼어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:14
-msgid "Shortcuts to switch to Assamese"
-msgstr "아삼어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:15
-msgid "Shortcuts to switch to Assamese (m17n)"
-msgstr "아삼어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:16
-msgid "Shortcuts from Assamese to system keyboard"
-msgstr "아삼어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:17
-msgid "'Athabaskan languages (m17n)'"
-msgstr "'아타바스카어족 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:18
-msgid "Shortcuts to switch to Athabaskan languages"
-msgstr "아타바스카어족으로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:19
-msgid "Shortcuts to switch to Athabaskan languages (m17n)"
-msgstr "아타바스카어족으로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:20
-msgid "Shortcuts from Athabaskan languages to system keyboard"
-msgstr "아타바스카어족에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:21
-msgid "'Belarusian (m17n)'"
-msgstr "'벨라루스어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:22
-msgid "Shortcuts to switch to Belarusian"
-msgstr "벨라루스어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:23
-msgid "Shortcuts to switch to Belarusian (m17n)"
-msgstr "벨라루스어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:24
-msgid "Shortcuts from Belarusian to system keyboard"
-msgstr "벨라루스어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:25
-msgid "'Siksika (m17n)'"
-msgstr "'식시카어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:26
-msgid "Shortcuts to switch to Siksika"
-msgstr "식시카어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:27
-msgid "Shortcuts to switch to Siksika (m17n)"
-msgstr "식시카어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:28
-msgid "Shortcuts from Siksika to system keyboard"
-msgstr "식시카어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:29
-msgid "'Bengali (m17n)'"
-msgstr "'벵골어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:30
-msgid "Shortcuts to switch to Bengali"
-msgstr "벵골어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:31
-msgid "Shortcuts to switch to Bengali (m17n)"
-msgstr "벵골어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:32
-msgid "Shortcuts from Bengali to system keyboard"
-msgstr "벵골어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:33
-msgid "'Tibetan (m17n)'"
-msgstr "'티베트어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:34
-msgid "Shortcuts to switch to Tibetan"
-msgstr "티베트어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:35
-msgid "Shortcuts to switch to Tibetan (m17n)"
-msgstr "티베트어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:36
-msgid "Shortcuts from Tibetan to system keyboard"
-msgstr "티베트어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:37
-msgid "'Chamic Languages (m17n)'"
-msgstr "'참어족 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:38
-msgid "Shortcuts to switch to Chamic Languages"
-msgstr "참어족으로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:39
-msgid "Shortcuts to switch to Chamic Languages (m17n)"
-msgstr "참어족으로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:40
-msgid "Shortcuts from Chamic Languages to system keyboard"
-msgstr "참어족에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:41
-msgid "'Cree (m17n)'"
-msgstr "'크리어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:42
-msgid "Shortcuts to switch to Cree"
-msgstr "크리어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:43
-msgid "Shortcuts to switch to Cree (m17n)"
-msgstr "크리어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:44
-msgid "Shortcuts from Cree to system keyboard"
-msgstr "크리어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:45
-msgid "'Czech (m17n)'"
-msgstr "'체코어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:46
-msgid "Shortcuts to switch to Czech"
-msgstr "체코어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:47
-msgid "Shortcuts to switch to Czech (m17n)"
-msgstr "체코어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:48
-msgid "Shortcuts from Czech to system keyboard"
-msgstr "체코어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:49
-msgid "'Danish (m17n)'"
-msgstr "'덴마크어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:50
-msgid "Shortcuts to switch to Danish"
-msgstr "덴마크어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:51
-msgid "Shortcuts to switch to Danish (m17n)"
-msgstr "덴마크어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:52
-msgid "Shortcuts from Danish to system keyboard"
-msgstr "덴마크어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:53
-msgid "'Divehi (m17n)'"
-msgstr "'디베히어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:54
-msgid "Shortcuts to switch to Divehi"
-msgstr "디베히어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:55
-msgid "Shortcuts to switch to Divehi (m17n)"
-msgstr "디베히어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:56
-msgid "Shortcuts from Divehi to system keyboard"
-msgstr "디베히어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:57
-msgid "'Greek (m17n)'"
-msgstr "'그리스어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:58
-msgid "Shortcuts to switch to Greek"
-msgstr "그리스어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:59
-msgid "Shortcuts to switch to Greek (m17n)"
-msgstr "그리스어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:60
-msgid "Shortcuts from Greek to system keyboard"
-msgstr "그리스어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:61
-msgid "'Esperanto (m17n)'"
-msgstr "'에스페란토어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:62
-msgid "Shortcuts to switch to Esperanto"
-msgstr "에스페란토어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:63
-msgid "Shortcuts to switch to Esperanto (m17n)"
-msgstr "에스페란토어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:64
-msgid "Shortcuts from Esperanto to system keyboard"
-msgstr "에스페란토어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:65
-msgid "'Persian (m17n)'"
-msgstr "'페르시아어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:66
-msgid "Shortcuts to switch to Persian"
-msgstr "페르시아어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:67
-msgid "Shortcuts to switch to Persian (m17n)"
-msgstr "페르시아어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:68
-msgid "Shortcuts from Persian to system keyboard"
-msgstr "페르시아어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:69
-msgid "'French (m17n)'"
-msgstr "'프랑스어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:70
-msgid "Shortcuts to switch to French"
-msgstr "프랑스어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:71
-msgid "Shortcuts to switch to French (m17n)"
-msgstr "프랑스어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:72
-msgid "Shortcuts from French to system keyboard"
-msgstr "프랑스어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:73
-msgid "'Ancient Greek (m17n)'"
-msgstr "'고대 그리스어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:74
-msgid "Shortcuts to switch to Ancient Greek"
-msgstr "고대 그리스어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:75
-msgid "Shortcuts to switch to Ancient Greek (m17n)"
-msgstr "고대 그리스어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:76
-msgid "Shortcuts from Ancient Greek to system keyboard"
-msgstr "고대 그리스어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:77
-msgid "'Gujarati (m17n)'"
-msgstr "'구자라트어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:78
-msgid "Shortcuts to switch to Gujarati"
-msgstr "구자라트어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:79
-msgid "Shortcuts to switch to Gujarati (m17n)"
-msgstr "구자라트어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:80
-msgid "Shortcuts from Gujarati to system keyboard"
-msgstr "구자라트어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:81
-msgid "'Hebrew (m17n)'"
-msgstr "'히브리어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:82
-msgid "Shortcuts to switch to Hebrew"
-msgstr "히브리어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:83
-msgid "Shortcuts to switch to Hebrew (m17n)"
-msgstr "히브리어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:84
-msgid "Shortcuts from Hebrew to system keyboard"
-msgstr "히브리어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:85
-msgid "'Croatian (m17n)'"
-msgstr "'크로아티아어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:86
-msgid "Shortcuts to switch to Croatian"
-msgstr "크로아티아어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:87
-msgid "Shortcuts to switch to Croatian (m17n)"
-msgstr "크로아티아어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:88
-msgid "Shortcuts from Croatian to system keyboard"
-msgstr "크로아티아어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:89
-msgid "'Armenian (m17n)'"
-msgstr "'아르메니아어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:90
-msgid "Shortcuts to switch to Armenian"
-msgstr "아르메니아어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:91
-msgid "Shortcuts to switch to Armenian (m17n)"
-msgstr "아르메니아어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:92
-msgid "Shortcuts from Armenian to system keyboard"
-msgstr "아르메니아어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:93
-msgid "'Sichuan Yi (m17n)'"
-msgstr "'쓰촨 이어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:94
-msgid "Shortcuts to switch to Sichuan Yi"
-msgstr "쓰촨 이어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:95
-msgid "Shortcuts to switch to Sichuan Yi (m17n)"
-msgstr "쓰촨 이어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:96
-msgid "Shortcuts from Sichuan Yi to system keyboard"
-msgstr "쓰촨 이어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:97
-msgid "'Inuktitut (m17n)'"
-msgstr "'이누이트어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:98
-msgid "Shortcuts to switch to Inuktitut"
-msgstr "이누이트어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:99
-msgid "Shortcuts to switch to Inuktitut (m17n)"
-msgstr "이누이트어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:100
-msgid "Shortcuts from Inuktitut to system keyboard"
-msgstr "이누이트어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:101
-msgid "'Georgian (m17n)'"
-msgstr "'그루지야어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:102
-msgid "Shortcuts to switch to Georgian"
-msgstr "그루지야어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:103
-msgid "Shortcuts to switch to Georgian (m17n)"
-msgstr "그루지야어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:104
-msgid "Shortcuts from Georgian to system keyboard"
-msgstr "그루지야어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:105
-msgid "'Kazakh (m17n)'"
-msgstr "'카자흐어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:106
-msgid "Shortcuts to switch to Kazakh"
-msgstr "카자흐어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:107
-msgid "Shortcuts to switch to Kazakh (m17n)"
-msgstr "카자흐어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:108
-msgid "Shortcuts from Kazakh to system keyboard"
-msgstr "카자흐어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:109
-msgid "'Khmer (m17n)'"
-msgstr "'크메르어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:110
-msgid "Shortcuts to switch to Khmer"
-msgstr "크메르어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:111
-msgid "Shortcuts to switch to Khmer (m17n)"
-msgstr "크메르어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:112
-msgid "Shortcuts from Khmer to system keyboard"
-msgstr "크메르어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:113
-msgid "'Kashmiri (m17n)'"
-msgstr "'카슈미르어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:114
-msgid "Shortcuts to switch to Kashmiri"
-msgstr "카슈미르어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:115
-msgid "Shortcuts to switch to Kashmiri (m17n)"
-msgstr "카슈미르어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:116
-msgid "Shortcuts from Kashmiri to system keyboard"
-msgstr "카슈미르어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:117
-msgid "'Lao (m17n)'"
-msgstr "'라오어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:118
-msgid "Shortcuts to switch to Lao"
-msgstr "라오어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:119
-msgid "Shortcuts to switch to Lao (m17n)"
-msgstr "라오어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:120
-msgid "Shortcuts from Lao to system keyboard"
-msgstr "라오어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:121
-msgid "'Maithili (m17n)'"
-msgstr "'마이틸리 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:122
-msgid "Shortcuts to switch to Maithili"
-msgstr "마이틸리로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:123
-msgid "Shortcuts to switch to Maithili (m17n)"
-msgstr "마이틸리로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:124
-msgid "Shortcuts from Maithili to system keyboard"
-msgstr "마이틸리에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:125
-msgid "'Burmese (m17n)'"
-msgstr "'버마어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:126
-msgid "Shortcuts to switch to Burmese"
-msgstr "버마어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:127
-msgid "Shortcuts to switch to Burmese (m17n)"
-msgstr "버마어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:128
-msgid "Shortcuts from Burmese to system keyboard"
-msgstr "버마어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:129
-msgid "'Naskapi language (m17n)'"
-msgstr "'나스카피어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:130
-msgid "Shortcuts to switch to Naskapi language"
-msgstr "나스카피어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:131
-msgid "Shortcuts to switch to Naskapi language (m17n)"
-msgstr "나스카피어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:132
-msgid "Shortcuts from Naskapi language to system keyboard"
-msgstr "나스카피어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:133
-msgid "'Ojibwa (m17n)'"
-msgstr "'오지브와어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:134
-msgid "Shortcuts to switch to Ojibwa"
-msgstr "오지브와어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:135
-msgid "Shortcuts to switch to Ojibwa (m17n)"
-msgstr "오지브와어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:136
-msgid "Shortcuts from Ojibwa to system keyboard"
-msgstr "오지브와어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:137
-msgid "'Oriya (m17n)'"
-msgstr "'오리야어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:138
-msgid "Shortcuts to switch to Oriya"
-msgstr "오리야어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:139
-msgid "Shortcuts to switch to Oriya (m17n)"
-msgstr "오리야어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:140
-msgid "Shortcuts from Oriya to system keyboard"
-msgstr "오리야어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:141
-msgid "'Punjabi (m17n)'"
-msgstr "'펀자브어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:142
-msgid "Shortcuts to switch to Punjabi"
-msgstr "펀자브어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:143
-msgid "Shortcuts to switch to Punjabi (m17n)"
-msgstr "펀자브어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:144
-msgid "Shortcuts from Punjabi to system keyboard"
-msgstr "펀자브어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:145
-msgid "'Pushto (m17n)'"
-msgstr "'파슈토어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:146
-msgid "Shortcuts to switch to Pushto"
-msgstr "파슈토어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:147
-msgid "Shortcuts to switch to Pushto (m17n)"
-msgstr "파슈토어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:148
-msgid "Shortcuts from Pushto to system keyboard"
-msgstr "파슈토어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:149
-msgid "'Russian (m17n)'"
-msgstr "'러시아어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:150
-msgid "Shortcuts to switch to Russian"
-msgstr "러시아어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:151
-msgid "Shortcuts to switch to Russian (m17n)"
-msgstr "러시아어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:152
-msgid "Shortcuts from Russian to system keyboard"
-msgstr "러시아어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:153
-msgid "'Sanskrit (m17n)'"
-msgstr "'산스크리트어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:154
-msgid "Shortcuts to switch to Sanskrit"
-msgstr "산스크리트어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:155
-msgid "Shortcuts to switch to Sanskrit (m17n)"
-msgstr "산스크리트어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:156
-msgid "Shortcuts from Sanskrit to system keyboard"
-msgstr "산스크리트어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:157
-msgid "'Sindhi (m17n)'"
-msgstr "'신드어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:158
-msgid "Shortcuts to switch to Sindhi"
-msgstr "신드어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:159
-msgid "Shortcuts to switch to Sindhi (m17n)"
-msgstr "신드어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:160
-msgid "Shortcuts from Sindhi to system keyboard"
-msgstr "신드어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:161
-msgid "'Sinhalese (m17n)'"
-msgstr "'신할라어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:162
-msgid "Shortcuts to switch to Sinhalese"
-msgstr "신할라어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:163
-msgid "Shortcuts to switch to Sinhalese (m17n)"
-msgstr "신할라어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:164
-msgid "Shortcuts from Sinhalese to system keyboard"
-msgstr "신할라어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:165
-msgid "'Slovak (m17n)'"
-msgstr "'슬로바키아어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:166
-msgid "Shortcuts to switch to Slovak"
-msgstr "슬로바키아어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:167
-msgid "Shortcuts to switch to Slovak (m17n)"
-msgstr "슬로바키아어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:168
-msgid "Shortcuts from Slovak to system keyboard"
-msgstr "슬로바키아어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:169
-msgid "'Serbian (m17n)'"
-msgstr "'세르비아어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:170
-msgid "Shortcuts to switch to Serbian"
-msgstr "세르비아어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:171
-msgid "Shortcuts to switch to Serbian (m17n)"
-msgstr "세르비아어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:172
-msgid "Shortcuts from Serbian to system keyboard"
-msgstr "세르비아어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:173
-msgid "'Swedish (m17n)'"
-msgstr "'스웨덴어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:174
-msgid "Shortcuts to switch to Swedish"
-msgstr "스웨덴어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:175
-msgid "Shortcuts to switch to Swedish (m17n)"
-msgstr "스웨덴어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:176
-msgid "Shortcuts from Swedish to system keyboard"
-msgstr "스웨덴어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:177
-msgid "'Etc (m17n)'"
-msgstr "'기타 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:178
-msgid "Shortcuts to switch to Etc"
-msgstr "기타로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:179
-msgid "Shortcuts to switch to Etc (m17n)"
-msgstr "기타로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:180
-msgid "Shortcuts from Etc to system keyboard"
-msgstr "기타에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:181
-msgid "'Tamil (m17n)'"
-msgstr "'타밀어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:182
-msgid "Shortcuts to switch to Tamil"
-msgstr "타밀어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:183
-msgid "Shortcuts to switch to Tamil (m17n)"
-msgstr "타밀어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:184
-msgid "Shortcuts from Tamil to system keyboard"
-msgstr "타밀어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:185
-msgid "'Tai Viet (m17n)'"
-msgstr "'타이 베트 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:186
-msgid "Shortcuts to switch to Tai Viet"
-msgstr "타이 베트로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:187
-msgid "Shortcuts to switch to Tai Viet (m17n)"
-msgstr "타이 베트로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:188
-msgid "Shortcuts from Tai Viet to system keyboard"
-msgstr "타이 베트에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:189
-msgid "'Telugu (m17n)'"
-msgstr "'텔루구어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:190
-msgid "Shortcuts to switch to Telugu"
-msgstr "텔루구어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:191
-msgid "Shortcuts to switch to Telugu (m17n)"
-msgstr "텔루구어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:192
-msgid "Shortcuts from Telugu to system keyboard"
-msgstr "텔루구어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:193
-msgid "'Thai (m17n)'"
-msgstr "'타이어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:194
-msgid "Shortcuts to switch to Thai"
-msgstr "타이어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:195
-msgid "Shortcuts to switch to Thai (m17n)"
-msgstr "타이어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:196
-msgid "Shortcuts from Thai to system keyboard"
-msgstr "타이어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:197
-msgid "'Uighur (m17n)'"
-msgstr "'위구르어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:198
-msgid "Shortcuts to switch to Uighur"
-msgstr "위구르어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:199
-msgid "Shortcuts to switch to Uighur (m17n)"
-msgstr "위구르어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:200
-msgid "Shortcuts from Uighur to system keyboard"
-msgstr "위구르어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:201
-msgid "'Ukrainian (m17n)'"
-msgstr "'우크라이나어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:202
-msgid "Shortcuts to switch to Ukrainian"
-msgstr "우크라이나어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:203
-msgid "Shortcuts to switch to Ukrainian (m17n)"
-msgstr "우크라이나어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:204
-msgid "Shortcuts from Ukrainian to system keyboard"
-msgstr "우크라이나어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:205
-msgid "'Urdu (m17n)'"
-msgstr "'위구르어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:206
-msgid "Shortcuts to switch to Urdu"
-msgstr "위구르어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:207
-msgid "Shortcuts to switch to Urdu (m17n)"
-msgstr "위구르어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:208
-msgid "Shortcuts from Urdu to system keyboard"
-msgstr "위구르어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:209
-msgid "'Uzbek (m17n)'"
-msgstr "'우즈베크어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:210
-msgid "Shortcuts to switch to Uzbek"
-msgstr "우즈베크어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:211
-msgid "Shortcuts to switch to Uzbek (m17n)"
-msgstr "우즈베크어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:212
-msgid "Shortcuts from Uzbek to system keyboard"
-msgstr "우즈베크어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:213
-msgid "'Vietnamese (m17n)'"
-msgstr "'베트남어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:214
-msgid "Shortcuts to switch to Vietnamese"
-msgstr "베트남어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:215
-msgid "Shortcuts to switch to Vietnamese (m17n)"
-msgstr "베트남어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:216
-msgid "Shortcuts from Vietnamese to system keyboard"
-msgstr "베트남어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:217
-msgid "'Yiddish (m17n)'"
-msgstr "'이디시어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:218
-msgid "Shortcuts to switch to Yiddish"
-msgstr "이디시어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:219
-msgid "Shortcuts to switch to Yiddish (m17n)"
-msgstr "이디시어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n.gschema.xml.h:220
-msgid "Shortcuts from Yiddish to system keyboard"
-msgstr "이디시어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hi.gschema.xml.h:1
-msgid "'Hindi (m17n)'"
-msgstr "'힌디어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hi.gschema.xml.h:5
-msgid "Shortcuts to switch to Hindi"
-msgstr "힌디어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hi.gschema.xml.h:6
-msgid "Shortcuts to switch to Hindi (m17n)"
-msgstr "힌디어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hi.gschema.xml.h:7
-msgid "Shortcuts from Hindi to system keyboard"
-msgstr "힌디어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hu.gschema.xml.h:1
-msgid "'Hungarian (m17n)'"
-msgstr "'헝가리어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hu.gschema.xml.h:5
-msgid "Shortcuts to switch to Hungarian"
-msgstr "헝가리어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hu.gschema.xml.h:6
-msgid "Shortcuts to switch to Hungarian (m17n)"
-msgstr "헝가리어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-hu.gschema.xml.h:7
-msgid "Shortcuts from Hungarian to system keyboard"
-msgstr "헝가리어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-kn.gschema.xml.h:1
-msgid "'Kannada (m17n)'"
-msgstr "'칸나다어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-kn.gschema.xml.h:5
-msgid "Shortcuts to switch to Kannada"
-msgstr "칸나다어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-kn.gschema.xml.h:6
-msgid "Shortcuts to switch to Kannada (m17n)"
-msgstr "칸나다어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-kn.gschema.xml.h:7
-msgid "Shortcuts from Kannada to system keyboard"
-msgstr "칸나다어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ml.gschema.xml.h:1
-msgid "'Malayalam (m17n)'"
-msgstr "'말라얄람어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ml.gschema.xml.h:5
-msgid "Shortcuts to switch to Malayalam"
-msgstr "말라얄람어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ml.gschema.xml.h:6
-msgid "Shortcuts to switch to Malayalam (m17n)"
-msgstr "말라얄람어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ml.gschema.xml.h:7
-msgid "Shortcuts from Malayalam to system keyboard"
-msgstr "말라얄람어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-mr.gschema.xml.h:1
-msgid "'Marathi (m17n)'"
-msgstr "'마라타어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-mr.gschema.xml.h:5
-msgid "Shortcuts to switch to Marathi"
-msgstr "마라타어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-mr.gschema.xml.h:6
-msgid "Shortcuts to switch to Marathi (m17n)"
-msgstr "마라타어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-mr.gschema.xml.h:7
-msgid "Shortcuts from Marathi to system keyboard"
-msgstr "마라타어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ne.gschema.xml.h:1
-msgid "'Nepali (m17n)'"
-msgstr "'네팔어 (m17n)'"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ne.gschema.xml.h:5
-msgid "Shortcuts to switch to Nepali"
-msgstr "네팔어로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ne.gschema.xml.h:6
-msgid "Shortcuts to switch to Nepali (m17n)"
-msgstr "네팔어로 전환하기 위한 단축키 (m17n)"
-
-#: ../modules/engines/nimfx-m17n/org.nimfx.engines.nimfx-m17n-ne.gschema.xml.h:7
-msgid "Shortcuts from Nepali to system keyboard"
-msgstr "네팔어에서 시스템 키보드로 전환하기 위한 단축키"
-
-#: ../modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml.h:1
+#: modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml:6
 msgid "'Japanese (Mozc)'"
 msgstr "'일본어 (Mozc)'"
 
-#: ../modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml.h:6
+#: modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml:22
+msgid "Shortcuts to switch to Japanese"
+msgstr "일본어로 전환하기 위한 단축키"
+
+#: modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml:23
 msgid "Shortcuts to switch to Japanese (Mozc)"
 msgstr "일본어로 전환하기 위한 단축키 (Mozc)"
 
-#: ../modules/engines/nimfx-mozc/nimfx-mozc.c:293
-#, c-format
-msgid ""
-"%s is not installed, so keys are entered as plain text. Install the emacs-"
-"mozc-bin, mozc or emacs-mozc package of your distribution."
-msgstr ""
-"%s 프로그램이 없어서 키가 일반 글자로 입력됩니다. 배포판에 따라 emacs-mozc-bin, "
-"mozc, emacs-mozc 패키지 중 하나를 설치하세요."
+#: modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml:27
+#: modules/engines/nimfx-mozc/org.nimfx.engines.nimfx-mozc.gschema.xml:28
+msgid "Shortcuts from Japanese to system keyboard"
+msgstr "일본어에서 시스템 키보드로 전환하기 위한 단축키"
 
-#: ../modules/engines/nimfx-mozc/nimfx-mozc.c:298
-#, c-format
-msgid ""
-"Mozc stopped responding, so keys are entered as plain text. Nimfx tries again "
-"after %d seconds."
-msgstr ""
-"Mozc가 응답하지 않아서 키가 일반 글자로 입력됩니다. %d초 뒤에 다시 시도합니다."
-
-#: ../modules/engines/nimfx-mozc/nimfx-mozc.c:307
-msgid "Mozc is unavailable"
-msgstr "Mozc를 사용할 수 없습니다"
-
-#: ../modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml.h:1
+#: modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml:6
 msgid "'Chinese (rime)'"
 msgstr "'중국어 (rime)'"
 
-#: ../modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml.h:5
+#: modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml:22
 msgid "Shortcuts to switch to Chinese"
 msgstr "중국어로 전환하기 위한 단축키"
 
-#: ../modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml.h:6
+#: modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml:23
 msgid "Shortcuts to switch to Chinese (rime)"
 msgstr "중국어로 전환하기 위한 단축키 (rime)"
 
-#: ../modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml.h:7
+#: modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml:27
+#: modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml:28
 msgid "Shortcuts from Chinese to system keyboard"
 msgstr "중국어에서 시스템 키보드로 전환하기 위한 단축키"
 
-#: ../modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml.h:8
+#: modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml:32
 msgid "Simplified Chinese"
 msgstr "중국어 간체"
 
-#: ../modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml.h:9
+#: modules/engines/nimfx-rime/org.nimfx.engines.nimfx-rime.gschema.xml:33
 msgid ""
 "If Simplified Chinese is set, Simplified Chinese is used. Otherwise "
 "Traditional Chinese is used."
@@ -1428,38 +855,11 @@ msgstr ""
 "중국어 간체가 설정되면 중국어 간체가 사용됩니다. 그렇지 않으면 중국어 번체가 "
 "사용됩니다."
 
-#: ../modules/engines/nimfx-system-keyboard/org.nimfx.engines.nimfx-system-keyboard.gschema.xml.h:1
+#: modules/engines/nimfx-system-keyboard/org.nimfx.engines.nimfx-system-keyboard.gschema.xml:6
 msgid "'System Keyboard'"
 msgstr "'시스템 키보드'"
 
-#: ../modules/engines/nimfx-system-keyboard/org.nimfx.engines.nimfx-system-keyboard.gschema.xml.h:4
+#: modules/engines/nimfx-system-keyboard/org.nimfx.engines.nimfx-system-keyboard.gschema.xml:12
+#: modules/engines/nimfx-system-keyboard/org.nimfx.engines.nimfx-system-keyboard.gschema.xml:13
 msgid "Shortcuts to switch to system keyboard"
 msgstr "시스템 키보드로 전환하기 위한 단축키"
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1476
-msgid "General Settings"
-msgstr "기본 설정"
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1492
-msgid "Default Engine"
-msgstr "기본 엔진"
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1547
-msgid "Engine Settings"
-msgstr "엔진 설정"
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1603
-msgid "Language Engines"
-msgstr "언어 엔진"
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1646
-msgid "Settings..."
-msgstr "설정..."
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1783
-msgid "Keyboard"
-msgstr "키보드"
-
-#: ../bin/nimfx-settings/nimfx-settings.c:1784
-msgid "Clients"
-msgstr "클라이언트"
