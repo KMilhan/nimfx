@@ -105,7 +105,7 @@ Linux Mint, Pop!_OS, LMDE처럼 Ubuntu나 Debian을 바탕으로 만든 배포�
 
 이런 배포판에서는 테스트하지 않았습니다.
 
-나머지 배포판에서는 [BUILD.md](BUILD.md#build-from-source)에 적힌 의존성을 설치하고 소스에서 빌드합니다.
+나머지 배포판에서는 [BUILD.md](BUILD.md#get-the-source-and-the-dependencies)에 적힌 의존성을 설치하고 소스에서 빌드합니다.
 
 ```bash
 git clone https://github.com/KMilhan/nimfx
@@ -132,101 +132,23 @@ sudo zypper install rime-schema-default
 
 ## 2. 데스크톱 설정
 
-먼저 배포판 표를 봅니다. 그다음 데스크톱 표를 봅니다. 트레이 아이콘은 선택 사항입니다. 아이콘이 없어도 입력은 됩니다.
+프로그램 목록에서 **입력기 설정**을 엽니다. 첫 화면인 **상태**에 아직 되어 있지 않은 설정이 나옵니다. **모두 고치기**를 누르거나, 문제마다 옆에 있는 버튼을 누릅니다.
 
-| 사용 환경 | 환경 변수 | 자동 시작 |
-|---|---|---|
-| Ubuntu 22.04와 24.04, Debian | `im-config -n nimfx` | 패키지가 Nimfx를 시작합니다. |
-| Ubuntu 26.04 | `im-config -n nimfx`를 실행한 뒤 `nimfx-settings`에서 **환경 변수 설정**을 켭니다. | 패키지가 Nimfx를 시작합니다. |
-| Fedora, openSUSE, Arch, 그 밖의 배포판 | `nimfx-settings`에서 **환경 변수 설정**을 켭니다. | 아래 자동 시작 파일을 복사합니다. |
-
-| 데스크톱 | 추가 단계 |
-|---|---|
-| GNOME Wayland | 입력 소스를 Nimfx 하나로 지정합니다. |
-| KDE Plasma Wayland | KWin 항목을 만들고 선택합니다. |
-| Cinnamon Wayland | 입력 소스를 Nimfx 하나로 지정합니다. |
-| sway, labwc, Hyprland, Wayfire | 컴포지터 설정 파일에서 Nimfx를 시작합니다. |
-| XFCE, MATE, LXQt, Budgie, COSMIC, niri 같은 다른 데스크톱 | 추가 단계가 없습니다. |
-
-### 환경 변수
-
-GTK, Qt, X11 프로그램은 `GTK_IM_MODULE`, `QT_IM_MODULE`, `XMODIFIERS`를 읽어 입력기를 찾습니다. 설정 방법은 배포판마다 다릅니다.
-
-자신의 배포판 행만 실행합니다.
-
-| 배포판 | 할 일 |
-|---|---|
-| Ubuntu 22.04와 24.04, Debian | `im-config -n nimfx`를 실행합니다. |
-| Ubuntu 26.04 | `im-config -n nimfx`를 실행한 다음 아래에서 설명하는 스위치도 켭니다. 이 버전의 `im-config`는 Wayland 세션에 변수를 설정하지 않습니다. |
-| Fedora, openSUSE, Arch, 그 밖의 배포판 | 아래에서 설명하는 스위치를 켭니다. |
-
-스위치는 설정 창에서 켜고 끄는 항목입니다. `nimfx-settings`를 실행하고 첫 화면에서 **환경 변수 설정**을 켭니다. 그러면 프로그램이 홈 디렉터리에서 다음 파일을 바꿉니다.
-
-| 파일 | 쓰이는 곳 |
-|---|---|
-| `~/.config/environment.d/50-input.conf` | Wayland 세션 |
-| `~/.xprofile` | X11 세션 |
-| `~/.config/imsettings/xinputrc` | Fedora의 X11 세션. 여기서는 `imsettings`라는 도구가 변수를 정합니다. 직접 작성한 파일이 있었다면 `xinputrc.bak`으로 남습니다. |
-| `~/.xim` | openSUSE의 X11 세션 |
-
-### 자동 시작
-
-Ubuntu와 Debian 패키지는 로그인할 때 Nimfx를 시작합니다. 다른 배포판에서는 직접 등록합니다. 내려받은 `nimfx` 디렉터리에서 실행합니다. Arch에서는 `nimfx-build/src/nimfx`입니다.
+터미널에서 하려면 데스크톱의 터미널 창에서 다음 명령을 실행합니다. 하는 일은 같습니다. `sudo`는 붙이지 않습니다.
 
 ```bash
-mkdir -p ~/.config/autostart
-cp debian/nimfx-autostart.desktop ~/.config/autostart/
+nimfx-doctor --fix
 ```
 
-### GNOME Wayland
+내 파일에 직접 쓴 줄처럼 버튼으로 고칠 수 없는 문제도 있습니다. 그때는 화면에 할 일이 나오고, **파일 열기** 버튼이 그 파일을 엽니다. 터미널에서는 이런 문제 앞에 `[문제]`가 남습니다.
 
-일부 Wayland 프로그램은 환경 변수를 쓰지 않습니다. 이 프로그램들은 입력을 GNOME에만 보냅니다. GNOME은 그 입력을 IBus로 넘깁니다. Chromium, Electron 프로그램, Wayland 모드의 JetBrains IDE가 그렇습니다. Qt 6.7 이상을 쓰는 프로그램도 그렇습니다. Nimfx는 자체 IBus 엔진으로 이 프로그램들에 입력을 전달합니다.
+무엇을 왜 바꾸는지는 [`nimfx-doctor`가 바꾸는 것](#nimfx-doctor가-바꾸는-것)에 있습니다. 상태 화면과 명령은 같은 코드를 씁니다.
 
-입력 소스를 Nimfx 하나로 지정합니다.
-
-```bash
-gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'nimfx')]"
-```
-
-**설정 → 키보드 → 입력 소스**에서 해도 됩니다. **기타 → Nimfx**를 추가하고 나머지 소스를 지웁니다. 다른 소스가 선택된 동안에는 키가 Nimfx에 전달되지 않습니다.
-
-`ibus` 패키지는 지우지 마세요. GNOME이 입력을 넘길 때 필요합니다.
-
-### Cinnamon Wayland
-
-Cinnamon도 GNOME처럼 입력을 IBus로 넘깁니다. 이 단계를 건너뛰면 환경 변수를 읽는 프로그램에서만 Nimfx를 쓸 수 있습니다. 입력 소스를 Nimfx 하나로 지정합니다.
-
-```bash
-gsettings set org.cinnamon.desktop.input-sources sources "[('ibus', 'nimfx')]"
-```
-
-여기에서도 `ibus` 패키지는 지우지 마세요. Cinnamon의 X11 세션에는 이 단계가 필요 없습니다.
-
-### KDE Plasma Wayland
-
-KDE에도 환경 변수를 쓰지 않는 프로그램이 있습니다. KDE의 창 관리자인 KWin은 이런 프로그램의 입력을 입력기 하나에만 전달합니다. KWin이 그 입력기를 직접 실행합니다. 아직 패키지가 Nimfx를 여기에 등록하지 않았습니다. 아래 명령은 Nimfx를 시작하는 데스크톱 항목을 만듭니다. 그다음 KWin이 그 항목을 쓰도록 지정합니다.
-
-```bash
-mkdir -p ~/.local/share/applications
-cat > ~/.local/share/applications/nimfx-kwin.desktop <<END
-[Desktop Entry]
-Type=Application
-Name=Nimfx
-Exec=nimfx --no-daemon
-Icon=nimfx-logo
-NoDisplay=true
-X-KDE-Wayland-VirtualKeyboard=true
-END
-kwriteconfig=$(command -v kwriteconfig6 || command -v kwriteconfig5)
-"$kwriteconfig" --file kwinrc --group Wayland --key InputMethod \
-    "$HOME/.local/share/applications/nimfx-kwin.desktop"
-```
-
-되돌리려면 KDE 시스템 설정의 **가상 키보드** 화면에서 **없음**을 선택합니다.
+sway, labwc, Hyprland, Wayfire에서는 바로 다음에 설명하는 단계가 하나 더 필요합니다. 다른 데스크톱에는 필요 없습니다.
 
 ### sway, labwc, Hyprland, Wayfire
 
-이 컴포지터들은 `~/.config/autostart`를 스스로 읽지 않습니다. 각자의 설정 파일에서 Nimfx를 시작합니다.
+이 컴포지터들은 패키지가 자동 시작으로 등록한 프로그램을 시작하지 않습니다. 각자의 설정 파일에서 Nimfx를 시작합니다.
 
 | 컴포지터 | 파일 | 추가할 내용 |
 |---|---|---|
@@ -254,7 +176,7 @@ nimfx = nimfx
 
 `input-method-v1` 플러그인이 있어야 Wayfire가 입력을 Nimfx에 전달합니다. 이 플러그인은 기본으로 꺼져 있습니다. Wayfire의 `enable_input_method_v2` 옵션은 시험해 보니 동작하지 않았습니다.
 
-이 컴포지터들은 입력을 Nimfx에 직접 전달하므로 Wayland 프로그램 대부분은 환경 변수 없이도 동작합니다. X11 프로그램과 Qt 5 프로그램에는 변수가 필요합니다. 확인하는 방법은 [3단계](#3-다시-로그인해서-확인)에 있습니다.
+이 컴포지터들은 입력을 Nimfx에 직접 전달하므로 Wayland 프로그램 대부분은 이것으로 동작합니다. X11 프로그램과 Qt 5 프로그램에는 [환경 변수](#환경-변수)도 필요합니다. 세션이 변수를 불러오지 않으면 `nimfx-doctor`가 알려 줍니다.
 
 ### 트레이 아이콘
 
@@ -264,51 +186,37 @@ GNOME에는 AppIndicator 확장이 필요합니다. Ubuntu에는 이미 들어 �
 
 ## 3. 다시 로그인해서 확인
 
-로그아웃했다가 다시 로그인합니다. 그다음 터미널을 열어 변수를 확인합니다.
+로그아웃했다가 다시 로그인합니다. 그다음 **입력기 설정**의 **상태** 화면을 다시 엽니다. **Nimfx를 쓸 준비가 되었습니다.**라고 나와야 합니다. 문제가 남아 있으면 그 아래에 할 일이 나옵니다.
+
+터미널에서는 `--fix` 없이 실행합니다. 결과만 보여 주고 아무것도 바꾸지 않습니다.
 
 ```bash
-env | grep -E 'IM_MODULE|XMODIFIERS'
+nimfx-doctor
 ```
-
-`GTK_IM_MODULE`과 `QT_IM_MODULE`은 `nimfx`여야 합니다. `XMODIFIERS`는 `@im=nimfx`여야 합니다. 이 세 값 중 하나에 `fcitx`나 `ibus`가 있으면 예전 설정이 아직 적용되고 있는 것입니다. [예전 설정 찾기](#예전-설정-찾기)에서 찾는 방법을 설명합니다.
-
-다음 두 가지는 정상입니다. GNOME은 `QT_IM_MODULES=wayland;ibus`를 직접 설정합니다. 이름이 복수인 `QT_IM_MODULES`이지, `QT_IM_MODULE`이 아닙니다. 예전 설정이 아닙니다. sway, labwc와 비슷한 Wayland 세션에서는 변수가 비어 있을 수 있습니다. Wayland 프로그램 대부분은 변수 없이도 동작합니다.
-
-X11 프로그램과 Qt 5 프로그램에는 변수가 필요합니다. 비어 있다면 `~/.profile`에서 변수를 불러옵니다.
-
-```bash
-cat >> ~/.profile <<'END'
-export $(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)
-END
-```
-
-bash를 쓰고 `~/.bash_profile`이 있다면 `~/.profile` 대신 그 파일에 추가합니다. 그 파일이 있으면 bash가 `~/.profile`을 읽지 않습니다.
-
-아래 표의 키를 눌러도 아무 일도 일어나지 않으면 변수를 다시 확인합니다. 그다음 [예전 설정 찾기](#예전-설정-찾기)를 봅니다.
 
 이제 텍스트 편집기를 열고 다음 키를 눌러 봅니다.
 
 | 키 | 동작 |
 |---|---|
 | `한/영` | 영어와 한국어를 오갑니다 |
-| `Ctrl+Space`, `Shift+Space` | 다음 언어로 넘어갑니다 |
+| `Ctrl+Space`, `Shift+Space` | 최근에 쓴 두 언어를 오갑니다 |
+| `Ctrl+Alt+Space` | 다음 언어로 넘어갑니다 |
 | `Ctrl+Alt+J` | 영어와 일본어를 오갑니다 |
 | `Ctrl+Alt+R` | 영어와 중국어를 오갑니다 |
 
-이 키들과 사용할 언어, 한글 자판은 `nimfx-settings`에서 바꿉니다.
+이 키들과 사용할 언어, 한글 자판은 **입력기 설정**에서 바꿉니다.
 
-### 영어와 한국어만 오가기
+### 한자와 후보 창
 
-`Ctrl+Space`와 `Shift+Space`는 모든 언어를 차례로 돌립니다. 일본어를 쓰면 두 번 누른 뒤 영어로 돌아가지 않고 일본어가 나옵니다. 영어와 한국어만 쓴다면 그 키를 한국어 단축키로 지정합니다. 다음은 `Shift+Space`의 예입니다.
+`한자` 키를 누르면 입력하던 한글에 맞는 한자 목록이 나옵니다. 번호를 누르거나 마우스로 클릭해서 고릅니다. 일본어와 중국어를 입력할 때도 이런 후보 창이 나옵니다.
 
-```bash
-gsettings set org.nimfx.engines.nimfx-libhangul shortcuts-to-lang "['Hangul', '<Shift> space']"
-gsettings set org.nimfx.engines.nimfx-libhangul shortcuts-to-sys "['Hangul', '<Shift> space']"
-```
+이미 입력을 마친 글자도 커서를 글자 바로 뒤에 두고 `한자` 키를 누르면 바꿀 수 있습니다. Ubuntu 22.04와 Debian 12에서는 `GTK_IM_MODULE`이 `nimfx`여야 합니다. 그렇지 않으면 Wayland의 GTK 프로그램에서 바꾸려는 글자보다 많은 글자가 지워질 수 있습니다. GTK 3은 3.24.36, GTK 4는 4.9.2보다 오래된 버전에 이 버그가 있습니다. 변수를 정하는 방법은 [환경 변수](#환경-변수)에 있습니다.
 
-첫 번째 명령은 그 키를 한국어에 추가합니다. 두 번째 명령은 같은 키를 시스템 언어에 추가합니다. 키를 누르면 두 언어 사이를 오갑니다.
+X11에서는 후보 창이 입력하는 글자 옆에 뜹니다. 다만 Ubuntu 22.04에서 X11의 입력기 규약인 XIM을 쓰는 프로그램은 다를 수 있습니다. Ubuntu 22.04의 libX11은 1.8.2보다 오래되어 글자 위치를 Nimfx에 알려 주지 못할 때가 있습니다. 이때는 후보 창이 입력란이나 창 아래에 뜹니다.
 
-`Ctrl+Space`로 하려면 `<Control> space`라고 적습니다.
+Wayland 프로그램은 자기 창이 화면 어디에 있는지 모릅니다. 그래서 Nimfx의 GTK 모듈이나 Qt 모듈을 쓰는 Wayland 프로그램에서는 후보 창이 화면 아래쪽에 뜹니다.
+
+1.10보다 오래된 sway에서는 모든 Wayland 프로그램의 후보 창이 화면 아래쪽에 뜹니다. 이때는 Xwayland가 필요합니다. sway는 기본으로 Xwayland를 켭니다.
 
 ### 비밀번호 입력란
 
@@ -323,6 +231,55 @@ GNOME 터미널, Ptyxis처럼 VTE 라이브러리를 쓰는 터미널에서는 `
 - `sudo passwd`처럼 `sudo`로 실행한 프로그램이 묻는 비밀번호 (`sudo` 자신의 비밀번호는 괜찮습니다)
 - XIM을 쓰는 프로그램
 
+## `nimfx-doctor`가 바꾸는 것
+
+아래 내용은 직접 바꿔도 됩니다.
+
+### 환경 변수
+
+GTK, Qt, X11 프로그램은 환경 변수를 읽어 입력기를 찾습니다. 새 세션에서 `GTK_IM_MODULE`과 `QT_IM_MODULE`은 `nimfx`여야 하고, `XMODIFIERS`는 `@im=nimfx`여야 합니다. `nimfx-doctor --fix`는 홈 디렉터리의 다음 파일에 이 변수를 설정합니다.
+
+| 파일 | 쓰이는 곳 |
+|---|---|
+| `~/.config/environment.d/50-input.conf` | Wayland 세션 |
+| `~/.xprofile` | X11 세션 |
+| `~/.config/imsettings/xinputrc` | Fedora의 X11 세션. 여기서는 `imsettings`라는 도구가 변수를 정합니다. 직접 작성한 파일이 있었다면 `xinputrc.bak`으로 남습니다. |
+| `~/.xim` | openSUSE의 X11 세션 |
+| `~/.xinputrc` | Ubuntu와 Debian. `im-config`라는 도구가 만듭니다. 직접 작성한 파일이 있었다면 `.xinputrc.bak`으로 남습니다. |
+
+**입력기 설정**의 **새 세션에서 Nimfx 쓰기** 스위치도 같은 파일을 바꿉니다. 이 스위치는 **키보드** 화면에 있습니다. 되돌리려면 스위치를 끕니다.
+
+### GNOME과 Cinnamon Wayland
+
+일부 Wayland 프로그램은 환경 변수를 쓰지 않고 데스크톱에서만 입력을 받습니다. Chromium, Electron 프로그램, Wayland 모드의 JetBrains IDE가 그렇습니다. Qt 6.7 이상을 쓰는 프로그램도 그렇습니다. GNOME과 Cinnamon은 이런 프로그램의 입력을 IBus로 넘기고, Nimfx에는 자체 IBus 엔진이 있습니다.
+
+`nimfx-doctor --fix`는 입력 소스를 이 엔진 하나로 지정합니다. 다른 소스가 선택된 동안에는 키가 Nimfx에 전달되지 않습니다. 다음 명령으로 직접 지정할 수도 있습니다.
+
+```bash
+# GNOME
+gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'nimfx')]"
+
+# Cinnamon
+gsettings set org.cinnamon.desktop.input-sources sources "[('ibus', 'nimfx')]"
+```
+
+GNOME에서는 **설정 → 키보드 → 입력 소스**에서 해도 됩니다. **기타 → Nimfx**를 추가하고 나머지 소스를 지웁니다.
+
+`ibus` 패키지는 지우지 마세요. 두 데스크톱 모두 입력을 넘길 때 필요합니다.
+
+### KDE Plasma Wayland
+
+KDE에도 이런 프로그램이 있습니다. KDE의 창 관리자인 KWin은 이런 프로그램의 입력을 입력기 하나에만 전달하고, 그 입력기를 직접 실행합니다. `nimfx-doctor --fix`는 여기에서 Nimfx를 선택합니다. KDE 시스템 설정의 **가상 키보드** 화면에서 직접 선택할 수도 있습니다. 되돌리려면 그 화면에서 **없음**을 선택합니다.
+
+### 다른 입력기
+
+로그인할 때 다른 입력기가 시작되고 있으면 `nimfx-doctor --fix`가 끕니다.
+
+- `~/.config/autostart`에 있는 파일은 이름 끝에 `.bak`을 붙입니다.
+- `/etc/xdg/autostart`에 있는 파일은 모든 사용자가 쓰므로 바꾸지 않습니다. 대신 같은 이름의 파일을 `~/.config/autostart`에 만듭니다. 이 파일이 내 계정에서만 그 프로그램을 끕니다.
+
+어느 파일을 바꿨는지, 어떻게 되돌리는지는 명령이 알려 줍니다.
+
 ## Fcitx5에서 옮기기
 
 이 순서로 합니다.
@@ -330,7 +287,7 @@ GNOME 터미널, Ptyxis처럼 VTE 라이브러리를 쓰는 터미널에서는 `
 1. 설정을 저장합니다.
 2. 이 문서의 1단계와 2단계를 합니다.
 3. Fcitx5를 제거합니다.
-4. [예전 설정 찾기](#예전-설정-찾기)를 따라 하고, 3단계처럼 다시 로그인합니다.
+4. [예전 설정](#예전-설정)을 지우고, 3단계처럼 다시 로그인합니다.
 
 Nimfx에는 한국어, 일본어(Mozc), 중국어(Rime) 엔진이 있습니다. Unikey나 Chewing처럼 다른 Fcitx5 엔진을 쓴다면 Nimfx로 대신할 수 없습니다.
 
@@ -372,12 +329,12 @@ Fedora에서는 이 단계를 건너뛰지 마세요. `fcitx5-autostart` 패키�
 
 Arch에서는 `emacs-mozc`를 설치하기 전에 `fcitx5-mozc`를 제거합니다. 둘 다 Mozc를 포함하고 있어 함께 설치할 수 없습니다.
 
-끝으로 [예전 설정 찾기](#예전-설정-찾기)를 따라 하고, 3단계처럼 다시 로그인합니다.
+끝으로 [예전 설정](#예전-설정)을 지우고, 3단계처럼 다시 로그인합니다.
 
 ### 달라지는 점
 
-- Fcitx5에서 `Ctrl+Space`는 입력기를 켜고 끕니다. Nimfx에서는 다음 언어로 넘어갑니다. 바꾸려면 [영어와 한국어만 오가기](#영어와-한국어만-오가기)를 참고하세요.
-- 한글 자판은 `nimfx-settings`에서 고릅니다. 두 프로그램 모두 libhangul의 자판을 쓰므로 이름이 같습니다.
+- Fcitx5에서 `Ctrl+Space`는 입력기를 켜고 끕니다. Nimfx에서는 최근에 쓴 두 언어를 오갑니다. 영어 말고 한 언어만 쓴다면 차이가 없습니다.
+- 한글 자판은 **입력기 설정**에서 고릅니다. 두 프로그램 모두 libhangul의 자판을 쓰므로 이름이 같습니다.
 
 ## IBus에서 옮기기
 
@@ -386,7 +343,7 @@ Arch에서는 `emacs-mozc`를 설치하기 전에 `fcitx5-mozc`를 제거합니�
 1. 이 문서의 1단계와 2단계를 합니다.
 2. 설정을 복사합니다. IBus 엔진을 지우기 전에 합니다.
 3. IBus 엔진을 제거합니다.
-4. [예전 설정 찾기](#예전-설정-찾기)를 따라 하고, 3단계처럼 다시 로그인합니다.
+4. [예전 설정](#예전-설정)을 지우고, 3단계처럼 다시 로그인합니다.
 
 Nimfx에는 한국어, 일본어(Mozc), 중국어(Rime) 엔진이 있습니다. `ibus-table`이나 `ibus-unikey`처럼 다른 IBus 엔진을 쓴다면 Nimfx로 대신할 수 없습니다.
 
@@ -426,13 +383,13 @@ sudo zypper remove ibus-hangul
 sudo pacman -R ibus-hangul
 ```
 
-이 명령들은 `ibus` 패키지를 남겨 둡니다. GNOME에서는 `ibus`를 지우지 마세요. 이유는 [GNOME Wayland](#gnome-wayland)에 있습니다. 다른 데스크톱에서는 `ibus`가 필요한 패키지가 없다면 함께 지워도 됩니다.
+이 명령들은 `ibus` 패키지를 남겨 둡니다. [GNOME과 Cinnamon](#gnome과-cinnamon-wayland)에는 `ibus`가 필요하므로 지우지 마세요. 다른 데스크톱에서는 `ibus`가 필요한 패키지가 없다면 함께 지워도 됩니다.
 
-끝으로 [예전 설정 찾기](#예전-설정-찾기)를 따라 하고, 3단계처럼 다시 로그인합니다.
+끝으로 [예전 설정](#예전-설정)을 지우고, 3단계처럼 다시 로그인합니다.
 
 ### 달라지는 점
 
-- `ibus-hangul`에서 `Shift+Space`는 영어와 한국어를 오갑니다. Nimfx에서는 다음 언어로 넘어갑니다. 바꾸려면 [영어와 한국어만 오가기](#영어와-한국어만-오가기)를 참고하세요.
+- `ibus-hangul`에서 `Shift+Space`는 영어와 한국어를 오갑니다. Nimfx에서는 최근에 쓴 두 언어를 오갑니다. 세 번째 언어를 쓰지 않는다면 차이가 없습니다.
 - GNOME에서는 입력 소스가 Nimfx 하나뿐이므로 `Super+Space`로 언어를 바꿀 수 없습니다. Nimfx 단축키나 트레이 아이콘을 씁니다.
 
 ## Nimf에서 옮기기
@@ -461,30 +418,20 @@ mkdir -p ~/.config/nimfx
 test ! -d ~/.config/nimf || cp -r ~/.config/nimf/. ~/.config/nimfx/
 ```
 
-명령과 입력 모듈의 이름도 바뀌었습니다. Nimf를 잘 쓰고 있었더라도 2단계를 다시 합니다. Nimf의 설정에서 **환경 변수 설정**을 켰다면 `nimfx-settings`에서도 켭니다. 그러면 예전 설정이 새 설정으로 바뀝니다.
+명령과 입력 모듈의 이름도 바뀌었습니다. Nimf를 잘 쓰고 있었더라도 2단계를 다시 합니다. 그러면 Nimf를 선택하던 파일이 새 설정으로 바뀝니다.
 
 하모니카의 `install` 스크립트는 기본으로 `ibus-daemon`을 끕니다. 그 스크립트를 실행했다면 `/usr/bin/ibus-daemon.bak`을 `/usr/bin/ibus-daemon`으로 되돌립니다. GNOME에는 `ibus-daemon`이 필요합니다.
 
-## 예전 설정 찾기
+## 예전 설정
 
-패키지를 지운 뒤에도 내 설정 파일에 남은 줄이 Fcitx5, IBus, Nimf를 계속 선택할 수 있습니다. 아래 명령을 실행하면 그런 줄이 나옵니다.
+패키지를 지운 뒤에도 내 설정 파일에 남은 줄이 Fcitx5, IBus, Nimf를 계속 선택할 수 있습니다. **상태** 화면과 `nimfx-doctor`가 이런 줄을 파일 이름, 줄 번호와 함께 보여 줍니다. 직접 쓴 줄이므로 대신 고치지는 않습니다.
 
-```bash
-grep -rnE 'fcitx|ibus|nimf([^x]|$)' /etc/environment ~/.profile ~/.bash_profile \
-    ~/.bashrc ~/.zprofile ~/.zshrc ~/.xprofile ~/.xim ~/.xinitrc ~/.xinputrc \
-    ~/.pam_environment ~/.config/environment.d ~/.config/autostart 2>/dev/null
-```
-
-`nimf([^x]|$)`는 `nimf` 뒤에 `x`가 아닌 문자가 오거나 단어의 끝에 오는 경우를 찾습니다. `nimfx` 자체는 찾지 않습니다.
-
-`GTK_IM_MODULE`, `QT_IM_MODULE`, `XMODIFIERS`, `INPUT_METHOD`를 설정하는 줄을 지웁니다. 예전 입력기를 시작하는 줄도 지웁니다. `/etc/environment`를 고치려면 `sudo`가 필요합니다. `~/.config/autostart`에 있는 파일이 나오면 그 파일을 지웁니다.
-
-Ubuntu와 Debian의 `im-config`는 직접 작성한 `~/.xinputrc`를 바꾸지 않고, 파일이 "manually managed"라고 알려 줍니다. 이 파일을 지우고 `im-config -n nimfx`를 다시 실행합니다.
+이 줄들을 지웁니다. `/etc`에 있는 파일을 고치려면 `sudo`가 필요합니다.
 
 `~/.config/environment.d`의 파일은 이름순으로 읽습니다. 마지막 파일의 값이 적용됩니다. 그래서 `fcitx5.conf` 같은 파일이 있으면 Nimfx의 `50-input.conf`보다 우선합니다.
 
 ## 테스트하지 않은 것
 
 - Snap과 Flatpak 프로그램. 시스템에 설치된 Nimfx 입력 모듈을 볼 수 없습니다.
-- Cinnamon, labwc, Hyprland, Wayfire 설정 단계. 회귀 테스트가 다루지 않습니다. 2026년 12월에 Arch Linux에서 직접 해 봤을 때는 동작했습니다.
+- Cinnamon, labwc, Hyprland, Wayfire. 회귀 테스트가 다루지 않습니다. 2026년 12월에 Arch Linux에서 직접 해 봤을 때는 설정 단계가 동작했습니다.
 - arm64 패키지. 위 표에는 arm64 대상이 있지만, [회귀 테스트](tests/regression/README.md)는 x86_64만 다룹니다.

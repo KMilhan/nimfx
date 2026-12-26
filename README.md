@@ -13,7 +13,10 @@ This project is based on the work of the [HamoniKR Team](https://hamonikr.org), 
 
 ## Changes since HamoniKR 1.4.19
 
-- The settings window, candidate window and preedit window use GTK4.
+- The settings window uses GTK4.
+- The candidate window uses GTK4 too, but not in compositors such as KWin and sway 1.10 or later. There, Nimfx draws the window itself, next to the text cursor, for programs that get their input through the compositor. [INSTALL.md](INSTALL.md#hanja-and-other-candidates) explains where the window opens in other cases.
+- **Nimfx Settings** shows why a program does not use Nimfx, and fixes most causes with one click. The command `nimfx-doctor` does the same in a terminal.
+- `Ctrl+Space`, `Shift+Space` and the `Hangul` key switch between the last two languages that you used, instead of going through all of them. The new key `Ctrl+Alt+Space` goes to the next language.
 - The Wayland service supports `zwp_input_method_v2` and falls back to `zwp_input_method_v1`.
 - An IBus engine reaches apps that accept input only through GNOME, such as JetBrains IDEs in Wayland mode.
 - Mozc replaces Anthy as the Japanese engine.
@@ -31,7 +34,7 @@ This project is based on the work of the [HamoniKR Team](https://hamonikr.org), 
 
 Nimfx works on X11 and Wayland. It has input modules for GTK3, GTK4, Qt5 and Qt6, an IBus engine, and an XIM server for other X11 programs.
 
-The old m17n engine is not built by default and is not tested.
+A separate project, `nimfx-m17n`, has engines for 60 more languages.
 
 ## Installation
 
@@ -43,18 +46,17 @@ git clone https://github.com/KMilhan/nimfx
 cd nimfx
 ./scripts/build-docker.sh ubuntu.2404
 sudo apt install ./dist/ubuntu.2404/nimfx_*.deb
-im-config -n nimfx
 ```
 
-Then log out and log in again. The `Hangul` key switches between English and Korean. `nimfx-settings` changes the keys, the languages and the keyboard layout.
+Then open **Nimfx Settings**, press **Fix All** on the page **Status**, and log in again. The `Hangul` key switches between English and Korean. **Nimfx Settings** also changes the keys, the languages and the keyboard layout.
 
 [INSTALL.md](INSTALL.md) has the steps for every distribution and desktop:
 
 - Packages for [Ubuntu and Debian](INSTALL.md#ubuntu-and-debian), [Fedora](INSTALL.md#fedora), [openSUSE](INSTALL.md#opensuse-leap-161), [Arch Linux](INSTALL.md#arch-linux) and [other distributions](INSTALL.md#other-distributions)
-- Setup for [GNOME](INSTALL.md#gnome-on-wayland), [KDE](INSTALL.md#kde-plasma-on-wayland), [Cinnamon](INSTALL.md#cinnamon-on-wayland) and [sway, labwc, Hyprland and Wayfire](INSTALL.md#sway-labwc-hyprland-and-wayfire)
+- Setup for [GNOME and Cinnamon](INSTALL.md#gnome-and-cinnamon-on-wayland), [KDE](INSTALL.md#kde-plasma-on-wayland) and [sway, labwc, Hyprland and Wayfire](INSTALL.md#sway-labwc-hyprland-and-wayfire)
 - Moving from [Fcitx5](INSTALL.md#moving-from-fcitx5), [IBus](INSTALL.md#moving-from-ibus) or [Nimf](INSTALL.md#moving-from-nimf)
 
-The `install` script downloads a release, so it will not work until the first release is out. The packages on the HamoniKR release page contain HamoniKR's Nimf, without the changes above.
+The packages on the HamoniKR release page contain HamoniKR's Nimf, without the changes above.
 
 ## Documentation
 

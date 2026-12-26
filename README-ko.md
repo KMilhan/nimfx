@@ -11,11 +11,14 @@ Nimfx는 리눅스에서 한국어, 일본어, 중국어를 입력하는 입력�
 
 이 프로젝트는 [하모니카팀](https://hamonikr.org)의 작업을 바탕으로 합니다. 하모니카팀은 김호동 님이 만든 원래 Nimf를 이어받아 개발해 왔습니다. 이 프로젝트는 [hamonikr/nimf](https://github.com/hamonikr/nimf) 1.4.19에서 출발해 다른 이름으로 따로 개발하며, 아래 변경사항은 하모니카 릴리스에 들어 있지 않습니다.
 
-![Nimfx 설정](docs/nimfx-ko.png)
+![입력기 설정의 상태 화면](docs/nimfx-ko.png)
 
 ## 하모니카 1.4.19 이후 변경사항
 
-- 설정 창, 후보 창, 조합 중인 글자를 보여 주는 창이 GTK4를 사용합니다.
+- 설정 창이 GTK4를 사용합니다.
+- 후보 창도 GTK4를 사용하지만, KWin이나 1.10 이상의 sway 같은 컴포지터에서는 다릅니다. 컴포지터를 통해 입력을 받는 프로그램이면 Nimfx가 후보 창을 직접 그려 글자 옆에 띄웁니다. 그 밖의 경우에 후보 창이 뜨는 위치는 [INSTALL-ko.md](INSTALL-ko.md#한자와-후보-창)에 있습니다.
+- 프로그램이 Nimfx를 쓰지 않는 이유를 **입력기 설정**에서 보고, 대부분 클릭 한 번으로 고칩니다. 터미널에서는 `nimfx-doctor` 명령이 같은 일을 합니다.
+- `Ctrl+Space`, `Shift+Space`, `한/영` 키가 모든 언어를 차례로 도는 대신 최근에 쓴 두 언어를 오갑니다. 다음 언어로 넘어가는 `Ctrl+Alt+Space` 키를 새로 추가했습니다.
 - Wayland 서비스가 `zwp_input_method_v2`를 지원하고, 없으면 `zwp_input_method_v1`을 사용합니다.
 - Wayland 모드의 JetBrains IDE처럼 GNOME을 통해서만 입력을 받는 앱을 위해 IBus 엔진을 추가했습니다.
 - 일본어 엔진을 Anthy에서 Mozc로 바꿨습니다.
@@ -33,7 +36,7 @@ Nimfx는 리눅스에서 한국어, 일본어, 중국어를 입력하는 입력�
 
 X11과 Wayland에서 동작합니다. GTK3, GTK4, Qt5, Qt6용 입력 모듈과 IBus 엔진이 있고, 그 밖의 X11 프로그램은 XIM 서버로 지원합니다.
 
-예전 m17n 엔진은 기본 빌드에서 빠져 있으며 테스트하지 않습니다.
+그 밖의 60개 언어용 엔진은 별도 프로젝트인 `nimfx-m17n`에 있습니다.
 
 ## 설치
 
@@ -45,18 +48,17 @@ git clone https://github.com/KMilhan/nimfx
 cd nimfx
 ./scripts/build-docker.sh ubuntu.2404
 sudo apt install ./dist/ubuntu.2404/nimfx_*.deb
-im-config -n nimfx
 ```
 
-로그아웃했다가 다시 로그인하면 `한/영` 키로 영어와 한국어를 오갈 수 있습니다. 단축키, 언어, 자판은 `nimfx-settings`에서 바꿉니다.
+**입력기 설정**을 열어 **상태** 화면에서 **모두 고치기**를 누르고 다시 로그인합니다. 그러면 `한/영` 키로 영어와 한국어를 오갈 수 있습니다. 단축키, 언어, 자판도 **입력기 설정**에서 바꿉니다.
 
 배포판과 데스크톱별 방법은 [INSTALL-ko.md](INSTALL-ko.md)에 있습니다.
 
 - 패키지 설치: [Ubuntu, Debian](INSTALL-ko.md#ubuntu-debian), [Fedora](INSTALL-ko.md#fedora), [openSUSE](INSTALL-ko.md#opensuse-leap-161), [Arch Linux](INSTALL-ko.md#arch-linux), [그 밖의 배포판](INSTALL-ko.md#그-밖의-배포판)
-- 데스크톱 설정: [GNOME](INSTALL-ko.md#gnome-wayland), [KDE](INSTALL-ko.md#kde-plasma-wayland), [Cinnamon](INSTALL-ko.md#cinnamon-wayland), [sway, labwc, Hyprland, Wayfire](INSTALL-ko.md#sway-labwc-hyprland-wayfire)
+- 데스크톱 설정: [GNOME, Cinnamon](INSTALL-ko.md#gnome과-cinnamon-wayland), [KDE](INSTALL-ko.md#kde-plasma-wayland), [sway, labwc, Hyprland, Wayfire](INSTALL-ko.md#sway-labwc-hyprland-wayfire)
 - 다른 입력기에서 옮기기: [Fcitx5](INSTALL-ko.md#fcitx5에서-옮기기), [IBus](INSTALL-ko.md#ibus에서-옮기기), [Nimf](INSTALL-ko.md#nimf에서-옮기기)
 
-`install` 스크립트는 릴리스를 내려받으므로 첫 릴리스가 나오기 전에는 동작하지 않습니다. 하모니카 릴리스 페이지의 패키지는 위 변경사항이 없는 하모니카의 Nimf입니다.
+하모니카 릴리스 페이지의 패키지는 위 변경사항이 없는 하모니카의 Nimf입니다.
 
 ## 한글 자판 배열 추가
 

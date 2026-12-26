@@ -105,7 +105,7 @@ Find the base release in the Ubuntu and Debian table above. Use the target in it
 
 These distributions are not tested.
 
-Everywhere else, install the dependencies listed in [BUILD.md](BUILD.md#build-from-source) and build from source:
+Everywhere else, install the dependencies listed in [BUILD.md](BUILD.md#get-the-source-and-the-dependencies) and build from source:
 
 ```bash
 git clone https://github.com/KMilhan/nimfx
@@ -132,101 +132,23 @@ sudo zypper install rime-schema-default
 
 ## 2. Set up your desktop
 
-Use the first table for your distribution. Then use the second table for your desktop. The tray icon is optional. Input works without it.
+Open **Nimfx Settings** from the list of programs. The first page, **Status**, shows what is still missing on your computer. Press **Fix All**, or the button next to a problem.
 
-| Your setup | Environment variables | Start at login |
-|---|---|---|
-| Ubuntu 22.04 and 24.04, Debian | `im-config -n nimfx` | The package already starts Nimfx. |
-| Ubuntu 26.04 | `im-config -n nimfx`, then turn on **Setup environment variables** in `nimfx-settings` | The package already starts Nimfx. |
-| Fedora, openSUSE, Arch and others | Turn on **Setup environment variables** in `nimfx-settings` | Copy the autostart file below. |
-
-| Desktop | Extra step |
-|---|---|
-| GNOME on Wayland | Make Nimfx the only input source. |
-| KDE Plasma on Wayland | Create the KWin entry and select it. |
-| Cinnamon on Wayland | Make Nimfx the only input source. |
-| sway, labwc, Hyprland and Wayfire | Start Nimfx from the config file of the compositor. |
-| Other desktops, such as XFCE, MATE, LXQt, Budgie, COSMIC and niri | No extra step. |
-
-### Environment variables
-
-GTK, Qt and X11 programs read `GTK_IM_MODULE`, `QT_IM_MODULE` and `XMODIFIERS` to find the input method. How you set them depends on your distribution.
-
-Do only the row for your distribution.
-
-| Distribution | What to do |
-|---|---|
-| Ubuntu 22.04 and 24.04, Debian | Run `im-config -n nimfx`. |
-| Ubuntu 26.04 | Run `im-config -n nimfx`. Then turn on the switch described below, because `im-config` no longer sets the variables in Wayland sessions. |
-| Fedora, openSUSE, Arch and others | Turn on the switch described below. |
-
-The switch is the on/off control in the settings window. Run `nimfx-settings` and turn on **Setup environment variables** on the first page. The program then changes these files in your home directory:
-
-| File | When it is used |
-|---|---|
-| `~/.config/environment.d/50-input.conf` | Wayland sessions |
-| `~/.xprofile` | X11 sessions |
-| `~/.config/imsettings/xinputrc` | X11 sessions on Fedora. A tool named `imsettings` sets the variables there. If you wrote this file yourself, your version stays as `xinputrc.bak`. |
-| `~/.xim` | X11 sessions on openSUSE |
-
-### Start at login
-
-The Ubuntu and Debian packages start Nimfx when you log in. On other distributions, register it yourself. Run this in the `nimfx` directory that you cloned (on Arch, `nimfx-build/src/nimfx`):
+If you prefer a terminal, this command does the same. Run it in a terminal window of your desktop, without `sudo`:
 
 ```bash
-mkdir -p ~/.config/autostart
-cp debian/nimfx-autostart.desktop ~/.config/autostart/
+nimfx-doctor --fix
 ```
 
-### GNOME on Wayland
+Some problems have no button that solves them, for example a line that you wrote in one of your own files. The page says what to do, and **Open File** opens the file. In the terminal, such a problem stays marked with `[problem]`.
 
-Some Wayland programs ignore the variables. They send input only through GNOME. GNOME passes that input to IBus. Chromium, Electron programs and JetBrains IDEs in Wayland mode do this. Programs that use Qt 6.7 or later do this too. Nimfx reaches them through its own IBus engine.
+[What `nimfx-doctor` changes](#what-nimfx-doctor-changes) explains each change. The page and the command use the same code.
 
-Make Nimfx the only input source:
-
-```bash
-gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'nimfx')]"
-```
-
-You can do the same in **Settings → Keyboard → Input Sources**. Add **Other → Nimfx** and remove the other sources. While another source is active, keys do not reach Nimfx.
-
-Keep the `ibus` package installed. GNOME needs it to pass the input on.
-
-### Cinnamon on Wayland
-
-Cinnamon passes input to IBus in the same way as GNOME. Without this step, only the programs that read the variables use Nimfx. Make Nimfx the only input source:
-
-```bash
-gsettings set org.cinnamon.desktop.input-sources sources "[('ibus', 'nimfx')]"
-```
-
-Keep the `ibus` package installed here too. The X11 session of Cinnamon does not need this step.
-
-### KDE Plasma on Wayland
-
-KDE also has programs that ignore the variables. KWin, the window manager of KDE, passes their input to one input method. KWin starts that input method itself. The package does not register Nimfx for this yet. The commands below create a desktop entry that starts Nimfx. They then tell KWin to use that entry:
-
-```bash
-mkdir -p ~/.local/share/applications
-cat > ~/.local/share/applications/nimfx-kwin.desktop <<END
-[Desktop Entry]
-Type=Application
-Name=Nimfx
-Exec=nimfx --no-daemon
-Icon=nimfx-logo
-NoDisplay=true
-X-KDE-Wayland-VirtualKeyboard=true
-END
-kwriteconfig=$(command -v kwriteconfig6 || command -v kwriteconfig5)
-"$kwriteconfig" --file kwinrc --group Wayland --key InputMethod \
-    "$HOME/.local/share/applications/nimfx-kwin.desktop"
-```
-
-To undo this, choose **None** on the **Virtual Keyboard** page of the KDE System Settings.
+sway, labwc, Hyprland and Wayfire need one more step, which is described next. Other desktops do not.
 
 ### sway, labwc, Hyprland and Wayfire
 
-These compositors do not read `~/.config/autostart` themselves. Start Nimfx from their own config file:
+These compositors do not start the programs that a package registers for the login. Start Nimfx from their own config file:
 
 | Compositor | File | What to add |
 |---|---|---|
@@ -254,7 +176,7 @@ nimfx = nimfx
 
 The `input-method-v1` plugin lets Wayfire pass input to Nimfx. It is off by default. The `enable_input_method_v2` option of Wayfire did not work in our test.
 
-These compositors pass input to Nimfx directly, so most Wayland programs work without the variables. X11 programs and Qt 5 programs still need them. [Step 3](#3-log-in-again-and-check) shows how to check them.
+These compositors pass input to Nimfx directly, so most Wayland programs work now. X11 programs and Qt 5 programs also need [variables](#variables-for-programs). `nimfx-doctor` tells you if your session does not load them.
 
 ### Tray icon
 
@@ -264,51 +186,37 @@ GNOME needs the AppIndicator extension. Ubuntu already includes it. On Debian, F
 
 ## 3. Log in again and check
 
-Log out and log in again. Then open a terminal and check the variables:
+Log out and log in again. Then open **Status** in **Nimfx Settings** once more. It must say **Nimfx is ready.** If there is still a problem, the text below it says what to do.
+
+In a terminal, run the command without `--fix`. It only shows the result, and changes nothing:
 
 ```bash
-env | grep -E 'IM_MODULE|XMODIFIERS'
+nimfx-doctor
 ```
-
-`GTK_IM_MODULE` and `QT_IM_MODULE` must be `nimfx`. `XMODIFIERS` must be `@im=nimfx`. If one of these three contains `fcitx` or `ibus`, an old setting is still active. [Finding old settings](#finding-old-settings) shows how to find it.
-
-Two results look wrong but are normal. GNOME sets `QT_IM_MODULES=wayland;ibus` itself. That line uses the plural name `QT_IM_MODULES`, not `QT_IM_MODULE`. Do not treat it as an old setting. In sway, labwc and similar Wayland sessions, the variables can be empty. Most Wayland programs work without them.
-
-X11 programs and Qt 5 programs need the variables. If they are empty, load them in `~/.profile`:
-
-```bash
-cat >> ~/.profile <<'END'
-export $(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)
-END
-```
-
-If you use bash and have a `~/.bash_profile`, add the line to that file instead, because bash then ignores `~/.profile`.
-
-If a key in the table below does nothing, check the variables again. Then use [Finding old settings](#finding-old-settings).
 
 Now open a text editor and press one of these keys:
 
 | Key | What it does |
 |---|---|
 | `Hangul` | Switches between English and Korean |
-| `Ctrl+Space`, `Shift+Space` | Goes to the next language |
+| `Ctrl+Space`, `Shift+Space` | Switches between the last two languages |
+| `Ctrl+Alt+Space` | Goes to the next language |
 | `Ctrl+Alt+J` | Switches between English and Japanese |
 | `Ctrl+Alt+R` | Switches between English and Chinese |
 
-`nimfx-settings` changes these keys, the languages and the Korean keyboard layout.
+You can change these keys, the languages and the Korean keyboard layout in **Nimfx Settings**.
 
-### Switching only between English and Korean
+### Hanja and other candidates
 
-`Ctrl+Space` and `Shift+Space` go through all languages in turn. If Japanese is enabled, the second press gives you Japanese and not English. If you type only English and Korean, assign the key to Korean. This example does it for `Shift+Space`:
+The `Hanja` key shows the Chinese characters for a Korean syllable. Press the number of a character, or click on it. Japanese and Chinese have such lists too.
 
-```bash
-gsettings set org.nimfx.engines.nimfx-libhangul shortcuts-to-lang "['Hangul', '<Shift> space']"
-gsettings set org.nimfx.engines.nimfx-libhangul shortcuts-to-sys "['Hangul', '<Shift> space']"
-```
+The key also converts the syllable before the text cursor, after you have finished it. On Ubuntu 22.04 and Debian 12, `GTK_IM_MODULE` must be `nimfx` for this. Otherwise, GTK programs on Wayland can delete more characters than the one that you convert. GTK 3 before version 3.24.36 and GTK 4 before version 4.9.2 have this bug. See [variables](#variables-for-programs).
 
-The first line adds the key to Korean. The second line adds the same key to the system language. Pressing the key then switches between the two.
+On X11, the list opens next to the text that you type. Ubuntu 22.04 has one exception: programs that use XIM, the input method protocol of X11. Its libX11 is older than version 1.8.2 and does not always tell Nimfx where the text cursor is. The list then opens below the text field or the window.
 
-For `Ctrl+Space`, write `<Control> space`.
+A Wayland program does not know where its window is on the screen. If such a program uses the GTK or Qt module of Nimfx, the list opens at the bottom of the screen.
+
+In sway before version 1.10, the list opens at the bottom of the screen for every Wayland program. This needs Xwayland, which sway turns on by default.
 
 ### Password fields
 
@@ -323,6 +231,55 @@ In the cases below, Nimfx cannot see that a password is needed. Switch to Englis
 - Programs that `sudo` starts, such as `sudo passwd` (the password of `sudo` itself works)
 - Programs that use XIM
 
+## What `nimfx-doctor` changes
+
+You can also make these changes yourself.
+
+### Variables for programs
+
+GTK, Qt and X11 programs read variables to find the input method. In a new session, `GTK_IM_MODULE` and `QT_IM_MODULE` must be `nimfx`, and `XMODIFIERS` must be `@im=nimfx`. `nimfx-doctor --fix` sets them in these files in your home directory:
+
+| File | When it is used |
+|---|---|
+| `~/.config/environment.d/50-input.conf` | Wayland sessions |
+| `~/.xprofile` | X11 sessions |
+| `~/.config/imsettings/xinputrc` | X11 sessions on Fedora. A tool named `imsettings` sets the variables there. If you wrote this file yourself, your version stays as `xinputrc.bak`. |
+| `~/.xim` | X11 sessions on openSUSE |
+| `~/.xinputrc` | Ubuntu and Debian. A tool named `im-config` writes it. If you wrote this file yourself, your version stays as `.xinputrc.bak`. |
+
+The switch **Select Nimfx for new sessions** in **Nimfx Settings** changes the same files. It is on the page **Keyboard**. Turn it off to undo the change.
+
+### GNOME and Cinnamon on Wayland
+
+Some Wayland programs ignore the variables. They get their input only from the desktop. Chromium, Electron programs and JetBrains IDEs in Wayland mode do this. Programs that use Qt 6.7 or later do this too. GNOME and Cinnamon pass the input of these programs to IBus, and Nimfx has its own IBus engine.
+
+`nimfx-doctor --fix` makes this engine the only input source. While another source is active, keys do not reach Nimfx. You can do the same with one of these commands:
+
+```bash
+# GNOME
+gsettings set org.gnome.desktop.input-sources sources "[('ibus', 'nimfx')]"
+
+# Cinnamon
+gsettings set org.cinnamon.desktop.input-sources sources "[('ibus', 'nimfx')]"
+```
+
+In GNOME, you can also use **Settings → Keyboard → Input Sources**. Add **Other → Nimfx** and remove the other sources.
+
+Keep the `ibus` package installed. Both desktops need it to pass the input on.
+
+### KDE Plasma on Wayland
+
+KDE has the same kind of programs. KWin, the window manager of KDE, passes their input to one input method, and starts that input method itself. `nimfx-doctor --fix` selects Nimfx for this. You can do the same on the **Virtual Keyboard** page of the KDE System Settings. To undo it, choose **None** there.
+
+### Other input methods
+
+If another input method starts when you log in, `nimfx-doctor --fix` turns that off:
+
+- It renames a file in `~/.config/autostart`. The new name ends in `.bak`.
+- It does not change a file in `/etc/xdg/autostart`, because that file is for all users. It writes a file with the same name to `~/.config/autostart`, which turns the program off for you.
+
+The command prints the name of the file, and how to undo the change.
+
 ## Moving from Fcitx5
 
 Do the steps in this order:
@@ -330,7 +287,7 @@ Do the steps in this order:
 1. Save your settings.
 2. Do steps 1 and 2 of this guide.
 3. Remove Fcitx5.
-4. Use [Finding old settings](#finding-old-settings) and log in again as in step 3.
+4. Delete [old settings](#old-settings) and log in again as in step 3.
 
 Nimfx has engines for Korean, Japanese (Mozc) and Chinese (Rime). If you use another Fcitx5 engine, such as Unikey or Chewing, Nimfx cannot replace it.
 
@@ -372,12 +329,12 @@ On Fedora, do not skip this step. The package `fcitx5-autostart` sets the variab
 
 On Arch, remove `fcitx5-mozc` before you install `emacs-mozc`. Both contain Mozc and cannot be installed together.
 
-Then follow [Finding old settings](#finding-old-settings) and log in again as in step 3.
+Then delete [old settings](#old-settings) and log in again as in step 3.
 
 ### What is different
 
-- In Fcitx5, `Ctrl+Space` turns the input method on and off. In Nimfx, it goes to the next language. See [Switching only between English and Korean](#switching-only-between-english-and-korean) to change this.
-- Select your Korean layout in `nimfx-settings`. The layouts come from libhangul in both programs, so they have the same names.
+- In Fcitx5, `Ctrl+Space` turns the input method on and off. In Nimfx, it switches between the last two languages. If you use only one language besides English, you see no difference.
+- Select your Korean layout in **Nimfx Settings**. The layouts come from libhangul in both programs, so they have the same names.
 
 ## Moving from IBus
 
@@ -386,7 +343,7 @@ Do the steps in this order:
 1. Do steps 1 and 2 of this guide.
 2. Copy your settings. Do this before you remove the IBus engines.
 3. Remove the IBus engines.
-4. Use [Finding old settings](#finding-old-settings) and log in again as in step 3.
+4. Delete [old settings](#old-settings) and log in again as in step 3.
 
 Nimfx has engines for Korean, Japanese (Mozc) and Chinese (Rime). If you use another IBus engine, such as `ibus-table` or `ibus-unikey`, Nimfx cannot replace it.
 
@@ -426,13 +383,13 @@ sudo zypper remove ibus-hangul
 sudo pacman -R ibus-hangul
 ```
 
-These commands leave the `ibus` package itself in place. On GNOME, do not remove it. [GNOME on Wayland](#gnome-on-wayland) explains why. On other desktops, you can remove it too if no other package needs it.
+These commands leave the `ibus` package itself in place. [GNOME and Cinnamon](#gnome-and-cinnamon-on-wayland) need it, so do not remove it there. On other desktops, you can remove it too if no other package needs it.
 
-Then follow [Finding old settings](#finding-old-settings) and log in again as in step 3.
+Then delete [old settings](#old-settings) and log in again as in step 3.
 
 ### What is different
 
-- In `ibus-hangul`, `Shift+Space` switches between English and Korean. In Nimfx, it goes to the next language. See [Switching only between English and Korean](#switching-only-between-english-and-korean) to change this.
+- In `ibus-hangul`, `Shift+Space` switches between English and Korean. In Nimfx, it switches between the last two languages. If you use no third language, you see no difference.
 - On GNOME, `Super+Space` no longer switches languages, because Nimfx is the only input source. Use the Nimfx keys or the tray icon.
 
 ## Moving from Nimf
@@ -461,30 +418,20 @@ mkdir -p ~/.config/nimfx
 test ! -d ~/.config/nimf || cp -r ~/.config/nimf/. ~/.config/nimfx/
 ```
 
-Commands and input modules also have new names. Follow step 2 again, even if Nimf worked before. If you turned on **Setup environment variables** in the settings of Nimf, turn it on in `nimfx-settings` too. This replaces the old setting.
+Commands and input modules also have new names. Follow step 2 again, even if Nimf worked before. It replaces the files that selected Nimf.
 
 HamoniKR's `install` script disables `ibus-daemon` by default. If you ran that script, restore `/usr/bin/ibus-daemon` from `/usr/bin/ibus-daemon.bak`. GNOME needs `ibus-daemon`.
 
-## Finding old settings
+## Old settings
 
-An old line in one of your own files can still select Fcitx5, IBus or Nimf after you remove the package. Run the command below. It shows such lines:
+An old line in one of your own files can still select Fcitx5, IBus or Nimf after you remove the package. The page **Status** and `nimfx-doctor` show these lines, with the name of the file and the number of the line. They do not change them, because you wrote them.
 
-```bash
-grep -rnE 'fcitx|ibus|nimf([^x]|$)' /etc/environment ~/.profile ~/.bash_profile \
-    ~/.bashrc ~/.zprofile ~/.zshrc ~/.xprofile ~/.xim ~/.xinitrc ~/.xinputrc \
-    ~/.pam_environment ~/.config/environment.d ~/.config/autostart 2>/dev/null
-```
-
-The pattern `nimf([^x]|$)` matches `nimf` followed by a character other than `x`, or at the end of a word. It does not match `nimfx` itself.
-
-Delete the lines that set `GTK_IM_MODULE`, `QT_IM_MODULE`, `XMODIFIERS` or `INPUT_METHOD`. Delete the lines that start the old input method too. You need `sudo` to edit `/etc/environment`. If the command shows a file in `~/.config/autostart`, delete that file.
-
-`im-config` on Ubuntu and Debian does not change a `~/.xinputrc` that you wrote yourself. It says that the file is "manually managed". Delete the file and run `im-config -n nimfx` again.
+Delete the lines. You need `sudo` to edit files in `/etc`.
 
 Files in `~/.config/environment.d` are read in alphabetical order. The last file wins. A file such as `fcitx5.conf` therefore overrides the `50-input.conf` of Nimfx.
 
 ## What is not tested
 
 - Snap and Flatpak programs. They do not see the input modules that Nimfx installs on the system.
-- The steps for Cinnamon, labwc, Hyprland and Wayfire. The regression tests do not cover them. They worked when we tried them on Arch Linux in December 2026.
+- Cinnamon, labwc, Hyprland and Wayfire. The regression tests do not cover them. The steps worked when we tried them on Arch Linux in December 2026.
 - arm64 packages. The table above lists arm64 targets, but the [regression tests](tests/regression/README.md) cover x86_64 only.
