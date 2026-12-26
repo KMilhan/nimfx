@@ -1,5 +1,7 @@
 # List of source files containing translatable strings.
 bin/nimfx/nimfx.c
+bin/nimfx-doctor/nimfx-doctor.c
+bin/nimfx-doctor/nimfx-doctor-checks.c
 bin/nimfx-settings/nimfx-settings.c
 bin/nimfx-settings/nimfx-settings.desktop.in
 bin/nimfx-settings/nimfx-settings-autostart.desktop.in

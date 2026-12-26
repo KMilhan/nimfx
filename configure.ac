@@ -439,6 +439,7 @@ AC_CONFIG_FILES([
   Makefile
   bin/Makefile
   bin/nimfx/Makefile
+  bin/nimfx-doctor/Makefile
   bin/nimfx-settings/Makefile
   data/Makefile
   data/apparmor-abstractions/Makefile

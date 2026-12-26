@@ -1,0 +1,26 @@
+.TH nimfx-doctor 1 "26 Dec 2026"
+.SH NAME
+nimfx-doctor \- Checks the setup of Nimfx
+.SH SYNOPSIS
+.B nimfx-doctor
+[OPTIONS]
+.SH DESCRIPTION
+nimfx-doctor finds the reasons why programs do not use Nimfx, and says what you can do.
+With \-\-fix, it does what it can do itself. It does not change lines that you wrote in
+your own files. nimfx-settings shows the same results in a window.
+.SH OPTIONS
+.TP
+.B \-h, \-\-help
+Show help messages
+.TP
+.B \-\-fix
+Set up your account for Nimfx
+.TP
+.B \-\-version
+Show version
+.SH "EXIT STATUS"
+It returns 0 if Nimfx is ready. It returns non-zero if there are problems, or if you need
+to log in again.
+.SH "SEE ALSO"
+.BR nimfx (1),
+.BR nimfx-settings (1)
