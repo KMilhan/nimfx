@@ -9,13 +9,16 @@ AM_CXXFLAGS = \
 	-std=c++17
 
 noinst_HEADERS = nimfx-qt-text.h
-EXTRA_DIST = nimfx.json
+EXTRA_DIST = nimfx.json test-qt-im.json \
+	org.nimfx.clients.qt5.gschema.xml org.nimfx.clients.qt6.gschema.xml
 
 gsettings_SCHEMAS =
 @GSETTINGS_RULES@
 
 check_PROGRAMS =
 TESTS = $(check_PROGRAMS)
+
+im_test_CXXFLAGS = -DQT_STATICPLUGIN -DSCHEMA_SRCDIR=\"$(abs_srcdir)\"
 
 # Qt5 and Qt6 share the sources, but each needs the output of its own moc.
 BUILT_SOURCES =
@@ -32,7 +35,7 @@ qt5_private_includes = \
 qt5_im_moduledir = $(QT5_IM_MODULE_DIR)
 qt5_im_module_LTLIBRARIES = libqt5im-nimfx.la
 
-BUILT_SOURCES += qt5-moc/im-nimfx-qt.moc
+BUILT_SOURCES += qt5-moc/im-nimfx-qt.moc qt5-moc/test-qt-im.moc
 libqt5im_nimfx_la_SOURCES = im-nimfx-qt.cpp
 nodist_libqt5im_nimfx_la_SOURCES = qt5-moc/im-nimfx-qt.moc
 libqt5im_nimfx_la_CXXFLAGS = -Iqt5-moc $(AM_CXXFLAGS) $(LIBNIMFX_DEPS_CFLAGS) \
@@ -45,10 +48,19 @@ qt5-moc/im-nimfx-qt.moc: im-nimfx-qt.cpp nimfx.json
 	$(AM_V_at)$(MKDIR_P) qt5-moc
 	$(AM_V_GEN)$(QT5_MOC) $(qt5_private_includes) $(srcdir)/im-nimfx-qt.cpp -o $@
 
-check_PROGRAMS += test-qt5-text
+qt5-moc/test-qt-im.moc: test-qt-im.cpp test-qt-im.json
+	$(AM_V_at)$(MKDIR_P) qt5-moc
+	$(AM_V_GEN)$(QT5_MOC) $(qt5_private_includes) $(srcdir)/test-qt-im.cpp -o $@
+
+check_PROGRAMS += test-qt5-text test-qt5-im
 test_qt5_text_SOURCES = test-qt-text.cpp
 test_qt5_text_CXXFLAGS = $(AM_CXXFLAGS) $(LIBNIMFX_DEPS_CFLAGS) $(IM_NIMFX_QT5_DEPS_CFLAGS)
 test_qt5_text_LDADD = $(IM_NIMFX_QT5_DEPS_LIBS) $(LIBNIMFX_DEPS_LIBS)
+test_qt5_im_SOURCES = test-qt-im.cpp
+nodist_test_qt5_im_SOURCES = qt5-moc/im-nimfx-qt.moc qt5-moc/test-qt-im.moc
+test_qt5_im_CXXFLAGS = $(libqt5im_nimfx_la_CXXFLAGS) $(im_test_CXXFLAGS)
+test_qt5_im_LDADD = $(top_builddir)/libnimfx/libnimfx-protocol.la \
+                     $(libqt5im_nimfx_la_LIBADD)
 endif
 
 # for qt6
@@ -63,7 +75,7 @@ qt6_private_includes = \
 qt6_im_moduledir = $(QT6_IM_MODULE_DIR)
 qt6_im_module_LTLIBRARIES = libqt6im-nimfx.la
 
-BUILT_SOURCES += qt6-moc/im-nimfx-qt.moc
+BUILT_SOURCES += qt6-moc/im-nimfx-qt.moc qt6-moc/test-qt-im.moc
 libqt6im_nimfx_la_SOURCES = im-nimfx-qt.cpp
 nodist_libqt6im_nimfx_la_SOURCES = qt6-moc/im-nimfx-qt.moc
 libqt6im_nimfx_la_CXXFLAGS = -Iqt6-moc $(AM_CXXFLAGS) $(LIBNIMFX_DEPS_CFLAGS) \
@@ -76,10 +88,19 @@ qt6-moc/im-nimfx-qt.moc: im-nimfx-qt.cpp nimfx.json
 	$(AM_V_at)$(MKDIR_P) qt6-moc
 	$(AM_V_GEN)$(QT6_MOC) $(qt6_private_includes) $(srcdir)/im-nimfx-qt.cpp -o $@
 
-check_PROGRAMS += test-qt6-text
+qt6-moc/test-qt-im.moc: test-qt-im.cpp test-qt-im.json
+	$(AM_V_at)$(MKDIR_P) qt6-moc
+	$(AM_V_GEN)$(QT6_MOC) $(qt6_private_includes) $(srcdir)/test-qt-im.cpp -o $@
+
+check_PROGRAMS += test-qt6-text test-qt6-im
 test_qt6_text_SOURCES = test-qt-text.cpp
 test_qt6_text_CXXFLAGS = $(AM_CXXFLAGS) $(LIBNIMFX_DEPS_CFLAGS) $(IM_NIMFX_QT6_DEPS_CFLAGS)
 test_qt6_text_LDADD = $(IM_NIMFX_QT6_DEPS_LIBS) $(LIBNIMFX_DEPS_LIBS)
+test_qt6_im_SOURCES = test-qt-im.cpp
+nodist_test_qt6_im_SOURCES = qt6-moc/im-nimfx-qt.moc qt6-moc/test-qt-im.moc
+test_qt6_im_CXXFLAGS = $(libqt6im_nimfx_la_CXXFLAGS) $(im_test_CXXFLAGS)
+test_qt6_im_LDADD = $(top_builddir)/libnimfx/libnimfx-protocol.la \
+                     $(libqt6im_nimfx_la_LIBADD)
 endif
 
 install-data-hook:

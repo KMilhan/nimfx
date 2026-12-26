@@ -231,10 +231,10 @@ main (int argc, char *argv[])
 {
   g_test_init (&argc, &argv, NULL);
 
-  g_test_add_func ("/qt6-text/codepoint-to-utf16", test_codepoint_to_utf16_offsets);
-  g_test_add_func ("/qt6-text/utf16-to-codepoint", test_utf16_to_codepoint_offsets);
-  g_test_add_func ("/qt6-text/lone-and-reversed-surrogates", test_lone_and_reversed_surrogates);
-  g_test_add_func ("/qt6-text/surrounding-delete-range", test_surrounding_delete_range);
+  g_test_add_func ("/qt/text/codepoint-to-utf16", test_codepoint_to_utf16_offsets);
+  g_test_add_func ("/qt/text/utf16-to-codepoint", test_utf16_to_codepoint_offsets);
+  g_test_add_func ("/qt/text/lone-and-reversed-surrogates", test_lone_and_reversed_surrogates);
+  g_test_add_func ("/qt/text/surrounding-delete-range", test_surrounding_delete_range);
 
   return g_test_run ();
 }
