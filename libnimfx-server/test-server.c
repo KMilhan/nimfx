@@ -457,6 +457,141 @@ test_first_hotkey (Fixture                    *f,
 }
 
 static void
+test_overlapping_shortcuts (Fixture                    *f,
+                            G_GNUC_UNUSED gconstpointer data)
+{
+  NimfxTestIC   *test     = new_program (JAPANESE);
+  NimfxLanguage *japanese = g_ptr_array_index (f->server->priv->languages, 1);
+  NimfxLanguage *korean   = g_ptr_array_index (f->server->priv->languages, 2);
+  const gchar   *hotkeys[] = { "<Shift> space", "Hangul", "<Control> Hangul", NULL };
+  const gchar   *to_sys[]  = { "<Shift> <Lock> space", NULL };
+
+  /* Older settings include Hangul in both lists. Lock does not distinguish shortcuts. */
+  g_settings_set_strv (f->server->priv->settings, "hotkeys", hotkeys);
+  korean->to_lang  = nimfx_key_newv (hotkeys);
+  korean->to_sys   = nimfx_key_newv (hotkeys);
+  japanese->to_sys = nimfx_key_newv (to_sys);
+
+  g_assert_true (nimfx_test_ic_press (test, NIMFX_KEY_Hangul, 0));
+  assert_language (test, KOREAN);
+  g_assert_true (SWITCH_LANGUAGE (test));
+  assert_language (test, JAPANESE);
+  g_assert_true (nimfx_test_ic_press (test, NIMFX_KEY_space, NIMFX_SHIFT_MASK | NIMFX_LOCK_MASK));
+  assert_language (test, KOREAN);
+  g_assert_true (nimfx_test_ic_press (test, NIMFX_KEY_Hangul, NIMFX_CONTROL_MASK));
+  assert_language (test, JAPANESE);
+  g_assert_true (SWITCH_LANGUAGE (test));
+  assert_language (test, KOREAN);
+  g_assert_true (nimfx_test_ic_press (test, NIMFX_KEY_Hangul, 0));
+  assert_language (test, SYSTEM);
+
+  g_settings_reset (f->server->priv->settings, "hotkeys");
+  nimfx_test_ic_free (test);
+}
+
+static void
+release_key (NimfxTestIC *test,
+             guint        keyval,
+             guint        state)
+{
+  NimfxEvent event = { .key = { NIMFX_EVENT_KEY_RELEASE, state | NIMFX_RELEASE_MASK,
+                                keyval, nimfx_test_get_keycode (keyval) } };
+
+  test->n_waiting++;
+  nimfx_service_ic_filter_event (NIMFX_SERVICE_IC (test), &event, nimfx_test_ic_answer, NULL);
+  nimfx_test_ic_wait (test);
+  g_assert_false (test->handled);
+}
+
+static void
+test_shift_shortcut (Fixture                    *f,
+                     G_GNUC_UNUSED gconstpointer data)
+{
+  NimfxTestIC    *test    = new_program (NULL);
+  NimfxServiceIC *ic      = NIMFX_SERVICE_IC (test);
+  const gchar    *keys[]  = { "Shift_L", "Shift_R", NULL };
+  NimfxLanguage  *chinese = nimfx_test_add_language (f->server, "test-zh", test_engine_get_type ());
+
+  chinese->to_lang = nimfx_key_newv (keys);
+  chinese->to_sys  = nimfx_key_newv (keys);
+  g_assert_false (nimfx_test_ic_press (test, NIMFX_KEY_Shift_L, 0));
+  assert_language (test, SYSTEM);
+  release_key (test, NIMFX_KEY_Shift_L, NIMFX_SHIFT_MASK);
+  assert_language (test, "test-zh");
+  g_assert_false (nimfx_test_ic_press (test, NIMFX_KEY_Shift_R, 0));
+  assert_language (test, "test-zh");
+  release_key (test, NIMFX_KEY_Shift_R, 0);
+  assert_language (test, SYSTEM);
+
+  /* A client may miss a release. The next press starts a new tap. */
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_L, 0);
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_L, 0);
+  release_key (test, NIMFX_KEY_Shift_L, NIMFX_SHIFT_MASK);
+  assert_language (test, "test-zh");
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_R, 0);
+  release_key (test, NIMFX_KEY_Shift_R, NIMFX_SHIFT_MASK);
+  assert_language (test, SYSTEM);
+
+  /* An uppercase letter, a shortcut and a second Shift all cancel the tap. */
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_L, 0);
+  g_assert_false (nimfx_test_ic_press (test, 'A', NIMFX_SHIFT_MASK));
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_R, NIMFX_SHIFT_MASK);
+  release_key (test, NIMFX_KEY_Shift_R, NIMFX_SHIFT_MASK);
+  release_key (test, NIMFX_KEY_Shift_L, NIMFX_SHIFT_MASK);
+  assert_language (test, SYSTEM);
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_L, NIMFX_CONTROL_MASK);
+  release_key (test, NIMFX_KEY_Shift_L, 0);
+  assert_language (test, SYSTEM);
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_L, 0);
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_R, NIMFX_SHIFT_MASK);
+  release_key (test, NIMFX_KEY_Shift_R, NIMFX_SHIFT_MASK);
+  release_key (test, NIMFX_KEY_Shift_L, NIMFX_SHIFT_MASK);
+  assert_language (test, SYSTEM);
+
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_L, 0);
+  release_key (test, NIMFX_KEY_Shift_L, NIMFX_SHIFT_MASK | NIMFX_BUTTON1_MASK);
+  assert_language (test, SYSTEM);
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_L, 0);
+  g_usleep (550 * G_TIME_SPAN_MILLISECOND);
+  release_key (test, NIMFX_KEY_Shift_L, NIMFX_SHIFT_MASK);
+  assert_language (test, SYSTEM);
+
+  nimfx_service_ic_change_engine (ic, JAPANESE, NULL);
+  nimfx_service_ic_change_engine (ic, KOREAN, NULL);
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_L, 0);
+  g_assert_true (SWITCH_LANGUAGE (test));
+  release_key (test, NIMFX_KEY_Shift_L, NIMFX_SHIFT_MASK);
+  assert_language (test, JAPANESE);
+
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_L, 0);
+  nimfx_service_ic_focus_out (ic);
+  nimfx_service_ic_focus_in (ic);
+  release_key (test, NIMFX_KEY_Shift_L, 0);
+  assert_language (test, JAPANESE);
+  nimfx_service_ic_set_password_mode (ic, TRUE);
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_L, 0);
+  nimfx_service_ic_set_password_mode (ic, FALSE);
+  release_key (test, NIMFX_KEY_Shift_L, 0);
+  assert_language (test, JAPANESE);
+
+  /* An explicit two-Shift shortcut is distinct from tapping either key alone. */
+  NimfxLanguage *korean = g_ptr_array_index (f->server->priv->languages, 2);
+  const gchar *both[] = { "<Shift> Shift_R", NULL };
+  korean->to_lang = nimfx_key_newv (both);
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_L, 0);
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_R, NIMFX_SHIFT_MASK);
+  release_key (test, NIMFX_KEY_Shift_R, NIMFX_SHIFT_MASK);
+  release_key (test, NIMFX_KEY_Shift_L, NIMFX_SHIFT_MASK);
+  assert_language (test, KOREAN);
+
+  nimfx_test_ic_press (test, NIMFX_KEY_Shift_R, 0);
+  nimfx_server_unload_language (f->server, 3);
+  release_key (test, NIMFX_KEY_Shift_R, 0);
+  assert_language (test, KOREAN);
+  nimfx_test_ic_free (test);
+}
+
+static void
 test_hotkey_for_the_next (G_GNUC_UNUSED Fixture      *f,
                           G_GNUC_UNUSED gconstpointer data)
 {
@@ -923,6 +1058,8 @@ main (int argc, char **argv)
   ADD ("/server/reset-answers-keys", test_reset_answers_keys);
   ADD ("/server/hotkey-after-slow-key", test_hotkey_after_slow_key);
   ADD ("/server/hotkey-switches-between-two", test_hotkey_switches_between_two);
+  ADD ("/server/overlapping-shortcuts", test_overlapping_shortcuts);
+  ADD ("/server/shift-shortcut", test_shift_shortcut);
   ADD ("/server/first-hotkey", test_first_hotkey);
   ADD ("/server/hotkey-for-the-next", test_hotkey_for_the_next);
   ADD ("/server/shortcut-respects-case", test_shortcut_respects_case);

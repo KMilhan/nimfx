@@ -19,6 +19,7 @@ libnimfx_la_SOURCES = \
 	nimfx-events.c \
 	nimfx-events.h \
 	nimfx-gnome-private.h \
+	nimfx-shortcuts-private.h \
 	nimfx-im.c \
 	nimfx-im.h \
 	nimfx-key-syms.h \

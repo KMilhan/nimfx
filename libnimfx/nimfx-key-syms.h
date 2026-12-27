@@ -145,6 +145,7 @@ NIMFX_BEGIN_DECLS
  * @NIMFX_KEY_Escape: Escape
  * @NIMFX_KEY_Multi_key: Multi_key
  * @NIMFX_KEY_Kanji: Kanji
+ * @NIMFX_KEY_Zenkaku_Hankaku: Zenkaku_Hankaku
  * @NIMFX_KEY_Kana_Shift: Kana_Shift
  * @NIMFX_KEY_Hangul: Hangul
  * @NIMFX_KEY_Hangul_Hanja: Hangul_Hanja
@@ -328,6 +329,7 @@ typedef enum
 
   NIMFX_KEY_Multi_key        = 0xff20, /*< nick=Multi_key >*/
   NIMFX_KEY_Kanji            = 0xff21, /*< nick=Kanji >*/
+  NIMFX_KEY_Zenkaku_Hankaku  = 0xff2a, /*< nick=Zenkaku_Hankaku >*/
 
   NIMFX_KEY_Kana_Shift       = 0xff2e, /*< nick=Kana_Shift >*/
 

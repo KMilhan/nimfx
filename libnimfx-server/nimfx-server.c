@@ -20,6 +20,7 @@
  */
 
 #include <string.h>
+#include "nimfx-shortcuts-private.h"
 #include "nimfx-module-private.h"
 #include "nimfx-server-private.h"
 #include "nimfx-service.h"
@@ -468,15 +469,11 @@ matches (const NimfxEvent *event,
   return keys && nimfx_event_matches (event, (const NimfxKey **) keys);
 }
 
-/* Returns the id of the engine that a key selects, or NULL if the key does not
- * switch the language. In password mode, this is also true for a key that selects
- * the current engine, because the system keyboard gets the keys then. */
-const gchar *
-nimfx_server_match_shortcut (NimfxServer      *server,
-                             const NimfxEvent *event,
-                             const gchar      *current_id,
-                             const gchar      *previous_id,
-                             gboolean          password_mode)
+static const gchar *
+match_language_shortcut (NimfxServer      *server,
+                         const NimfxEvent *event,
+                         const gchar      *current_id,
+                         gboolean          password_mode)
 {
   for (guint i = 0; i < server->priv->languages->len; i++)
   {
@@ -490,13 +487,29 @@ nimfx_server_match_shortcut (NimfxServer      *server,
       return NIMFX_SYSTEM_KEYBOARD_ID;
   }
 
-  if (matches (event, server->priv->hotkeys))
-    return get_last_engine (server, current_id, previous_id);
-
-  if (matches (event, server->priv->next_hotkeys))
-    return get_next_engine (server, current_id);
-
   return NULL;
+}
+
+/* In password mode the system keyboard gets the keys, so even a shortcut to
+ * the current language must match. */
+const gchar *
+nimfx_server_match_shortcut (NimfxServer      *server,
+                             const NimfxEvent *event,
+                             const gchar      *current_id,
+                             const gchar      *previous_id,
+                             gboolean          password_mode)
+{
+  const gchar *id = match_language_shortcut (server, event, current_id, password_mode);
+
+  switch (nimfx_shortcut_action (event, id != NULL, server->priv->hotkeys, server->priv->next_hotkeys))
+  {
+    case NIMFX_SHORTCUT_LAST_TWO:
+      return get_last_engine (server, current_id, previous_id);
+    case NIMFX_SHORTCUT_NEXT:
+      return get_next_engine (server, current_id);
+    default:
+      return id;
+  }
 }
 
 /* The user sees another language now. engine_id is NULL if no program has the

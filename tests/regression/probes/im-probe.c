@@ -63,6 +63,16 @@ delete_surrounding (G_GNUC_UNUSED NimfxIM *object, gint offset, gint n_chars,
   return TRUE;
 }
 
+static gboolean
+send_key (NimfxEventType type, guint keyval, guint keycode, guint32 state)
+{
+  if (type == NIMFX_EVENT_KEY_RELEASE)
+    state |= NIMFX_RELEASE_MASK;
+  NimfxEvent event = { .key = { type, state, keyval, keycode } };
+
+  return nimfx_im_filter_event (im, &event);
+}
+
 static void
 press_key (const gchar *name)
 {
@@ -70,6 +80,8 @@ press_key (const gchar *name)
     { "g", 'g', 42 }, { "k", 'k', 45 }, { "s", 's', 39 }, { "a", 'a', 38 },
     { "i", 'i', 31 }, { "space", ' ', 65 }, { "Return", NIMFX_KEY_Return, 36 },
     { "Hangul", NIMFX_KEY_Hangul, 130 }, { "Hanja", NIMFX_KEY_Hangul_Hanja, 131 },
+    { "Zenkaku_Hankaku", NIMFX_KEY_Zenkaku_Hankaku, 49 },
+    { "Shift_L", NIMFX_KEY_Shift_L, 50 }, { "Shift_R", NIMFX_KEY_Shift_R, 62 },
   };
   guint32  state = 0;
   gboolean handled = FALSE;
@@ -92,18 +104,17 @@ press_key (const gchar *name)
     if (strcmp (keys[i].name, name) != 0)
       continue;
 
-    for (gint release = 0; release < 2; release++)
-    {
-      NimfxEvent *event = nimfx_event_new (release ? NIMFX_EVENT_KEY_RELEASE
-                                                   : NIMFX_EVENT_KEY_PRESS);
-      event->key.state            = state | (release ? NIMFX_RELEASE_MASK : 0);
-      event->key.keyval           = keys[i].keyval;
-      event->key.hardware_keycode = keys[i].keycode;
-      gboolean result = nimfx_im_filter_event (im, event);
-      if (!release)
-        handled = result;
-      nimfx_event_free (event);
-    }
+    if (state & NIMFX_SHIFT_MASK)
+      send_key (NIMFX_EVENT_KEY_PRESS, NIMFX_KEY_Shift_L, 50, state & ~NIMFX_SHIFT_MASK);
+
+    guint32 release_state = state;
+    if (keys[i].keyval == NIMFX_KEY_Shift_L || keys[i].keyval == NIMFX_KEY_Shift_R)
+      release_state |= NIMFX_SHIFT_MASK;
+    handled = send_key (NIMFX_EVENT_KEY_PRESS, keys[i].keyval, keys[i].keycode, state);
+    send_key (NIMFX_EVENT_KEY_RELEASE, keys[i].keyval, keys[i].keycode, release_state);
+
+    if (state & NIMFX_SHIFT_MASK)
+      send_key (NIMFX_EVENT_KEY_RELEASE, NIMFX_KEY_Shift_L, 50, state);
 
     if (!handled && keys[i].keyval < 0x80 && !(state & ~NIMFX_SHIFT_MASK))
       g_string_append_c (text, keys[i].keyval);

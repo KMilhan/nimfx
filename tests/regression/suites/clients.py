@@ -323,6 +323,38 @@ def hotkeys():
         program.close()
 
 
+def tray_icon():
+    return subprocess.run(['nimfx-tray-probe', 'icon'], check=False,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def language_keys():
+    """The tray shows which language each shortcut selects."""
+    # A separate keyfile gives this daemon the defaults, including Rime.
+    # Only the tray icon is needed, so skip the dictionaries.
+    config = SESSION / 'language-keys'
+    rime = config / 'nimfx' / 'rime'
+    rime.mkdir(parents=True, exist_ok=True)
+    (rime / 'default.custom.yaml').write_text('patch:\n  schema_list: []\n', encoding='utf-8')
+    with daemon('language-keys', XDG_CONFIG_HOME=str(config)):
+        program = Program('language-keys', 'focus', 'key Hangul')
+        for key, expected in [
+            ('Zenkaku_Hankaku', 'nimfx-mozc'),
+            ('Hangul', 'nimfx-libhangul'),
+            ('Shift+space', 'nimfx-mozc'),
+            ('Shift+space', 'nimfx-libhangul'),
+            ('Hangul', 'nimfx-system-keyboard'),
+            ('Shift_L', 'nimfx-rime-simplified'),
+            ('Shift_R', 'nimfx-system-keyboard'),
+            ('Shift_R', 'nimfx-rime-simplified'),
+            ('Shift_L', 'nimfx-system-keyboard'),
+        ]:
+            program.run(f'key {key}')
+            shown = tray_icon()
+            check(f'language keys: {key} selects {expected}', shown == expected, f'got "{shown}"')
+        program.close()
+
+
 def changed_settings():
     """A daemon that runs follows the settings."""
     hotkeys_option = ('org.nimfx', 'hotkeys')
@@ -386,8 +418,7 @@ def tray_menu():
             preedit = program.compose(keys)
             check(f'tray menu: {label}', clicked.returncode == 0 and preedit == syllable,
                   f'the preedit is "{preedit}"')
-            shown = subprocess.run(['nimfx-tray-probe', 'icon'], check=False,
-                                   capture_output=True, text=True).stdout.strip()
+            shown = tray_icon()
             check(f'tray menu: {label}: the icon follows', shown == icon, f'it is "{shown}"')
         program.close()
 
@@ -494,7 +525,7 @@ def meet_other_daemon(name, answer):
 
 
 cases = [composition, slow_program, handlers, surrounding_text, stopped_daemon, stopped_helper,
-         hotkeys, changed_settings, tray_menu, protocol_versions]
+         hotkeys, language_keys, changed_settings, tray_menu, protocol_versions]
 wanted = sys.argv[3:]
 for case in cases:
     if not wanted or case.__name__ in wanted:

@@ -75,6 +75,7 @@ test_text (void)
 {
   const struct { NimfxKey key; const gchar *text; } cases[] = {
     { { 0, NIMFX_KEY_Hangul },                                    "Hangul" },
+    { { 0, NIMFX_KEY_Zenkaku_Hankaku },                           "Zenkaku_Hankaku" },
     { { NIMFX_CONTROL_MASK, NIMFX_KEY_space },                    "<Control> space" },
     { { NIMFX_CONTROL_MASK | NIMFX_MOD1_MASK, NIMFX_KEY_j },      "<Control> <Mod1> j" },
     { { NIMFX_SHIFT_MASK | NIMFX_SUPER_MASK, NIMFX_KEY_Return },  "<Shift> <Super> Return" },

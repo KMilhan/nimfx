@@ -887,7 +887,7 @@ G_DEFINE_TYPE (TestEngine, test_engine, NIMFX_TYPE_ENGINE)
 #define TEST_KEY_F8        66
 #define TEST_KEY_F9        67
 #define TEST_KEY_F10       68
-#define TEST_KEY_HANGUL    122  /* a default hotkey */
+#define TEST_KEY_HANGUL    122
 
 static void
 test_engine_set_composing (TestEngine *self,
@@ -1382,6 +1382,8 @@ session_start (void)
 
   session.server = g_object_new (NIMFX_TYPE_SERVER, NULL);
   g_assert_nonnull (session.server);
+  const gchar *hotkeys[] = { "Hangul", "<Shift> space", NULL };
+  g_settings_set_strv (session.server->priv->settings, "hotkeys", hotkeys);
   nimfx_test_add_language (session.server, NIMFX_SYSTEM_KEYBOARD_ID, test_engine_get_type ());
   g_signal_connect (session.server, "engine-changed", G_CALLBACK (on_engine_changed), NULL);
 
@@ -1913,6 +1915,34 @@ test_v2_language_keys_in_password_fields (void)
   on_compositor (press_f10);
   on_compositor (release_f10);
   assert_language (NIMFX_SYSTEM_KEYBOARD_ID);
+
+  remove_language (language);
+}
+
+static void
+test_v2_shift_tap (void)
+{
+  v2_begin ();
+
+  NimfxLanguage *language = add_language ();
+  const gchar   *keys[]   = { "Shift_L", NULL };
+  nimfx_key_freev (language->to_lang);
+  language->to_lang = nimfx_key_newv (keys);
+
+  on_compositor (no_modifiers);
+  clear_log ();
+  on_compositor (press_shift);
+  assert_language (NIMFX_SYSTEM_KEYBOARD_ID);
+  on_compositor (release_shift);
+  assert_language ("test-language");
+  assert_log ("key 42 down, modifiers 1, key 42 up, modifiers 0");
+
+  on_compositor (press_shift);
+  on_compositor (press_space);
+  on_compositor (release_space);
+  on_compositor (release_shift);
+  assert_language (NIMFX_SYSTEM_KEYBOARD_ID);
+  assert_log ("key 42 down, modifiers 1, key 42 up, modifiers 0");
 
   remove_language (language);
 }
@@ -2495,6 +2525,7 @@ main (int argc, char **argv)
   g_test_add_func ("/wayland/v2/language_keys_in_password_fields",
                    test_v2_language_keys_in_password_fields);
   g_test_add_func ("/wayland/v2/held_hotkey", test_v2_held_hotkey);
+  g_test_add_func ("/wayland/v2/shift_tap", test_v2_shift_tap);
   g_test_add_func ("/wayland/v2/password_mode_of_the_last_program",
                    test_v2_password_mode_of_the_last_program);
   g_test_add_func ("/wayland/v2/popup", test_v2_popup);

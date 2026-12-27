@@ -38,6 +38,7 @@
 typedef struct
 {
   guint64            id;
+  gint64             shift_time;
   NimfxEvent         event;
   NimfxEventCallback callback;
   gpointer           user_data;
@@ -53,6 +54,8 @@ struct _NimfxServiceICPrivate
   gboolean        use_preedit;
   gboolean        password_mode;
   guint64         held_shortcut;
+  NimfxKey        pending_shift;
+  gint64          shift_pressed_at;
   gboolean        preedit_started;
   NimfxRectangle  cursor_area;
   gchar          *surrounding_text;
@@ -255,6 +258,7 @@ finish_first_event (NimfxServiceIC *ic,
 static void
 cancel_events (NimfxServiceIC *ic)
 {
+  ic->priv->pending_shift.keyval = 0;
   while (!g_queue_is_empty (&ic->priv->events))
     finish_first_event (ic, TRUE);
 }
@@ -445,12 +449,19 @@ nimfx_service_ic_remove_engine (NimfxServiceIC *ic,
   }
 }
 
+static gboolean
+is_shift (guint keyval)
+{
+  return keyval == NIMFX_KEY_Shift_L || keyval == NIMFX_KEY_Shift_R;
+}
+
 /* The keys that switch the language work before the engine gets them. In password
  * mode they do nothing. They still do not reach the program, where Shift+Space
  * would add an invisible space. */
 static gboolean
 filter_shortcut (NimfxServiceIC   *ic,
-                 const NimfxEvent *event)
+                 const NimfxEvent *event,
+                 gint64            shift_time)
 {
   /* A repeat can arrive while the press still waits in the queue. The user
    * can also release a modifier while holding the key. Only use the key value
@@ -458,39 +469,75 @@ filter_shortcut (NimfxServiceIC   *ic,
   guint64 code = event->key.hardware_keycode ?
     (guint64) event->key.hardware_keycode << 32 : event->key.keyval;
 
+  /* Any intervening key, including a repeat, cancels a tap. */
+  NimfxKey pending = ic->priv->pending_shift;
+  ic->priv->pending_shift.keyval = 0;
+
   if (event->key.type == NIMFX_EVENT_KEY_REPEAT)
     return code != 0 && code == ic->priv->held_shortcut;
 
   if (code == ic->priv->held_shortcut)
     ic->priv->held_shortcut = 0;
 
+  /* Only the press tells us whether the other Shift was already down. */
+  NimfxEvent shortcut = *event;
+  if (is_shift (event->key.keyval) && event->key.type == NIMFX_EVENT_KEY_RELEASE)
+  {
+    shortcut.key.state &= ~NIMFX_SHIFT_MASK;
+    if (pending.keyval == event->key.keyval)
+      shortcut.key.state |= pending.state & NIMFX_SHIFT_MASK;
+  }
+
   NimfxServer *server  = ic->priv->server;
   const gchar *next_id = server ?
-    nimfx_server_match_shortcut (server, event, nimfx_engine_get_id (ic->priv->engine),
+    nimfx_server_match_shortcut (server, &shortcut, nimfx_engine_get_id (ic->priv->engine),
                                  ic->priv->previous_engine_id, ic->priv->password_mode) : NULL;
 
-  if (next_id && event->key.type == NIMFX_EVENT_KEY_PRESS)
+  if (next_id == NULL)
+    return FALSE;
+
+  if (is_shift (event->key.keyval))
+  {
+    const guint buttons = NIMFX_BUTTON1_MASK | NIMFX_BUTTON2_MASK | NIMFX_BUTTON3_MASK |
+                          NIMFX_BUTTON4_MASK | NIMFX_BUTTON5_MASK;
+
+    if (ic->priv->password_mode || (event->key.state & buttons))
+      return TRUE;
+
+    if (event->key.type == NIMFX_EVENT_KEY_PRESS)
+    {
+      ic->priv->pending_shift = (NimfxKey) { event->key.state, event->key.keyval };
+      ic->priv->shift_pressed_at = shift_time;
+    }
+    /* Clients do not always report what the mouse did while Shift was held. */
+    else if (event->key.type == NIMFX_EVENT_KEY_RELEASE && pending.keyval == event->key.keyval &&
+             shift_time - ic->priv->shift_pressed_at <= 500 * G_TIME_SPAN_MILLISECOND)
+      select_engine (ic, next_id, FALSE);
+  }
+  else if (event->key.type == NIMFX_EVENT_KEY_PRESS)
   {
     ic->priv->held_shortcut = code;
     if (!ic->priv->password_mode)
       select_engine (ic, next_id, FALSE);
   }
 
-  return next_id != NULL;
+  return TRUE;
 }
 
 static NimfxEventResult
 process_event (NimfxServiceIC *ic,
-               NimfxEvent     *event)
+               NimfxEvent     *event,
+               gint64          shift_time)
 {
   NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_SERVER_FILTER, event->key.type);
 
   if (ic->priv->engine == NULL)
     return NIMFX_EVENT_NOT_HANDLED;
 
-  /* Escape can switch the language and still do its work in the program. */
-  if (filter_shortcut (ic, event))
-    return event->key.keyval == NIMFX_KEY_Escape ? NIMFX_EVENT_NOT_HANDLED : NIMFX_EVENT_HANDLED;
+  /* Programs need both Shift events for shortcuts and text selection. */
+  if (filter_shortcut (ic, event, shift_time))
+    return is_shift (event->key.keyval) || event->key.keyval == NIMFX_KEY_Escape ?
+      NIMFX_EVENT_NOT_HANDLED : NIMFX_EVENT_HANDLED;
 
   if (ic->priv->password_mode)
     return NIMFX_EVENT_NOT_HANDLED;
@@ -515,7 +562,7 @@ process_events (NimfxServiceIC *ic)
 
     /* The engine can also finish the event before this returns. */
     ic->priv->is_pending = TRUE;
-    result = process_event (ic, &event);
+    result = process_event (ic, &event, queued->shift_time);
 
     /* A reset or the engine has already answered this one. */
     queued = g_queue_peek_head (&ic->priv->events);
@@ -570,6 +617,9 @@ nimfx_service_ic_filter_event (NimfxServiceIC     *ic,
   QueuedEvent *queued = g_new0 (QueuedEvent, 1);
 
   queued->id        = ++ic->priv->last_event_id;
+  /* A slow engine can delay either half of a tap. */
+  if (is_shift (event->key.keyval))
+    queued->shift_time = g_get_monotonic_time ();
   queued->event     = *event;
   queued->callback  = callback;
   queued->user_data = user_data;

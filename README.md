@@ -16,7 +16,7 @@ This project is based on the work of the [HamoniKR Team](https://hamonikr.org), 
 - The settings window uses GTK4.
 - The candidate window uses GTK4 too, but not in compositors such as KWin and sway 1.10 or later. There, Nimfx draws the window itself, next to the text cursor, for programs that get their input through the compositor. [INSTALL.md](INSTALL.md#hanja-and-other-candidates) explains where the window opens in other cases.
 - **Nimfx Settings** shows why a program does not use Nimfx, and fixes most causes with one click. The command `nimfx-doctor` does the same in a terminal.
-- `Ctrl+Space`, `Shift+Space` and the `Hangul` key switch between the last two languages that you used, instead of going through all of them. The new key `Ctrl+Alt+Space` goes to the next language.
+- `Ctrl+Space` and `Shift+Space` switch between the last two languages you used. `Ctrl+Alt+Space` goes to the next language.
 - The Wayland service supports `zwp_input_method_v2` and falls back to `zwp_input_method_v1`.
 - An IBus engine reaches apps that accept input only through GNOME, such as JetBrains IDEs in Wayland mode.
 - Mozc replaces Anthy as the Japanese engine.
@@ -26,11 +26,13 @@ This project is based on the work of the [HamoniKR Team](https://hamonikr.org), 
 
 ## What it supports
 
-| Language | Engine | Notes |
-|---|---|---|
-| Korean | `libhangul` | Dubeolsik, Sebeolsik and custom layouts |
-| Japanese | Mozc | `Ctrl+Alt+J` switches to it. Needs `mozc_emacs_helper`. The deb and rpm packages install it. On Arch, install `emacs-mozc` from the AUR. |
-| Chinese | `librime` | Traditional and simplified |
+| Language | Engine | Default shortcuts | Notes |
+|---|---|---|---|
+| Korean | `libhangul` | `Hangul` | Dubeolsik, Sebeolsik and custom layouts |
+| Japanese | Mozc | `半角/全角` or `Ctrl+Alt+J` | Needs `mozc_emacs_helper`. The deb and rpm packages install it. On Arch, install `emacs-mozc` from the AUR. |
+| Chinese | `librime` | Left or right `Shift` alone, `Ctrl+Alt+R` | Traditional and simplified |
+
+Each shortcut selects its language. Press it again to return to the system keyboard.
 
 Nimfx works on X11 and Wayland. It has input modules for GTK3, GTK4, Qt5 and Qt6, an IBus engine, and an XIM server for other X11 programs.
 
@@ -48,7 +50,7 @@ cd nimfx
 sudo apt install ./dist/ubuntu.2404/nimfx_*.deb
 ```
 
-Then open **Nimfx Settings**, press **Fix All** on the page **Status**, and log in again. The `Hangul` key switches between English and Korean. **Nimfx Settings** also changes the keys, the languages and the keyboard layout.
+Then open **Nimfx Settings**, press **Fix All** on the **Status** page, and log in again. You can [change the shortcuts](INSTALL.md#3-log-in-again-and-check), languages and keyboard layout in **Nimfx Settings**.
 
 [INSTALL.md](INSTALL.md) has the steps for every distribution and desktop:
 
