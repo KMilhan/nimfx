@@ -4,6 +4,7 @@ bin/nimfx/nimfx-autostart.desktop.in
 bin/nimfx-doctor/nimfx-doctor.c
 bin/nimfx-doctor/nimfx-doctor-checks.c
 bin/nimfx-settings/nimfx-settings.c
+bin/nimfx-settings/nimfx-settings-helpers.h
 bin/nimfx-settings/nimfx-settings-status.c
 bin/nimfx-settings/nimfx-settings.desktop.in
 modules/clients/gtk/im-nimfx.c

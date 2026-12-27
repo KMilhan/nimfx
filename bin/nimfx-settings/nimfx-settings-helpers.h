@@ -21,6 +21,7 @@
 #define __NIMFX_SETTINGS_HELPERS_H__
 
 #include <gtk/gtk.h>
+#include <glib/gi18n.h>
 #include <libintl.h>
 #include <string.h>
 #include "nimfx-types.h"
@@ -152,18 +153,28 @@ nimfx_settings_list_engines (void)
   return engines;
 }
 
-/* The engine of the system keyboard has no such switch, because it is always there. */
+static inline gboolean
+nimfx_settings_engine_has_key (NimfxSettingsEngine *engine,
+                               const gchar         *key)
+{
+  g_autoptr(GSettingsSchema) schema = NULL;
+
+  g_object_get (engine->settings, "settings-schema", &schema, NULL);
+  return g_settings_schema_has_key (schema, key);
+}
+
+/* The system keyboard is always available. */
 static inline gboolean
 nimfx_settings_engine_has_switch (NimfxSettingsEngine *engine)
 {
-  GSettingsSchema *schema;
-  gboolean         has_switch;
+  return nimfx_settings_engine_has_key (engine, "active-engine");
+}
 
-  g_object_get (engine->settings, "settings-schema", &schema, NULL);
-  has_switch = g_settings_schema_has_key (schema, "active-engine");
-  g_settings_schema_unref (schema);
-
-  return has_switch;
+static inline gboolean
+nimfx_settings_engine_is_active (NimfxSettingsEngine *engine)
+{
+  return !nimfx_settings_engine_has_switch (engine) ||
+         g_settings_get_boolean (engine->settings, "active-engine");
 }
 
 /* Returns a copy of the list that has the item, or that does not have it. Empty and
@@ -233,21 +244,37 @@ nimfx_settings_format_group_title_markup (const gchar *title)
 
 /* The settings store "<Control> <Mod1> space", and the user reads "Ctrl+Alt+Space". */
 static inline gchar *
-nimfx_settings_get_key_label (const gchar *value)
+nimfx_settings_key_label (const NimfxKey *key,
+                          const gchar    *value)
 {
-  const gchar *values[] = { value, NULL };
-  NimfxKey   **keys = nimfx_key_newv (values);
-  guint        modifiers = keys[0]->state;
-  gchar       *label;
+  guint modifiers = key->state & ~(NIMFX_LOCK_MASK | NIMFX_MOD2_MASK);
+
+  if (modifiers == 0)
+  {
+    switch (key->keyval)
+    {
+      case GDK_KEY_Hangul:          return g_strdup (_("Hangul"));
+      case GDK_KEY_Zenkaku_Hankaku: return g_strdup ("半角/全角");
+      case GDK_KEY_Shift_L:         return g_strdup (_("Left Shift"));
+      case GDK_KEY_Shift_R:         return g_strdup (_("Right Shift"));
+    }
+  }
 
   /* The Super key is Mod4 for X11 and for compositors. */
   if (modifiers & NIMFX_MOD4_MASK)
     modifiers |= GDK_SUPER_MASK;
 
-  label = keys[0]->keyval != 0 ? gtk_accelerator_get_label (keys[0]->keyval, modifiers)
-                               : g_strdup (value);
-  nimfx_key_freev (keys);
+  return key->keyval != 0 ? gtk_accelerator_get_label (key->keyval, modifiers) : g_strdup (value);
+}
 
+static inline gchar *
+nimfx_settings_get_key_label (const gchar *value)
+{
+  const gchar *values[] = { value, NULL };
+  NimfxKey   **keys = nimfx_key_newv (values);
+  gchar       *label = nimfx_settings_key_label (keys[0], value);
+
+  nimfx_key_freev (keys);
   return label;
 }
 

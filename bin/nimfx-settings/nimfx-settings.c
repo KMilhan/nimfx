@@ -25,6 +25,7 @@
 #include "config.h"
 #include "nimfx.h"
 #include "nimfx-gnome-private.h"
+#include "nimfx-shortcuts-private.h"
 #include "nimfx-xkb-private.h"
 #include "nimfx-login.h"
 #include "nimfx-settings-helpers.h"
@@ -324,8 +325,7 @@ update_engine_items (GtkDropDown *dropdown)
   {
     NimfxSettingsEngine *engine = g_ptr_array_index (engines, i);
 
-    if (nimfx_settings_engine_has_switch (engine) &&
-        !g_settings_get_boolean (engine->settings, "active-engine"))
+    if (!nimfx_settings_engine_is_active (engine))
       continue;
 
     gtk_string_list_append (labels, engine->name);
@@ -440,6 +440,8 @@ nimfx_settings_apply_key_event (AddHotkeyDialogData *data,
                                 guint                keyval,
                                 guint                state)
 {
+  state &= ~(NIMFX_LOCK_MASK | NIMFX_MOD2_MASK);
+
   NimfxKey          key   = { state & NIMFX_MODIFIER_MASK, keyval };
   gchar            *value = nimfx_key_to_string (&key);
   g_autofree gchar *text  = NULL;
@@ -1035,6 +1037,8 @@ make_scrollable (GtkWidget *page)
   return scrolled;
 }
 
+static GtkWidget *build_language_shortcuts (void);
+
 static GtkWidget *
 nimfx_settings_build_keyboard_page (void)
 {
@@ -1045,6 +1049,9 @@ nimfx_settings_build_keyboard_page (void)
   gtk_widget_set_margin_end    (page, 15);
   gtk_widget_set_margin_top    (page, 15);
   gtk_widget_set_margin_bottom (page, 15);
+
+  gtk_box_append (GTK_BOX (page), build_group_title (_("Language shortcuts")));
+  gtk_box_append (GTK_BOX (page), build_language_shortcuts ());
 
   section = build_group_title (_("General Settings"));
   nimfx_box_append_expand (GTK_BOX (page), section, FALSE);
@@ -1075,50 +1082,29 @@ nimfx_settings_build_keyboard_page (void)
   return make_scrollable (page);
 }
 
-typedef struct
-{
-  gchar *schema_id;
-} EngineDialogData;
-
 static void
-engine_dialog_data_free (gpointer data, G_GNUC_UNUSED GClosure *closure)
+on_engine_settings_clicked (GtkButton *button, const gchar *schema_id)
 {
-  EngineDialogData *dialog_data = (EngineDialogData *) data;
-
-  if (dialog_data == NULL)
-    return;
-
-  g_free (dialog_data->schema_id);
-  g_free (dialog_data);
-}
-
-static void
-on_engine_settings_clicked (G_GNUC_UNUSED GtkButton *button, gpointer user_data)
-{
-  EngineDialogData *data = (EngineDialogData *) user_data;
   NimfxSettingsPage *page;
   GtkWidget         *dialog;
   GtkWidget         *header;
   GtkWidget         *close_btn;
+  GtkRoot           *parent = gtk_widget_get_root (GTK_WIDGET (button));
 
-  if (!nimfx_settings_window || !GTK_IS_WINDOW (nimfx_settings_window))
-  {
-    g_warning ("Parent settings window is no longer valid");
-    return;
-  }
+  g_return_if_fail (GTK_IS_WINDOW (parent));
 
-  page = nimfx_settings_page_new (data->schema_id);
+  page = nimfx_settings_page_new (schema_id);
   if (!page || !page->box)
   {
     if (page)
       nimfx_settings_page_free (page);
-    g_warning ("Cannot open settings dialog for schema '%s'", data->schema_id);
+    g_warning ("Cannot open settings dialog for schema '%s'", schema_id);
     return;
   }
 
   dialog = gtk_window_new ();
   gtk_window_set_title (GTK_WINDOW (dialog), _("Engine Settings"));
-  gtk_window_set_transient_for (GTK_WINDOW (dialog), GTK_WINDOW (nimfx_settings_window));
+  gtk_window_set_transient_for (GTK_WINDOW (dialog), GTK_WINDOW (parent));
   gtk_window_set_modal (GTK_WINDOW (dialog), TRUE);
   gtk_window_set_destroy_with_parent (GTK_WINDOW (dialog), TRUE);
   gtk_widget_set_size_request (dialog, 560, 420);
@@ -1139,6 +1125,150 @@ on_engine_settings_clicked (G_GNUC_UNUSED GtkButton *button, gpointer user_data)
                     G_CALLBACK (on_window_close_clicked), dialog);
 
   gtk_window_present (GTK_WINDOW (dialog));
+}
+
+static GtkWidget *
+engine_settings_button (NimfxSettingsEngine *engine)
+{
+  GtkWidget *button    = gtk_button_new_with_label (_("Settings..."));
+  gchar     *schema_id = g_strconcat (NIMFX_SETTINGS_ENGINE_SCHEMA_PREFIX, engine->id, NULL);
+
+  gtk_widget_set_valign (button, GTK_ALIGN_CENTER);
+  gtk_accessible_update_property (GTK_ACCESSIBLE (button), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION,
+                                  engine->name, -1);
+  g_signal_connect_data (button, "clicked", G_CALLBACK (on_engine_settings_clicked),
+                         schema_id, (GClosureNotify) (GCallback) g_free, 0);
+  return button;
+}
+
+static GtkWidget *
+shortcut_label (const gchar *text)
+{
+  GtkWidget *label = gtk_label_new (text);
+
+  gtk_label_set_xalign (GTK_LABEL (label), 0);
+  gtk_label_set_wrap (GTK_LABEL (label), TRUE);
+  gtk_label_set_wrap_mode (GTK_LABEL (label), PANGO_WRAP_WORD_CHAR);
+  return label;
+}
+
+static gchar *
+shortcut_list (NimfxSettingsEngine *engine,
+               const gchar         *key,
+               NimfxKey           **last_two,
+               NimfxKey           **next,
+               GPtrArray           *overlaps)
+{
+  if (!nimfx_settings_engine_has_key (engine, key))
+    return g_strdup ("−");
+
+  g_auto(GStrv) values = g_settings_get_strv (engine->settings, key);
+  NimfxKey    **keys   = nimfx_key_newv ((const gchar **) values);
+
+  for (guint i = 0; keys[i]; i++)
+  {
+    NimfxEvent event = { .key = { NIMFX_EVENT_KEY_PRESS, keys[i]->state, keys[i]->keyval, 0 } };
+    gchar *label = nimfx_settings_key_label (keys[i], values[i]);
+
+    g_free (values[i]);
+    values[i] = label;
+    if (nimfx_shortcut_action (&event, FALSE, last_two, next) != NIMFX_SHORTCUT_NONE)
+    {
+      NimfxShortcut action = nimfx_shortcut_action (&event, TRUE, last_two, next);
+      g_autofree gchar *note = g_strdup_printf ("%s → %s", label,
+        action == NIMFX_SHORTCUT_LAST_TWO ? _("Last two languages") : _("Language shortcut"));
+
+      if (!g_ptr_array_find_with_equal_func (overlaps, note, g_str_equal, NULL))
+        g_ptr_array_add (overlaps, g_steal_pointer (&note));
+    }
+  }
+  nimfx_key_freev (keys);
+  return values[0] ? g_strjoinv (", ", values) : g_strdup (_("None"));
+}
+
+static void
+update_language_shortcuts (GtkGrid *grid)
+{
+  GPtrArray *engines = g_object_get_data (G_OBJECT (grid), "engines");
+  GSettings *general = g_object_get_data (G_OBJECT (grid), "general");
+  g_auto(GStrv) hotkeys = g_settings_get_strv (general, "hotkeys");
+  g_auto(GStrv) next_keys = g_settings_get_strv (general, "hotkeys-next");
+  NimfxKey **last_two = nimfx_key_newv ((const gchar **) hotkeys);
+  NimfxKey **next = nimfx_key_newv ((const gchar **) next_keys);
+  g_autoptr(GPtrArray) overlaps = g_ptr_array_new_with_free_func (g_free);
+
+  for (guint i = 0; i < engines->len; i++)
+  {
+    NimfxSettingsEngine *engine = g_ptr_array_index (engines, i);
+    gboolean active = nimfx_settings_engine_is_active (engine);
+
+    for (gint column = 0; column < 4; column++)
+      gtk_widget_set_visible (gtk_grid_get_child_at (grid, column, i + 1), active);
+
+    if (!active)
+      continue;
+
+    const gchar *keys[] = { "shortcuts-to-lang", "shortcuts-to-sys" };
+    for (guint j = 0; j < G_N_ELEMENTS (keys); j++)
+    {
+      GtkWidget *label = gtk_grid_get_child_at (grid, j + 1, i + 1);
+      g_autofree gchar *text = shortcut_list (engine, keys[j], last_two, next, overlaps);
+      gtk_label_set_text (GTK_LABEL (label), text);
+    }
+  }
+
+  nimfx_key_freev (last_two);
+  nimfx_key_freev (next);
+
+  GtkWidget *note = gtk_grid_get_child_at (grid, 0, engines->len + 1);
+  gtk_widget_set_visible (note, overlaps->len > 0);
+  g_ptr_array_add (overlaps, NULL);
+  g_autofree gchar *text = g_strjoinv ("     ", (gchar **) overlaps->pdata);
+  gtk_label_set_text (GTK_LABEL (note), text);
+}
+
+static GtkWidget *
+build_language_shortcuts (void)
+{
+  GtkGrid   *grid = GTK_GRID (gtk_grid_new ());
+  GPtrArray *engines = nimfx_settings_list_engines ();
+  GSettings *general = g_settings_new ("org.nimfx");
+  const gchar *headers[] = { _("Language"), _("Switch to language"), _("Return to system keyboard") };
+
+  g_object_set_data_full (G_OBJECT (grid), "engines", engines, (GDestroyNotify) g_ptr_array_unref);
+  g_object_set_data_full (G_OBJECT (grid), "general", general, g_object_unref);
+  gtk_grid_set_column_spacing (grid, 16);
+  gtk_grid_set_row_spacing (grid, 8);
+  for (guint i = 0; i < G_N_ELEMENTS (headers); i++)
+  {
+    GtkWidget *header = shortcut_label (headers[i]);
+    gtk_widget_add_css_class (header, "dim-label");
+    gtk_widget_set_hexpand (header, i > 0);
+    gtk_grid_attach (grid, header, i, 0, 1, 1);
+  }
+
+  for (guint i = 0; i < engines->len; i++)
+  {
+    NimfxSettingsEngine *engine = g_ptr_array_index (engines, i);
+
+    gtk_grid_attach (grid, shortcut_label (engine->name), 0, i + 1, 1, 1);
+    gtk_grid_attach (grid, shortcut_label (NULL), 1, i + 1, 1, 1);
+    gtk_grid_attach (grid, shortcut_label (NULL), 2, i + 1, 1, 1);
+    gtk_grid_attach (grid, engine_settings_button (engine), 3, i + 1, 1, 1);
+    g_signal_connect_object (engine->settings, "changed::active-engine",
+                             G_CALLBACK (update_language_shortcuts), grid, G_CONNECT_SWAPPED);
+    g_signal_connect_object (engine->settings, "changed::shortcuts-to-lang",
+                             G_CALLBACK (update_language_shortcuts), grid, G_CONNECT_SWAPPED);
+    g_signal_connect_object (engine->settings, "changed::shortcuts-to-sys",
+                             G_CALLBACK (update_language_shortcuts), grid, G_CONNECT_SWAPPED);
+  }
+  gtk_grid_attach (grid, shortcut_label (NULL), 0, engines->len + 1, 4, 1);
+  g_signal_connect_object (general, "changed::hotkeys",
+                           G_CALLBACK (update_language_shortcuts), grid, G_CONNECT_SWAPPED);
+  g_signal_connect_object (general, "changed::hotkeys-next",
+                           G_CALLBACK (update_language_shortcuts), grid, G_CONNECT_SWAPPED);
+  update_language_shortcuts (grid);
+  return GTK_WIDGET (grid);
 }
 
 static GtkWidget *
@@ -1166,8 +1296,6 @@ nimfx_settings_build_engines_page (void)
   for (guint i = 0; i < engines->len; i++)
   {
     NimfxSettingsEngine *engine    = g_ptr_array_index (engines, i);
-    gchar               *schema_id = g_strconcat (NIMFX_SETTINGS_ENGINE_SCHEMA_PREFIX,
-                                                  engine->id, NULL);
 
     GtkWidget *row = gtk_list_box_row_new ();
     GtkWidget *hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
@@ -1192,13 +1320,7 @@ nimfx_settings_build_engines_page (void)
       set_label_of (active_sw, label);
     }
 
-    GtkWidget *settings_btn = gtk_button_new_with_label (_("Settings..."));
-    EngineDialogData *data = g_new0 (EngineDialogData, 1);
-    data->schema_id = schema_id;
-    g_signal_connect_data (settings_btn, "clicked",
-                           G_CALLBACK (on_engine_settings_clicked), data,
-                           (GClosureNotify) engine_dialog_data_free, 0);
-    gtk_box_append (GTK_BOX (hbox), settings_btn);
+    gtk_box_append (GTK_BOX (hbox), engine_settings_button (engine));
 
     gtk_list_box_row_set_child (GTK_LIST_BOX_ROW (row), hbox);
     set_label_of (row, label);

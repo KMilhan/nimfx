@@ -461,6 +461,42 @@ msgstr "제거"
 msgid "Default"
 msgstr "기본값"
 
+#: bin/nimfx-settings/nimfx-settings.c:1053
+msgid "Language shortcuts"
+msgstr "언어별 전환 키"
+
+#: bin/nimfx-settings/nimfx-settings.c:1179
+msgid "Last two languages"
+msgstr "최근 두 언어 전환"
+
+#: bin/nimfx-settings/nimfx-settings.c:1179
+msgid "Language shortcut"
+msgstr "언어별 전환"
+
+#: bin/nimfx-settings/nimfx-settings.c:1236
+msgid "Language"
+msgstr "언어"
+
+#: bin/nimfx-settings/nimfx-settings.c:1236
+msgid "Switch to language"
+msgstr "이 언어로 전환"
+
+#: bin/nimfx-settings/nimfx-settings.c:1236
+msgid "Return to system keyboard"
+msgstr "시스템 키보드로 전환"
+
+#: bin/nimfx-settings/nimfx-settings-helpers.h:256
+msgid "Hangul"
+msgstr "한/영"
+
+#: bin/nimfx-settings/nimfx-settings-helpers.h:258
+msgid "Left Shift"
+msgstr "왼쪽 Shift"
+
+#: bin/nimfx-settings/nimfx-settings-helpers.h:259
+msgid "Right Shift"
+msgstr "오른쪽 Shift"
+
 #: bin/nimfx-settings/nimfx-settings.c:1136
 msgid "General Settings"
 msgstr "기본 설정"

@@ -194,17 +194,27 @@ In a terminal, run the command without `--fix`. It only shows the result, and ch
 nimfx-doctor
 ```
 
-Now open a text editor and press one of these keys:
+Open a text editor and try the default shortcuts. A language's shortcuts work only while that language is enabled.
 
 | Key | What it does |
 |---|---|
-| `Hangul` | Switches between English and Korean |
 | `Ctrl+Space`, `Shift+Space` | Switches between the last two languages |
 | `Ctrl+Alt+Space` | Goes to the next language |
-| `Ctrl+Alt+J` | Switches between English and Japanese |
-| `Ctrl+Alt+R` | Switches between English and Chinese |
+| `Hangul` | Switches between Korean and the system keyboard |
+| `半角/全角` (`Zenkaku_Hankaku`) or `Ctrl+Alt+J` | Switches between Japanese and the system keyboard |
+| Left or right `Shift` alone, `Ctrl+Alt+R` | Switches between Chinese and the system keyboard |
 
-You can change these keys, the languages and the Korean keyboard layout in **Nimfx Settings**.
+To switch between Chinese and the system keyboard, tap either `Shift` key. Release it within half a second without pressing another key.
+
+Select Japanese, then press `Hangul` to switch to Korean. Press `Shift+Space` to return to Japanese and again to switch back to Korean.
+
+In **Nimfx Settings**, use **Language Engines** to turn languages on or off. Open **Keyboard** to change the shortcuts for the last two languages or the next language.
+
+On the **Keyboard** page, **Language shortcuts** shows two lists for each enabled language. One selects the language and the other returns to the system keyboard.
+
+Click **Settings...** next to a language to edit its shortcuts. For example, to turn off the `Shift` shortcut for Chinese, remove left and right `Shift` from both lists. The Korean settings also let you choose a keyboard layout.
+
+If a language shortcut also appears in **Keys for the last two languages**, it switches between the last two. Only `Hangul` keeps its language shortcut in this case.
 
 ### Hanja and other candidates
 

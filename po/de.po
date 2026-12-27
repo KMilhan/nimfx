@@ -448,6 +448,42 @@ msgstr ""
 msgid "Default"
 msgstr ""
 
+#: bin/nimfx-settings/nimfx-settings.c:1053
+msgid "Language shortcuts"
+msgstr "Tastenkürzel für Sprachen"
+
+#: bin/nimfx-settings/nimfx-settings.c:1179
+msgid "Last two languages"
+msgstr "Letzte zwei Sprachen"
+
+#: bin/nimfx-settings/nimfx-settings.c:1179
+msgid "Language shortcut"
+msgstr "Sprachwechsel"
+
+#: bin/nimfx-settings/nimfx-settings.c:1236
+msgid "Language"
+msgstr "Sprache"
+
+#: bin/nimfx-settings/nimfx-settings.c:1236
+msgid "Switch to language"
+msgstr "Zur Sprache wechseln"
+
+#: bin/nimfx-settings/nimfx-settings.c:1236
+msgid "Return to system keyboard"
+msgstr "Zur Systemtastatur wechseln"
+
+#: bin/nimfx-settings/nimfx-settings-helpers.h:256
+msgid "Hangul"
+msgstr "Hangul"
+
+#: bin/nimfx-settings/nimfx-settings-helpers.h:258
+msgid "Left Shift"
+msgstr "Umschalt links"
+
+#: bin/nimfx-settings/nimfx-settings-helpers.h:259
+msgid "Right Shift"
+msgstr "Umschalt rechts"
+
 #: bin/nimfx-settings/nimfx-settings.c:1136
 msgid "General Settings"
 msgstr ""

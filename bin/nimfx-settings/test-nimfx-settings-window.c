@@ -10,6 +10,8 @@
 #define ENGINE(id, name) \
   "<schema id='org.nimfx.engines." id "' path='/org/nimfx/engines/" id "/'>" \
   "<key type='s' name='hidden-schema-name'><default>'" name "'</default></key>" \
+  "<key type='as' name='shortcuts-to-lang'><default>[]</default></key>" \
+  "<key type='as' name='shortcuts-to-sys'><default>[]</default></key>" \
   "<key type='b' name='active-engine'><default>false</default></key></schema>"
 
 /* The settings of GNOME, so that the test does not change the keyboard of the X server */
@@ -17,6 +19,7 @@ static const gchar schemas[] =
   "<schemalist>"
   "<schema id='org.nimfx' path='/org/nimfx/'>"
   "<key type='as' name='hidden-active-engines'><default>[]</default></key>"
+  "<key type='as' name='hotkeys-next'><default>[]</default></key>"
   "<key type='as' name='hotkeys'><default>['Hangul']</default></key></schema>"
   "<schema id='org.nimfx.engines' path='/org/nimfx/engines/'>"
   "<key type='s' name='default-engine'><default>'nimfx-system-keyboard'</default></key></schema>"
@@ -231,6 +234,55 @@ test_hotkeys (void)
   g_object_unref (window);
 }
 
+static void
+test_language_shortcuts (void)
+{
+  GtkWidget            *window   = g_object_ref_sink (gtk_window_new ());
+  GtkGrid              *grid     = GTK_GRID (build_language_shortcuts ());
+  g_autoptr(GSettings)  general  = g_settings_new ("org.nimfx");
+  g_autoptr(GSettings)  japanese = g_settings_new ("org.nimfx.engines.japanese");
+  const gchar *global[] = { "<Shift> space", NULL };
+  const gchar *back[] = { "<Shift> <Lock> space", NULL };
+
+  gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (grid));
+  GtkWidget *name = gtk_grid_get_child_at (grid, 0, 1);
+  GtkWidget *open = gtk_grid_get_child_at (grid, 3, 1);
+  GtkLabel *to_lang = GTK_LABEL (gtk_grid_get_child_at (grid, 1, 1));
+  GtkLabel *to_sys = GTK_LABEL (gtk_grid_get_child_at (grid, 2, 1));
+  GtkLabel *note = GTK_LABEL (gtk_grid_get_child_at (grid, 0, 4));
+
+  g_assert_cmpstr (gtk_label_get_text (GTK_LABEL (name)), ==, "Japanese");
+  g_assert_false (gtk_widget_get_visible (name));
+  g_settings_set_boolean (japanese, "active-engine", TRUE);
+  g_assert_true (gtk_widget_get_visible (open));
+  g_assert_cmpstr (gtk_label_get_text (to_lang), ==, "None");
+  g_signal_emit_by_name (open, "clicked");
+  g_autoptr(GtkWidget) dialog = find_dialog (GTK_ROOT (window));
+  record_hotkey (dialog, GDK_KEY_Zenkaku_Hankaku, GDK_LOCK_MASK, "半角/全角", "_OK");
+  record_hotkey (dialog, GDK_KEY_Shift_L, 0, "Left Shift", "_OK");
+  g_assert_cmpstr (gtk_label_get_text (to_lang), ==, "半角/全角, Left Shift");
+  record_hotkey (dialog, GDK_KEY_Shift_R, GDK_SHIFT_MASK, "Shift+Shift R", "_OK");
+  g_auto(GStrv) saved = g_settings_get_strv (japanese, "shortcuts-to-lang");
+  g_assert_cmpstr (saved[2], ==, "<Shift> Shift_R");
+  g_assert_cmpstr (gtk_label_get_text (to_sys), ==, "None");
+  gtk_window_destroy (GTK_WINDOW (dialog));
+
+  g_settings_set_strv (japanese, "shortcuts-to-sys", back);
+  g_assert_cmpstr (gtk_label_get_text (to_sys), ==, "Shift+Space");
+  g_assert_false (gtk_widget_get_visible (GTK_WIDGET (note)));
+  g_settings_set_strv (general, "hotkeys", global);
+  g_assert_cmpstr (gtk_label_get_text (note), ==, "Shift+Space → Last two languages");
+  g_settings_set_boolean (japanese, "active-engine", FALSE);
+  g_assert_false (gtk_widget_get_visible (open));
+  g_assert_false (gtk_widget_get_visible (GTK_WIDGET (note)));
+
+  gtk_window_destroy (GTK_WINDOW (window));
+  g_object_unref (window);
+  g_settings_reset (general, "hotkeys");
+  g_settings_reset (japanese, "shortcuts-to-lang");
+  g_settings_reset (japanese, "shortcuts-to-sys");
+}
+
 /* The window shows the value and keeps it until the user selects another one. */
 static void
 test_unknown_value (void)
@@ -356,6 +408,7 @@ main (int argc, char **argv)
 
   g_test_add_func ("/settings/window/default_engine", test_default_engine);
   g_test_add_func ("/settings/window/unknown_value", test_unknown_value);
+  g_test_add_func ("/settings/window/language_shortcuts", test_language_shortcuts);
   g_test_add_func ("/settings/window/xkb_options", test_xkb_options);
   g_test_add_func ("/settings/window/hotkeys", test_hotkeys);
 
