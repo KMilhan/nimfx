@@ -216,6 +216,8 @@ Click **Settings...** next to a language to edit its shortcuts. For example, to 
 
 If a language shortcut also appears in **Keys for the last two languages**, it switches between the last two. Only `Hangul` keeps its language shortcut in this case.
 
+If shortcuts conflict, the **Status** page and `nimfx-doctor` list the keys and their actions. **Fix All** and `nimfx-doctor --fix` leave your shortcuts unchanged.
+
 ### Hanja and other candidates
 
 The `Hanja` key shows the Chinese characters for a Korean syllable. Press the number of a character, or click on it. Japanese and Chinese have such lists too.

@@ -16,6 +16,7 @@ libnimfx_protocol_la_CFLAGS = $(libnimfx_la_CFLAGS)
 
 libnimfx_la_SOURCES = \
 	nimfx.h \
+	nimfx-engine-settings-private.h \
 	nimfx-events.c \
 	nimfx-events.h \
 	nimfx-gnome-private.h \

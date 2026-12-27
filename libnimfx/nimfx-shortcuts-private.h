@@ -6,6 +6,23 @@
 #include "nimfx-events.h"
 #include "nimfx-key-syms.h"
 
+/* Programs and compositors name the modifier of the same key in different ways.
+ * For the Super key, X11 says Mod4, GTK 4 says Super and GTK 3 says both. Locked
+ * keys such as Num Lock (Mod2) do not count. */
+static inline guint
+nimfx_shortcut_modifiers (guint state)
+{
+  guint modifiers = state & (NIMFX_SHIFT_MASK | NIMFX_CONTROL_MASK | NIMFX_MOD1_MASK |
+                             NIMFX_MOD3_MASK  | NIMFX_MOD4_MASK    | NIMFX_MOD5_MASK);
+
+  if (state & (NIMFX_SUPER_MASK | NIMFX_HYPER_MASK))
+    modifiers |= NIMFX_MOD4_MASK;
+  if (state & NIMFX_META_MASK)
+    modifiers |= NIMFX_MOD1_MASK;
+
+  return modifiers;
+}
+
 typedef enum
 {
   NIMFX_SHORTCUT_NONE,

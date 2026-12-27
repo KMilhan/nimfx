@@ -20,7 +20,10 @@
 #ifndef __NIMFX_DOCTOR_HELPERS_H__
 #define __NIMFX_DOCTOR_HELPERS_H__
 
+#include <gio/gio.h>
 #include <glib/gstdio.h>
+
+gchar *nimfx_doctor_shortcut_conflicts (GSettings *general);
 
 static inline gboolean
 has_program (const gchar *name)

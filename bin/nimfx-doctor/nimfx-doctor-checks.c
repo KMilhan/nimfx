@@ -1400,6 +1400,12 @@ check_rime_data (Session *session)
 static void
 check_languages (Session *session)
 {
+  g_autoptr(GSettings) general = open_settings ("org.nimfx");
+  g_autofree gchar *conflicts = general ? nimfx_doctor_shortcut_conflicts (general) : NULL;
+
+  if (conflicts)
+    add_result (session, NIMFX_DOCTOR_NOTE, _("Some shortcuts have more than one action."), conflicts);
+
   if (engine_is_active ("org.nimfx.engines.nimfx-mozc") && !has_program ("mozc_emacs_helper"))
     add_result (session, NIMFX_DOCTOR_NOTE,
                 _("Japanese input needs the program mozc_emacs_helper."),

@@ -31,6 +31,14 @@
 
 #define ENTRY "[Desktop Entry]\nType=Application\nName=Test\n"
 
+#define ENGINE(id, name) \
+  "<schema id='org.nimfx.engines." id "' path='/org/nimfx/engines/" id "/'>" \
+  "<key name='hidden-schema-name' type='s'><default>'" name "'</default></key>" \
+  "<key name='active-engine' type='b'><default>true</default></key>" \
+  "<key name='shortcuts-to-lang' type='as'><default>[]</default></key>" \
+  "<key name='hanja-keys' type='as'><default>[]</default></key>" \
+  "<key name='shortcuts-to-sys' type='as'><default>[]</default></key></schema>"
+
 /* The checks run in this process, with a home directory, system files and programs
  * that the tests make. */
 static struct
@@ -1324,6 +1332,152 @@ test_languages (void)
 }
 
 static void
+assert_shortcut_note (void)
+{
+  const gchar *title  = "Some shortcuts have more than one action.";
+  const gchar *keys[] = { "Shift+Space", "Hangul", "F8", "F9", "F10", "Super+J" };
+  const gchar *advice = NULL;
+
+  assert_problems (0, 0);
+  assert_offer (title, 0, NULL, NULL);
+  for (guint i = 0; i < test.report->results->len; i++)
+  {
+    const NimfxDoctorResult *result = test.report->results->pdata[i];
+
+    if (result->state == NIMFX_DOCTOR_NOTE)
+    {
+      g_assert_null (advice);
+      g_assert_cmpstr (result->title, ==, title);
+      g_assert_nonnull (result->advice);
+      advice = result->advice;
+    }
+  }
+
+  g_assert_nonnull (advice);
+  g_assert_nonnull (strstr (advice, "Shift+Space · Last two languages (priority) · "
+                                    "Japanese → System · Korean ↔ System"));
+  g_assert_nonnull (strstr (advice, "Hangul · Last two languages · Korean ↔ System "
+                                    "(Language shortcut takes priority)"));
+  g_assert_nonnull (strstr (advice, "F8 · Last two languages (priority) · Next language"));
+  g_assert_nonnull (strstr (advice, "F9 · Japanese · Korean"));
+  g_assert_nonnull (strstr (advice, "F10 · Next language · Japanese (Language shortcut takes priority)"));
+  g_assert_nonnull (strstr (advice, "Super+J · Korean → System (Language shortcut takes priority) "
+                                    "· Hanja conversion"));
+  g_assert_null (strstr (advice, "F6"));
+  for (guint i = 0; i < G_N_ELEMENTS (keys); i++)
+  {
+    const gchar *found = strstr (advice, keys[i]);
+
+    g_assert_nonnull (found);
+    g_assert_null (strstr (found + strlen (keys[i]), keys[i]));
+  }
+}
+
+static void
+test_shortcut_conflicts (void)
+{
+  g_autoptr(GSettings) general  = g_settings_new ("org.nimfx");
+  g_autoptr(GSettings) korean   = g_settings_new ("org.nimfx.engines.nimfx-libhangul");
+  g_autoptr(GSettings) japanese = g_settings_new ("org.nimfx.engines.nimfx-mozc");
+  const struct {
+    GSettings   *settings;
+    const gchar *key;
+    const gchar *values[4];
+  } bindings[] = {
+    { general,  "hotkeys",           { "<Shift> space", "F8", "Hangul", NULL } },
+    { general,  "hotkeys-next",      { "<Mod2> F8", "F10", NULL } },
+    { korean,   "shortcuts-to-lang", { "<Shift> space", "F9", "Hangul", NULL } },
+    { korean,   "shortcuts-to-sys",  { "<Shift> space", "<Mod4> j", "Hangul", NULL } },
+    { korean,   "hanja-keys",        { "<Super> j", "F6", NULL } },
+    { japanese, "shortcuts-to-lang", { "F9", "F10", NULL } },
+    { japanese, "shortcuts-to-sys",  { "F6", "<Shift> <Lock> space", NULL } },
+  };
+
+  set_up ("XFCE", "x11");
+  for (guint i = 0; i < G_N_ELEMENTS (bindings); i++)
+    g_assert_true (g_settings_set_strv (bindings[i].settings, bindings[i].key, bindings[i].values));
+
+  run_doctor (0);
+  assert_shortcut_note ();
+  run_doctor (NIMFX_DOCTOR_ALL_CHANGES);
+  assert_shortcut_note ();
+
+  for (guint i = 0; i < G_N_ELEMENTS (bindings); i++)
+  {
+    g_auto(GStrv) saved = g_settings_get_strv (bindings[i].settings, bindings[i].key);
+
+    g_assert_cmpstrv (saved, bindings[i].values);
+    g_settings_reset (bindings[i].settings, bindings[i].key);
+  }
+}
+
+static void
+test_hanja_shortcuts (void)
+{
+  g_autoptr(GSettings) general = g_settings_new ("org.nimfx");
+  g_autoptr(GSettings) korean = g_settings_new ("org.nimfx.engines.nimfx-libhangul");
+  g_autoptr(GSettings) japanese = g_settings_new ("org.nimfx.engines.nimfx-mozc");
+  const gchar *key[] = { "F9", NULL };
+
+  set_up ("XFCE", "x11");
+  g_settings_set_strv (korean, "hanja-keys", key);
+  g_settings_set_strv (korean, "shortcuts-to-lang", key);
+  g_settings_set_strv (japanese, "shortcuts-to-sys", key);
+  run_doctor (0);
+  g_assert_nonnull (strstr (test.text, "F9 · Japanese → System · Korean"));
+  assert_no_result ("Hanja conversion");
+  assert_no_result ("takes priority");
+
+  g_settings_reset (japanese, "shortcuts-to-sys");
+  g_settings_set_strv (general, "hotkeys-next", key);
+  run_doctor (0);
+  g_assert_nonnull (strstr (test.text, "Next language · Korean (Language shortcut takes priority)"));
+  g_assert_nonnull (strstr (test.text, "Hanja conversion (Next language takes priority in Korean)"));
+  g_settings_reset (general, "hotkeys-next");
+  g_settings_reset (korean, "shortcuts-to-lang");
+  g_settings_reset (korean, "hanja-keys");
+}
+
+static void
+test_compatible_shortcuts (void)
+{
+  g_autoptr(GSettings) system   = g_settings_new ("org.nimfx.engines.nimfx-system-keyboard");
+  g_autoptr(GSettings) korean   = g_settings_new ("org.nimfx.engines.nimfx-libhangul");
+  g_autoptr(GSettings) japanese = g_settings_new ("org.nimfx.engines.nimfx-mozc");
+  g_autoptr(GSettings) chinese  = g_settings_new ("org.nimfx.engines.nimfx-rime");
+  const gchar *to_korean[] = { "Hangul", "Hangul", NULL };
+  const gchar *to_system[] = { "Hangul", "F7", NULL };
+  const gchar *shared[]    = { "F7", NULL };
+  const gchar *inactive[]  = { "<Shift> space", "Hangul", NULL };
+
+  set_up ("XFCE", "x11");
+  g_assert_true (g_settings_set_strv (korean, "shortcuts-to-lang", to_korean));
+  g_assert_true (g_settings_set_strv (korean, "shortcuts-to-sys", to_system));
+  g_assert_true (g_settings_set_strv (japanese, "shortcuts-to-sys", shared));
+  g_assert_true (g_settings_set_strv (system, "shortcuts-to-lang", shared));
+  g_assert_true (g_settings_set_boolean (chinese, "active-engine", FALSE));
+  g_assert_true (g_settings_set_strv (chinese, "shortcuts-to-lang", inactive));
+  run_doctor (0);
+  assert_no_result ("[note]");
+  assert_problems (0, 0);
+
+  /* With no other language enabled, a key that selects the system keyboard cannot fire. */
+  g_assert_true (g_settings_set_boolean (korean, "active-engine", FALSE));
+  g_assert_true (g_settings_set_boolean (japanese, "active-engine", FALSE));
+  g_assert_true (g_settings_set_strv (system, "shortcuts-to-lang", inactive));
+  run_doctor (0);
+  assert_no_result ("[note]");
+  g_settings_reset (system, "shortcuts-to-lang");
+  g_settings_reset (korean, "active-engine");
+  g_settings_reset (japanese, "active-engine");
+  g_settings_reset (korean, "shortcuts-to-lang");
+  g_settings_reset (korean, "shortcuts-to-sys");
+  g_settings_reset (japanese, "shortcuts-to-sys");
+  g_settings_reset (chinese, "shortcuts-to-lang");
+  g_settings_reset (chinese, "active-engine");
+}
+
+static void
 test_rime_defaults (void)
 {
   g_autofree gchar *defaults = get_path ("system/usr/share/rime-data/default.yaml");
@@ -1422,10 +1576,14 @@ main (int argc, char **argv)
               "<key name='sources' type='a(ss)'><default>[]</default></key></schema>"
               "<schema id='org.cinnamon.desktop.input-sources' path='/cinnamon/'>"
               "<key name='sources' type='a(ss)'><default>[]</default></key></schema>"
-              "<schema id='org.nimfx.engines.nimfx-mozc' path='/mozc/'>"
-              "<key name='active-engine' type='b'><default>true</default></key></schema>"
-              "<schema id='org.nimfx.engines.nimfx-rime' path='/rime/'>"
-              "<key name='active-engine' type='b'><default>true</default></key></schema>"
+              "<schema id='org.nimfx' path='/org/nimfx/'>"
+              "<key name='hotkeys' type='as'><default>['&lt;Shift&gt; space']</default></key>"
+              "<key name='hotkeys-next' type='as'><default>['F8']</default></key></schema>"
+              "<schema id='org.nimfx.engines.nimfx-system-keyboard' path='/system/'>"
+              "<key name='shortcuts-to-lang' type='as'><default>[]</default></key></schema>"
+              ENGINE ("nimfx-libhangul", "Korean")
+              ENGINE ("nimfx-mozc", "Japanese")
+              ENGINE ("nimfx-rime", "Chinese")
               "</schemalist>");
 
   for (guint i = 0; i < G_N_ELEMENTS (dirs); i++)
@@ -1466,6 +1624,9 @@ main (int argc, char **argv)
   g_test_add_func ("/doctor/others/autostart_of_other_desktop", test_autostart_of_other_desktop);
   g_test_add_func ("/doctor/others/programs", test_other_programs);
   g_test_add_func ("/doctor/languages", test_languages);
+  g_test_add_func ("/doctor/shortcuts/conflicts", test_shortcut_conflicts);
+  g_test_add_func ("/doctor/shortcuts/hanja", test_hanja_shortcuts);
+  g_test_add_func ("/doctor/shortcuts/compatible", test_compatible_shortcuts);
   g_test_add_func ("/doctor/rime_defaults", test_rime_defaults);
   g_test_add_func ("/doctor/one_change", test_one_change);
   g_test_add_func ("/doctor/summary", test_summary);

@@ -340,6 +340,54 @@ msgid ""
 msgstr ""
 "두 입력기가 서로 방해할 수 있습니다. 다른 입력기의 패키지를 제거하세요."
 
+#: bin/nimfx-doctor/nimfx-doctor-checks.c:1407
+msgid "Some shortcuts have more than one action."
+msgstr "한 단축키에 여러 동작이 지정돼 있습니다."
+
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:155
+msgid "Space"
+msgstr "스페이스"
+
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:198
+msgid "Last two languages (priority)"
+msgstr "최근 두 언어 (우선)"
+
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:201
+msgid "Next language"
+msgstr "다음 언어 전환"
+
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:218
+msgid "Language shortcut takes priority"
+msgstr "언어별 전환 우선"
+
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:157
+msgid "Hanja"
+msgstr "한자"
+
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:201
+msgid "Next language (priority)"
+msgstr "다음 언어 전환 (우선)"
+
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:213
+msgid "System"
+msgstr "시스템"
+
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:221
+msgid "Hanja conversion"
+msgstr "한자 변환"
+
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:224
+msgid "Last two languages take priority in Korean"
+msgstr "한국어 입력 중에는 최근 두 언어 전환 우선"
+
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:225
+msgid "Next language takes priority in Korean"
+msgstr "한국어 입력 중에는 다음 언어 전환 우선"
+
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:287
+msgid "To change a shortcut, open Keyboard in Nimfx Settings."
+msgstr "입력기 설정의 ‘키보드’에서 단축키를 바꿀 수 있습니다."
+
 #: bin/nimfx-doctor/nimfx-doctor-checks.c:1057
 msgid "Japanese input needs the program mozc_emacs_helper."
 msgstr "일본어를 입력하려면 mozc_emacs_helper 프로그램이 필요합니다."
@@ -465,6 +513,7 @@ msgstr "기본값"
 msgid "Language shortcuts"
 msgstr "언어별 전환 키"
 
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:198
 #: bin/nimfx-settings/nimfx-settings.c:1179
 msgid "Last two languages"
 msgstr "최근 두 언어 전환"
@@ -485,15 +534,18 @@ msgstr "이 언어로 전환"
 msgid "Return to system keyboard"
 msgstr "시스템 키보드로 전환"
 
-#: bin/nimfx-settings/nimfx-settings-helpers.h:256
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:156
+#: bin/nimfx-settings/nimfx-settings-helpers.h:174
 msgid "Hangul"
 msgstr "한/영"
 
-#: bin/nimfx-settings/nimfx-settings-helpers.h:258
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:159
+#: bin/nimfx-settings/nimfx-settings-helpers.h:176
 msgid "Left Shift"
 msgstr "왼쪽 Shift"
 
-#: bin/nimfx-settings/nimfx-settings-helpers.h:259
+#: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:160
+#: bin/nimfx-settings/nimfx-settings-helpers.h:177
 msgid "Right Shift"
 msgstr "오른쪽 Shift"
 

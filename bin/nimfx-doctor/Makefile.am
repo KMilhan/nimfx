@@ -19,6 +19,7 @@ libnimfx_doctor_la_SOURCES = \
 	nimfx-doctor-checks.c \
 	nimfx-doctor-checks.h \
 	nimfx-doctor-helpers.h \
+	nimfx-doctor-shortcuts.c \
 	nimfx-login.c \
 	nimfx-login.h
 

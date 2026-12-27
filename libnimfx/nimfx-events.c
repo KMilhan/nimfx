@@ -20,6 +20,7 @@
  */
 
 #include "nimfx-events.h"
+#include "nimfx-shortcuts-private.h"
 
 /**
  * SECTION:nimfx-events
@@ -90,23 +91,6 @@ nimfx_event_keycode_to_qwerty_keyval (const NimfxEvent *event)
   return keyval;
 }
 
-/* Programs and compositors name the modifier of the same key in different ways.
- * For the Super key, X11 says Mod4, GTK 4 says Super and GTK 3 says both. Locked
- * keys such as Num Lock (Mod2) do not count. */
-static guint
-get_shortcut_modifiers (guint state)
-{
-  guint modifiers = state & (NIMFX_SHIFT_MASK | NIMFX_CONTROL_MASK | NIMFX_MOD1_MASK |
-                             NIMFX_MOD3_MASK  | NIMFX_MOD4_MASK    | NIMFX_MOD5_MASK);
-
-  if (state & (NIMFX_SUPER_MASK | NIMFX_HYPER_MASK))
-    modifiers |= NIMFX_MOD4_MASK;
-  if (state & NIMFX_META_MASK)
-    modifiers |= NIMFX_MOD1_MASK;
-
-  return modifiers;
-}
-
 /**
  * nimfx_event_matches:
  * @event: a #NimfxEvent
@@ -122,12 +106,12 @@ nimfx_event_matches (const NimfxEvent *event,
 {
   g_debug (G_STRLOC ": %s: event->key.state: %d", G_STRFUNC, event->key.state);
 
-  guint modifiers = get_shortcut_modifiers (event->key.state);
+  guint modifiers = nimfx_shortcut_modifiers (event->key.state);
 
   for (gint i = 0; keys[i] != NULL; i++)
   {
     if (event->key.keyval == keys[i]->keyval &&
-        modifiers == get_shortcut_modifiers (keys[i]->state))
+        modifiers == nimfx_shortcut_modifiers (keys[i]->state))
       return TRUE;
   }
 
