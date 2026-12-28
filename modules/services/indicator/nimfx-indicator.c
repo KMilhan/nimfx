@@ -209,7 +209,7 @@ nimfx_indicator_set_icon (NimfxIndicator *indicator,
                           const gchar    *icon_name)
 {
   const gchar *effective = (icon_name != NULL && icon_name[0] != '\0')
-                             ? icon_name : "nimfx-focus-out";
+                             ? icon_name : "input-keyboard";
 
   if (g_strcmp0 (indicator->icon_name, effective) == 0)
     return;
@@ -455,7 +455,7 @@ sni_handle_get_property (G_GNUC_UNUSED GDBusConnection *connection,
   if (g_strcmp0 (property_name, "WindowId") == 0)
     return g_variant_new_uint32 (0);
   if (g_strcmp0 (property_name, "IconName") == 0)
-    return g_variant_new_string (indicator->icon_name ? indicator->icon_name : "nimfx-focus-out");
+    return g_variant_new_string (indicator->icon_name);
   if (g_strcmp0 (property_name, "OverlayIconName") == 0 ||
       g_strcmp0 (property_name, "AttentionIconName") == 0 ||
       g_strcmp0 (property_name, "AttentionMovieName") == 0)
@@ -956,7 +956,7 @@ nimfx_indicator_init (NimfxIndicator *indicator)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  indicator->icon_name = g_strdup ("nimfx-focus-out");
+  nimfx_indicator_set_icon (indicator, NULL);
 }
 
 static void

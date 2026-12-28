@@ -331,7 +331,7 @@ nimfx_service_ic_focus_out (NimfxServiceIC *ic)
 
   /* The tray can still change the language of this context. */
   if (ic->priv->server && ic->priv->server->priv->last_focused_ic == ic)
-    nimfx_server_engine_changed (ic->priv->server, NULL, "nimfx-focus-out");
+    nimfx_server_engine_changed (ic->priv->server, NULL, "input-keyboard");
 }
 
 /* Returns the engine of this context for a language, or NULL if the server has
@@ -970,7 +970,7 @@ nimfx_service_ic_dispose (GObject *object)
   if (ic->priv->server)
   {
     if (has_focus (ic))
-      nimfx_server_engine_changed (ic->priv->server, NULL, "nimfx-focus-out");
+      nimfx_server_engine_changed (ic->priv->server, NULL, "input-keyboard");
     g_ptr_array_remove_fast (ic->priv->server->priv->ics, ic);
   }
   g_clear_weak_pointer (&ic->priv->server);

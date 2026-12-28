@@ -2,8 +2,6 @@ icon_themedir = $(datadir)/icons/hicolor
 
 status_scalable_icondir   = $(icon_themedir)/scalable/status/
 status_scalable_icon_DATA = \
-	scalable/nimfx-logo.svg \
-	scalable/nimfx-focus-out.svg \
 	scalable/nimfx-system-keyboard.svg \
 	scalable/nimfx-libhangul.svg \
 	scalable/nimfx-mozc.svg \

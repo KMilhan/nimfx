@@ -177,9 +177,12 @@ typedef struct
 static void
 on_engine_changed (G_GNUC_UNUSED NimfxServer *server,
                    const gchar               *engine_id,
-                   G_GNUC_UNUSED const gchar *icon_name,
+                   const gchar               *icon_name,
                    GString                   *tray)
 {
+  if (engine_id == NULL)
+    g_assert_cmpstr (icon_name, ==, "input-keyboard");
+
   g_string_append_printf (tray, "%s ", engine_id ? engine_id : "none");
 }
 

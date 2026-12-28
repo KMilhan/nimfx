@@ -2,6 +2,6 @@
 Type=Application
 Name=Nimfx Settings
 Exec=nimfx-settings-wrapper
-Icon=nimfx-logo
+Icon=input-keyboard
 Terminal=false
 Categories=Settings;

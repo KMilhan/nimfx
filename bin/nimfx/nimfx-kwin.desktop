@@ -4,6 +4,6 @@ X-KDE-Wayland-VirtualKeyboard=true
 Type=Application
 Name=Nimfx
 Exec=nimfx --no-daemon
-Icon=nimfx-logo
+Icon=input-keyboard
 Terminal=false
 NoDisplay=true
