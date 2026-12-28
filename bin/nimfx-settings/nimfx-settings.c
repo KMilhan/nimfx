@@ -36,13 +36,6 @@
 /* Minimum width to prevent sidebar from collapsing on some GTK themes */
 #define SIDEBAR_MIN_WIDTH  180
 
-#define NIMFX_TYPE_SETTINGS             (nimfx_settings_get_type ())
-#define NIMFX_SETTINGS(obj)             (G_TYPE_CHECK_INSTANCE_CAST ((obj), NIMFX_TYPE_SETTINGS, NimfxSettings))
-#define NIMFX_SETTINGS_CLASS(klass)     (G_TYPE_CHECK_CLASS_CAST ((klass), NIMFX_TYPE_SETTINGS, NimfxSettingsClass))
-#define NIMFX_IS_SETTINGS(obj)          (G_TYPE_CHECK_INSTANCE_TYPE ((obj), NIMFX_TYPE_SETTINGS))
-#define NIMFX_IS_SETTINGS_CLASS(klass)  (G_TYPE_CHECK_CLASS_TYPE ((klass), NIMFX_TYPE_SETTINGS))
-#define NIMFX_SETTINGS_GET_CLASS(obj)   (G_TYPE_INSTANCE_GET_CLASS ((obj), NIMFX_TYPE_SETTINGS, NimfxSettingsClass))
-
 static inline void
 nimfx_box_append_expand (GtkBox    *box,
                          GtkWidget *child,
@@ -80,24 +73,6 @@ typedef struct _NimfxXkb
   GSList    *expanders;
 } NimfxXkb;
 
-typedef struct _NimfxSettings      NimfxSettings;
-typedef struct _NimfxSettingsClass NimfxSettingsClass;
-
-struct _NimfxSettings
-{
-  GObject parent_instance;
-
-  GApplication *app;
-  gboolean      show_about_on_activate;
-};
-
-struct _NimfxSettingsClass
-{
-  GObjectClass parent_class;
-};
-
-GType nimfx_settings_get_type (void) G_GNUC_CONST;
-
 typedef struct _NimfxSettingsPage
 {
   GSettings *gsettings;
@@ -114,9 +89,6 @@ typedef struct _NimfxSettingsPageKey
 } NimfxSettingsPageKey;
 
 static GtkWidget *nimfx_settings_window = NULL;
-static GtkWidget *nimfx_about_window = NULL;
-
-G_DEFINE_TYPE (NimfxSettings, nimfx_settings, G_TYPE_OBJECT);
 
 static void
 on_dropdown_selected (GtkDropDown              *dropdown,
@@ -796,18 +768,7 @@ static void
 on_destroy (GtkWidget *widget, GApplication *app)
 {
   if (nimfx_settings_window == widget)
-  {
-    g_object_remove_weak_pointer (G_OBJECT (widget),
-                                  (gpointer *) &nimfx_settings_window);
-    nimfx_settings_window = NULL;
-  }
-
-  if (nimfx_about_window == widget)
-  {
-    g_object_remove_weak_pointer (G_OBJECT (widget),
-                                  (gpointer *) &nimfx_about_window);
-    nimfx_about_window = NULL;
-  }
+    g_clear_weak_pointer (&nimfx_settings_window);
 
   g_application_release (app);
 }
@@ -1363,52 +1324,8 @@ nimfx_settings_build_clients_page (void)
   return make_scrollable (page);
 }
 
-static void
-nimfx_settings_show_about (NimfxSettings *nsettings)
-{
-  g_application_hold (nsettings->app);
-
-  if (nimfx_about_window != NULL)
-  {
-    gtk_window_present (GTK_WINDOW (nimfx_about_window));
-    g_application_release (nsettings->app);
-    return;
-  }
-
-  const gchar *artists[]     = { _("Hodong Kim <cogniti@gmail.com>"), NULL };
-  const gchar *authors[]     = { _("Hodong Kim <cogniti@gmail.com>"), NULL };
-  const gchar *documenters[] = { _("Hodong Kim <cogniti@gmail.com>"),
-                                 _("Bumsik Kim <k.bumsik@gmail.com>"), NULL };
-
-  nimfx_about_window = gtk_about_dialog_new ();
-  g_object_add_weak_pointer (G_OBJECT (nimfx_about_window),
-                             (gpointer *) &nimfx_about_window);
-  if (nimfx_settings_window != NULL)
-    gtk_window_set_transient_for (GTK_WINDOW (nimfx_about_window),
-                                  GTK_WINDOW (nimfx_settings_window));
-
-  g_object_set (nimfx_about_window,
-    "artists",            artists,
-    "authors",            authors,
-    "comments",           _("Nimfx is an input method framework"),
-    "copyright",          _("Copyright (c) 2015-2019 Hodong Kim\n2019-2026 HamoniKR"),
-    "documenters",        documenters,
-    "license-type",       GTK_LICENSE_LGPL_3_0,
-    "logo-icon-name",     "nimfx-logo",
-    "program-name",       _("Nimfx"),
-    "translator-credits", _("Hodong Kim, Max Neupert"),
-    "version",            VERSION,
-    "website",            "https://github.com/KMilhan/nimfx",
-    "website-label",      _("Website"),
-    NULL);
-
-  g_signal_connect (nimfx_about_window, "destroy",
-                    G_CALLBACK (on_destroy), nsettings->app);
-  gtk_window_present (GTK_WINDOW (nimfx_about_window));
-}
-
 static GtkWidget *
-nimfx_settings_build_main_window (NimfxSettings *nsettings)
+nimfx_settings_build_main_window (GApplication *app)
 {
   GtkWidget *window = gtk_window_new ();
   GtkWidget *sidebar;
@@ -1446,7 +1363,7 @@ nimfx_settings_build_main_window (NimfxSettings *nsettings)
   gtk_widget_set_vexpand (stack, TRUE);
   gtk_window_set_child (GTK_WINDOW (window), container);
 
-  g_signal_connect (window, "destroy", G_CALLBACK (on_destroy), nsettings->app);
+  g_signal_connect (window, "destroy", G_CALLBACK (on_destroy), app);
 
   return window;
 }
@@ -1461,9 +1378,8 @@ nimfx_settings_open_help_gtk4 (G_GNUC_UNUSED GtkWidget *widget,
 }
 
 static void
-nimfx_settings_accel_init (G_GNUC_UNUSED NimfxSettings *nsettings)
+nimfx_settings_accel_init (GtkWindow *window)
 {
-  GtkWindow          *window = GTK_WINDOW (nimfx_settings_window);
   GtkEventController *controller = gtk_shortcut_controller_new ();
   GtkShortcutTrigger *trigger = gtk_keyval_trigger_new (GDK_KEY_F1, 0);
   GtkShortcutAction  *action = gtk_callback_action_new (nimfx_settings_open_help_gtk4,
@@ -1475,118 +1391,16 @@ nimfx_settings_accel_init (G_GNUC_UNUSED NimfxSettings *nsettings)
 }
 
 static void
-on_action_about (G_GNUC_UNUSED GSimpleAction *action,
-                 G_GNUC_UNUSED GVariant      *parameter,
-                 gpointer                     user_data)
+on_activate (GApplication *app, G_GNUC_UNUSED gpointer user_data)
 {
-  nimfx_settings_show_about (NIMFX_SETTINGS (user_data));
-}
-
-static gint
-on_handle_local_options (GApplication *app,
-                         GVariantDict *options,
-                         gpointer      user_data)
-{
-  NimfxSettings *nsettings = NIMFX_SETTINGS (user_data);
-
-  if (g_variant_dict_contains (options, "about"))
+  if (nimfx_settings_window == NULL)
   {
-    g_autoptr(GError) error = NULL;
-    if (!g_application_register (app, NULL, &error))
-    {
-      g_warning ("Failed to register application: %s",
-                 error ? error->message : "unknown");
-      return 1;
-    }
-
-    if (g_application_get_is_remote (app))
-    {
-      g_action_group_activate_action (G_ACTION_GROUP (app), "about", NULL);
-      return 0;
-    }
-
-    nsettings->show_about_on_activate = TRUE;
+    g_application_hold (app);
+    g_set_weak_pointer (&nimfx_settings_window, nimfx_settings_build_main_window (app));
+    nimfx_settings_accel_init (GTK_WINDOW (nimfx_settings_window));
   }
 
-  return -1;
-}
-
-static void
-on_activate (GApplication *app, NimfxSettings *nsettings)
-{
-  if (nsettings->show_about_on_activate)
-  {
-    nsettings->show_about_on_activate = FALSE;
-    nimfx_settings_show_about (nsettings);
-    return;
-  }
-
-  g_application_hold (app);
-
-  if (nimfx_settings_window != NULL)
-  {
-    gtk_window_present (GTK_WINDOW (nimfx_settings_window));
-    g_application_release (app);
-    return;
-  }
-
-  nimfx_settings_window = nimfx_settings_build_main_window (nsettings);
-  g_object_add_weak_pointer (G_OBJECT (nimfx_settings_window),
-                             (gpointer *) &nimfx_settings_window);
-  nimfx_settings_accel_init (nsettings);
   gtk_window_present (GTK_WINDOW (nimfx_settings_window));
-}
-
-static int
-nimfx_settings_run (NimfxSettings  *nsettings,
-                    int             argc,
-                    char          **argv)
-{
-  return g_application_run (G_APPLICATION (nsettings->app), argc, argv);
-}
-
-static NimfxSettings *
-nimfx_settings_new (void)
-{
-  return g_object_new (NIMFX_TYPE_SETTINGS, NULL);
-}
-
-static void
-nimfx_settings_init (NimfxSettings *nsettings)
-{
-  static const GOptionEntry cli_options[] = {
-    { "about", 0, 0, G_OPTION_ARG_NONE, NULL, N_("Show about dialog"), NULL },
-    { NULL }
-  };
-  static const GActionEntry app_actions[] = {
-    { "about", on_action_about, NULL, NULL, NULL, { 0 } }
-  };
-
-  nsettings->app = g_application_new ("org.nimfx.settings", G_APPLICATION_FLAGS_NONE);
-  g_application_add_main_option_entries (nsettings->app, cli_options);
-  g_action_map_add_action_entries (G_ACTION_MAP (nsettings->app),
-                                   app_actions, G_N_ELEMENTS (app_actions),
-                                   nsettings);
-  g_signal_connect (nsettings->app, "handle-local-options",
-                    G_CALLBACK (on_handle_local_options), nsettings);
-  g_signal_connect (nsettings->app, "activate",
-                    G_CALLBACK (on_activate), nsettings);
-}
-
-static void
-nimfx_settings_finalize (GObject *object)
-{
-  g_object_unref (NIMFX_SETTINGS (object)->app);
-
-  G_OBJECT_CLASS (nimfx_settings_parent_class)->finalize (object);
-}
-
-static void
-nimfx_settings_class_init (NimfxSettingsClass *klass)
-{
-  GObjectClass *object_class = G_OBJECT_CLASS (klass);
-
-  object_class->finalize = nimfx_settings_finalize;
 }
 
 /**
@@ -1601,7 +1415,6 @@ nimfx_settings_class_init (NimfxSettingsClass *klass)
  * @synopsis: nimfx-settings [*OPTIONS*...]
  * @see_also: nimfx(1)
  * @-h, --help: Show help messages
- * @--about: Show about dialog
  * @--help-all: Show all options
  * @--help-gapplication: Show GApplication options
  * @--gapplication-service: Enter GApplication service mode. Currently this
@@ -1614,9 +1427,6 @@ nimfx_settings_class_init (NimfxSettingsClass *klass)
 int
 main (int argc, char **argv)
 {
-  NimfxSettings *nsettings;
-  int            status;
-
   const gchar *display_name = g_getenv ("DISPLAY");
   const gchar *wayland_display = g_getenv ("WAYLAND_DISPLAY");
 
@@ -1646,10 +1456,8 @@ main (int argc, char **argv)
 
   gtk_init ();
 
-  nsettings = nimfx_settings_new ();
-  status = nimfx_settings_run (nsettings, argc, argv);
+  g_autoptr(GApplication) app = g_application_new ("org.nimfx.settings", G_APPLICATION_FLAGS_NONE);
+  g_signal_connect (app, "activate", G_CALLBACK (on_activate), NULL);
 
-  g_object_unref (nsettings);
-
-  return status;
+  return g_application_run (app, argc, argv);
 }

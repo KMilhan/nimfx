@@ -202,10 +202,6 @@ nimfx_indicator_activate_action (const gchar *action,
   {
     g_spawn_command_line_async ("nimfx-settings-wrapper", NULL);
   }
-  else if (g_strcmp0 (action, "indicator.about") == 0)
-  {
-    g_spawn_command_line_async ("nimfx-settings-wrapper --about", NULL);
-  }
 }
 
 static void
@@ -351,9 +347,7 @@ nimfx_indicator_rebuild_menu_tree (NimfxIndicator *indicator)
   GMenu     *section1;
   GMenu     *section2;
   GMenuItem *settings_menu;
-  GMenuItem *about_menu;
   GIcon     *settings_icon;
-  GIcon     *about_icon;
 
   g_clear_object (&indicator->menu);
   indicator->menu = g_menu_new ();
@@ -362,14 +356,10 @@ nimfx_indicator_rebuild_menu_tree (NimfxIndicator *indicator)
   section2 = g_menu_new ();
 
   settings_menu = g_menu_item_new (_("Settings"), "indicator.settings");
-  about_menu    = g_menu_item_new (_("About"),    "indicator.about");
   settings_icon = g_themed_icon_new ("preferences-system");
-  about_icon    = g_themed_icon_new ("help-about");
 
   g_menu_item_set_icon (settings_menu, settings_icon);
-  g_menu_item_set_icon (about_menu, about_icon);
   g_menu_append_item (section2, settings_menu);
-  g_menu_append_item (section2, about_menu);
 
   g_menu_append_section (indicator->menu, NULL, G_MENU_MODEL (section1));
   g_menu_append_section (indicator->menu, NULL, G_MENU_MODEL (section2));
@@ -377,9 +367,7 @@ nimfx_indicator_rebuild_menu_tree (NimfxIndicator *indicator)
   g_object_unref (section1);
   g_object_unref (section2);
   g_object_unref (settings_icon);
-  g_object_unref (about_icon);
   g_object_unref (settings_menu);
-  g_object_unref (about_menu);
 
   g_clear_pointer (&indicator->menu_id_map, g_hash_table_unref);
   g_clear_pointer (&indicator->menu_tree, nimfx_dbus_menu_node_free);

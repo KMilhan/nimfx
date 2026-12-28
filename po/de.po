@@ -31,10 +31,9 @@ msgstr ""
 msgid "Do not daemonize"
 msgstr ""
 
-#: bin/nimfx/nimfx-autostart.desktop.in:3
-#: bin/nimfx-settings/nimfx-settings.c:1406 modules/clients/gtk/im-nimfx.c:779
-#: modules/services/indicator/nimfx-indicator.c:464
-#: modules/services/indicator/nimfx-indicator.c:480
+#: bin/nimfx/nimfx-autostart.desktop.in:3 modules/clients/gtk/im-nimfx.c:804
+#: modules/services/indicator/nimfx-indicator.c:452
+#: modules/services/indicator/nimfx-indicator.c:468
 msgid "Nimfx"
 msgstr ""
 
@@ -463,61 +462,61 @@ msgctxt "result"
 msgid "problem"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:518
+#: bin/nimfx-settings/nimfx-settings.c:424
 #, c-format
 msgid "Please report a bug. (keyval: %d)"
 msgstr "Bitte melden Sie einen Fehler (keyval: %d)"
 
-#: bin/nimfx-settings/nimfx-settings.c:602
+#: bin/nimfx-settings/nimfx-settings.c:522
 msgid "Press key combination"
 msgstr "Tastenkombination drücken"
 
-#: bin/nimfx-settings/nimfx-settings.c:612
+#: bin/nimfx-settings/nimfx-settings.c:532
 msgid "_Cancel"
 msgstr "Abbrechen (_C)"
 
-#: bin/nimfx-settings/nimfx-settings.c:613
+#: bin/nimfx-settings/nimfx-settings.c:533
 msgid "_OK"
 msgstr "Bestätigen (_O)"
 
-#: bin/nimfx-settings/nimfx-settings.c:628
+#: bin/nimfx-settings/nimfx-settings.c:548
 msgid "Click here and then press key combination"
 msgstr "Hier klicken und dann Tastenkombination drücken"
 
-#: bin/nimfx-settings/nimfx-settings.c:681
+#: bin/nimfx-settings/nimfx-settings.c:601
 msgid "Add"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:683
+#: bin/nimfx-settings/nimfx-settings.c:603
 msgid "Remove"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1052
+#: bin/nimfx-settings/nimfx-settings.c:940
 msgid "Default"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1053
+#: bin/nimfx-settings/nimfx-settings.c:1014
 msgid "Language shortcuts"
 msgstr "Tastenkürzel für Sprachen"
 
 #: bin/nimfx-doctor/nimfx-doctor-shortcuts.c:198
-#: bin/nimfx-settings/nimfx-settings.c:1179
+#: bin/nimfx-settings/nimfx-settings.c:1140
 msgid "Last two languages"
 msgstr "Letzte zwei Sprachen"
 
-#: bin/nimfx-settings/nimfx-settings.c:1179
+#: bin/nimfx-settings/nimfx-settings.c:1140
 msgid "Language shortcut"
 msgstr "Sprachwechsel"
 
-#: bin/nimfx-settings/nimfx-settings.c:1236
+#: bin/nimfx-settings/nimfx-settings.c:1197
 msgid "Language"
 msgstr "Sprache"
 
-#: bin/nimfx-settings/nimfx-settings.c:1236
+#: bin/nimfx-settings/nimfx-settings.c:1197
 msgid "Switch to language"
 msgstr "Zur Sprache wechseln"
 
-#: bin/nimfx-settings/nimfx-settings.c:1236
+#: bin/nimfx-settings/nimfx-settings.c:1197
 msgid "Return to system keyboard"
 msgstr "Zur Systemtastatur wechseln"
 
@@ -536,94 +535,62 @@ msgstr "Umschalt links"
 msgid "Right Shift"
 msgstr "Umschalt rechts"
 
-#: bin/nimfx-settings/nimfx-settings.c:1136
+#: bin/nimfx-settings/nimfx-settings.c:1017
 msgid "General Settings"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1144
+#: bin/nimfx-settings/nimfx-settings.c:1025
 msgid "Default Engine"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1156
+#: bin/nimfx-settings/nimfx-settings.c:1037
 msgid "XKB Options"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1207
+#: bin/nimfx-settings/nimfx-settings.c:1067
 msgid "Engine Settings"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1215
+#: bin/nimfx-settings/nimfx-settings.c:1075
 msgid "_Close"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1282
-#: bin/nimfx-settings/nimfx-settings.c:1443
+#: bin/nimfx-settings/nimfx-settings.c:1245
+#: bin/nimfx-settings/nimfx-settings.c:1352
 msgid "Language Engines"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1325
+#: bin/nimfx-settings/nimfx-settings.c:1094
 msgid "Settings..."
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1352
+#: bin/nimfx-settings/nimfx-settings.c:1305
 msgid "GTK+"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1353
+#: bin/nimfx-settings/nimfx-settings.c:1306
 msgid "Qt5"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1354
+#: bin/nimfx-settings/nimfx-settings.c:1307
 msgid "Qt6"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1386
-#: bin/nimfx-settings/nimfx-settings.c:1387
-#: bin/nimfx-settings/nimfx-settings.c:1388
-msgid "Hodong Kim <cogniti@gmail.com>"
-msgstr ""
-
-#: bin/nimfx-settings/nimfx-settings.c:1389
-msgid "Bumsik Kim <k.bumsik@gmail.com>"
-msgstr ""
-
-#: bin/nimfx-settings/nimfx-settings.c:1401
-msgid "Nimfx is an input method framework"
-msgstr "Nimfx ist eine Texteingabemethode"
-
-#: bin/nimfx-settings/nimfx-settings.c:1402
-msgid ""
-"Copyright (c) 2015-2019 Hodong Kim\n"
-"2019-2026 HamoniKR"
-msgstr ""
-
-#: bin/nimfx-settings/nimfx-settings.c:1407
-msgid "Hodong Kim, Max Neupert"
-msgstr ""
-
-#: bin/nimfx-settings/nimfx-settings.c:1410
-msgid "Website"
-msgstr ""
-
-#: bin/nimfx-settings/nimfx-settings.c:1427
+#: bin/nimfx-settings/nimfx-settings.c:1336
 #: bin/nimfx-settings/nimfx-settings.desktop.in:3
 msgid "Nimfx Settings"
 msgstr "Nimfx Einstellungen"
 
-#: bin/nimfx-settings/nimfx-settings.c:1440
+#: bin/nimfx-settings/nimfx-settings.c:1349
 msgid "Status"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1441
+#: bin/nimfx-settings/nimfx-settings.c:1350
 msgid "Keyboard"
 msgstr ""
 
-#: bin/nimfx-settings/nimfx-settings.c:1442
+#: bin/nimfx-settings/nimfx-settings.c:1351
 msgid "Clients"
-msgstr ""
-
-#: bin/nimfx-settings/nimfx-settings.c:1566
-msgid "Show about dialog"
 msgstr ""
 
 #: bin/nimfx-settings/nimfx-settings-status.c:127
@@ -668,13 +635,9 @@ msgstr ""
 msgid "Rime"
 msgstr ""
 
-#: modules/services/indicator/nimfx-indicator.c:364
+#: modules/services/indicator/nimfx-indicator.c:358
 msgid "Settings"
 msgstr "Einstellungen"
-
-#: modules/services/indicator/nimfx-indicator.c:365
-msgid "About"
-msgstr "Über"
 
 #: bin/nimfx-settings/org.nimfx.settings.gschema.xml:7
 #: bin/nimfx-settings/org.nimfx.settings.gschema.xml:8
