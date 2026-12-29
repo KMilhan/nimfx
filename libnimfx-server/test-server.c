@@ -1015,7 +1015,7 @@ static void
 test_shortcut_release_swallowed_after_modifier_up (Fixture                    *f,
                                                    G_GNUC_UNUSED gconstpointer data)
 {
-  NimfxTestIC    *test    = new_program (SYSTEM);
+  NimfxTestIC    *test    = new_program (KOREAN);
   NimfxServiceIC *ic      = NIMFX_SERVICE_IC (test);
   NimfxEvent      ev      = { 0 };
   gboolean        handled = FALSE;
@@ -1030,7 +1030,7 @@ test_shortcut_release_swallowed_after_modifier_up (Fixture                    *f
   ev.key.hardware_keycode = 65;
   nimfx_service_ic_filter_event (ic, &ev, record_event_handled, &handled);
   g_assert_true (handled);
-  assert_language (test, KOREAN);
+  assert_language (test, SYSTEM);
 
   ev.key.type             = NIMFX_EVENT_KEY_RELEASE;
   ev.key.state            = 0;
