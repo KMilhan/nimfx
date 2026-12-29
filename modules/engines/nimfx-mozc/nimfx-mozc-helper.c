@@ -312,7 +312,7 @@ helper_send (NimfxMozcHelper *helper,
   va_start (args, format);
   g_string_append_vprintf (line, format, args);
   va_end (args);
-  g_string_append (line, ")\n");
+  g_string_append_printf (line, ")\n");
 
   /* Only one command is in flight at a time, so a small line fits into the pipe
    * without blocking. If the write fails, arm an immediate timer so callbacks
