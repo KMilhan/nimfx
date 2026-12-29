@@ -145,7 +145,7 @@ static void
 test_sexp_malformed (void)
 {
   const gchar *inputs[] = {
-    "", "(", ")", "((a . 1)", "(a . )", "(a . 1 2)", "(\"open)", "(a) b",
+    "", "(", ")", "((a . 1)", "(a . )", "(. a)", "(a . 1 2)", "(\"open)", "(a) b",
     /* A character that lacks its end */
     "((value . \"\xe6\x97\"))"
   };
@@ -215,6 +215,19 @@ test_key_tokens (void)
   assert_tokens (NIMFX_KEY_Page_Down, 0, "pagedown");
   assert_tokens (NIMFX_KEY_F7, 0, "f7");
   assert_tokens (NIMFX_KEY_ISO_Left_Tab, NIMFX_SHIFT_MASK, "shift tab");
+  assert_tokens (0xff23, 0, "henkan");
+  assert_tokens (0xff22, 0, "muhenkan");
+  assert_tokens (0xff25, 0, "hiragana");
+  assert_tokens (0xff26, 0, "katakana");
+  assert_tokens (0xff27, 0, "hiragana");
+  assert_tokens (0xff27, NIMFX_SHIFT_MASK, "katakana");
+  assert_tokens (0xff30, 0, "eisu");
+  assert_tokens (NIMFX_KEY_KP_0, 0, "numpad0");
+  assert_tokens (NIMFX_KEY_KP_9, 0, "numpad9");
+  assert_tokens (NIMFX_KEY_KP_Add, 0, "add");
+  assert_tokens (NIMFX_KEY_KP_Left, 0, "left");
+  assert_tokens (0xff95, 0, "home");
+  assert_tokens (0xff9c, 0, "end");
 
   assert_tokens (NIMFX_KEY_Shift_L, 0, NULL);
   assert_tokens (NIMFX_KEY_a, NIMFX_MOD4_MASK, NULL);
@@ -455,6 +468,30 @@ test_helper_restarts_after_exit (void)
 
   set_mode ("");
   assert_key_works (session, "a");
+
+  nimfx_mozc_session_free (session);
+  nimfx_mozc_helper_free (helper);
+}
+
+/* Repeated exits before answering any key must escalate to FAILED backoff. */
+static void
+test_helper_repeated_exits_back_off (void)
+{
+  set_mode ("exit");
+
+  NimfxMozcHelper  *helper  = nimfx_mozc_helper_new (FAKE_HELPER, KEY_MS, START_MS, LONG);
+  NimfxMozcSession *session = nimfx_mozc_session_new (helper);
+
+  expect_warning ("*process exited*");
+  assert_key_fails (session, NIMFX_MOZC_HELPER_ERROR_LOST);
+  g_test_assert_expected_messages ();
+
+  expect_warning ("*process exited*");
+  assert_key_fails (session, NIMFX_MOZC_HELPER_ERROR_FAILED);
+  g_test_assert_expected_messages ();
+
+  /* Now in backoff: immediately refused without spawning another helper. */
+  assert_key_is_refused (session, NIMFX_MOZC_HELPER_ERROR_FAILED);
 
   nimfx_mozc_session_free (session);
   nimfx_mozc_helper_free (helper);
@@ -773,6 +810,30 @@ test_engine_candidates (Fixture                    *fixture,
   nimfx_service_ic_go_to_page (ic, 2);
   nimfx_test_ic_type (program, "c");
   nimfx_test_ic_assert_log (program, "start preedit(c,1)");
+  /* Large unsigned page clamps to last page instead of wrapping negative. */
+  nimfx_test_ic_type (program, " ");
+  nimfx_service_ic_go_to_page (ic, G_MAXUINT);
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_space, 0));
+  g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, 3);
+  nimfx_test_ic_reset (program);
+}
+
+static void
+test_engine_candidates_asdf_and_no_shortcuts (Fixture                    *fixture,
+                                              G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC     *program    = fixture->one;
+  NimfxServiceIC  *ic         = NIMFX_SERVICE_IC (program);
+  NimfxCandidates *candidates = get_candidates (program);
+
+  nimfx_test_ic_type (program, "a  ");
+  g_assert_cmpuint (nimfx_candidates_get_length (candidates), ==, 9);
+  g_string_truncate (program->log, 0);
+  /* Double-click must only select once. */
+  nimfx_service_ic_select_candidate (ic, 2);
+  nimfx_service_ic_select_candidate (ic, 2);
+  nimfx_test_ic_type (program, "b");
+  nimfx_test_ic_assert_log (program, "commit(a2) preedit(,0) end start preedit(b,1)");
 }
 
 static void
@@ -884,6 +945,7 @@ main (int argc, char **argv)
   g_test_add_func ("/mozc/helper/failures", test_helper_failures);
   g_test_add_func ("/mozc/helper/cancel-after-exit", test_helper_cancel_after_exit);
   g_test_add_func ("/mozc/helper/restarts-after-exit", test_helper_restarts_after_exit);
+  g_test_add_func ("/mozc/helper/repeated-exits-back-off", test_helper_repeated_exits_back_off);
   g_test_add_func ("/mozc/helper/exits-while-idle", test_helper_exits_while_idle);
   g_test_add_func ("/mozc/helper/hangs", test_helper_hangs);
   g_test_add_func ("/mozc/helper/key-deadline", test_helper_key_deadline);
@@ -897,6 +959,8 @@ main (int argc, char **argv)
   ADD_ENGINE_TEST ("composes", "", test_engine_composes);
   ADD_ENGINE_TEST ("resets-at-once", "", test_engine_resets_at_once);
   ADD_ENGINE_TEST ("candidates", "", test_engine_candidates);
+  ADD_ENGINE_TEST ("candidates-asdf", "asdf-shortcuts", test_engine_candidates_asdf_and_no_shortcuts);
+  ADD_ENGINE_TEST ("candidates-no-shortcuts", "no-shortcuts", test_engine_candidates_asdf_and_no_shortcuts);
   ADD_ENGINE_TEST ("empty-list", "no-candidates", test_engine_ignores_an_empty_list);
   ADD_ENGINE_TEST ("key-deadline", "slow-session=0.80", test_engine_key_deadline);
   ADD_ENGINE_TEST ("loses-the-helper", "", test_engine_loses_the_helper);

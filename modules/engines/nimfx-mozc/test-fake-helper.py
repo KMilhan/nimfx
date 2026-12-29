@@ -61,9 +61,20 @@ def type_key(session, key):
         return '(consumed . nil)'
     elif key == 'enter':
         result, text, index = text if index is None else f'{text}{index}', '', None
+    elif key == 'down' and index is not None:
+        index = min(N_CANDIDATES - 1, index + 1)
+    elif key == 'up' and index is not None:
+        index = max(0, index - 1)
     elif key.isdigit():
-        index = index // PAGE_SIZE * PAGE_SIZE + int(key) - ord('1')
-        result, text, index = f'{text}{index}', '', None
+        ch = chr(int(key))
+        if mode == 'asdf-shortcuts' and ch in 'asdfghjkl':
+            index = index // PAGE_SIZE * PAGE_SIZE + 'asdfghjkl'.index(ch)
+            result, text, index = f'{text}{index}', '', None
+        elif mode in ('asdf-shortcuts', 'no-shortcuts'):
+            result, text, index = f'{text}{index}{ch}', '', None
+        else:
+            index = index // PAGE_SIZE * PAGE_SIZE + int(key) - ord('1')
+            result, text, index = f'{text}{index}', '', None
     elif key == 'space':
         index = 0 if index is None else index + 1
     elif key in ('pagedown', 'pageup') and index is not None:
@@ -78,10 +89,19 @@ def type_key(session, key):
                    f'(value . "{text}")))))')
     if index is not None:
         first = index // PAGE_SIZE * PAGE_SIZE
-        items = ''.join(f'((index . {i})(value . "{text}{i}")(annotation . ((description . "d{i}"))))'
-                        for i in range(first, min(first + PAGE_SIZE, N_CANDIDATES)))
+        items = []
+        for i in range(first, min(first + PAGE_SIZE, N_CANDIDATES)):
+            slot = i - first
+            if mode == 'no-shortcuts':
+                ann = f'(description . "d{i}")'
+            elif mode == 'asdf-shortcuts':
+                ann = f'(description . "d{i}")(shortcut . "{"asdfghjkl"[slot]}")'
+            else:
+                ann = f'(description . "d{i}")(shortcut . "{slot + 1}")'
+            items.append(f'((index . {i})(value . "{text}{i}")(annotation . ({ann})))')
+        items_str = ''.join(items)
         output += (f'(candidate-window . ((focused-index . {index})(size . {N_CANDIDATES})'
-                   f'(page-size . {PAGE_SIZE})(candidate {items})))')
+                   f'(page-size . {PAGE_SIZE})(candidate {items_str})))')
     return output
 
 

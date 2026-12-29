@@ -21,12 +21,15 @@
 #include "nimfx-mozc-helper.h"
 #include <gio/gio.h>
 #include <gio/gunixinputstream.h>
+#include <gio/gunixoutputstream.h>
 #include <glib-unix.h>
 #include <signal.h>
 #include <string.h>
 
-#define READ_SIZE 4096
-#define TIMER_MS  50
+#define READ_SIZE        4096
+#define TIMER_MS         50
+#define MAX_BUFFER_SIZE  (4 * 1024 * 1024)
+#define MAX_QUICK_EXITS  2
 
 typedef struct
 {
@@ -66,8 +69,12 @@ struct _NimfxMozcHelper
   GSource          *output;
   GString          *buffer;
   GSource          *timer;
-  gboolean          has_started; /* It has answered a key. */
-  gboolean          is_late;     /* A key could not wait for the start. */
+  gboolean              has_started; /* It has answered a key. */
+  gboolean              is_late;     /* A key could not wait for the start. */
+  gboolean              write_failed;
+  NimfxMozcHelperError  write_error_code;
+  gchar                *write_error_message;
+  guint                 consecutive_exits;
 
   Expected          expected;    /* The reply that comes next */
   gint64            deadline;
@@ -103,10 +110,12 @@ helper_stop (NimfxMozcHelper *helper)
   g_clear_object (&helper->process);
   g_string_truncate (helper->buffer, 0);
   g_array_set_size (helper->unused_ids, 0);
-  helper->expected    = EXPECT_NOTHING;
-  helper->new_session = NULL;
-  helper->has_started = FALSE;
-  helper->is_late     = FALSE;
+  helper->expected     = EXPECT_NOTHING;
+  helper->new_session  = NULL;
+  helper->has_started  = FALSE;
+  helper->is_late      = FALSE;
+  helper->write_failed = FALSE;
+  g_clear_pointer (&helper->write_error_message, g_free);
 
   for (guint i = 0; i < helper->sessions->len; i++)
     ((NimfxMozcSession *) g_ptr_array_index (helper->sessions, i))->id = 0;
@@ -162,13 +171,24 @@ helper_drop_keys (NimfxMozcHelper  *helper,
   }
 }
 
-/* A failure that costs time must not repeat with every key, but an exit is cheap
- * to notice. So after LOST the next key starts the helper again. */
+/* A failure that costs time must not repeat with every key, but a single exit
+ * after a working session is cheap to notice. Repeated exits before the helper
+ * answers any key escalate to FAILED so broken binaries enter the backoff. */
 static void
 helper_fail (NimfxMozcHelper     *helper,
              NimfxMozcHelperError code,
              const gchar         *reason)
 {
+  gboolean had_started = helper->has_started;
+
+  if (code == NIMFX_MOZC_HELPER_ERROR_LOST)
+  {
+    if (had_started)
+      helper->consecutive_exits = 0;
+    else if (++helper->consecutive_exits >= MAX_QUICK_EXITS)
+      code = NIMFX_MOZC_HELPER_ERROR_FAILED;
+  }
+
   g_autoptr(GError) error = g_error_new_literal (NIMFX_MOZC_HELPER_ERROR, code, reason);
 
   g_warning ("nimfx-mozc: %s: %s", helper->program, reason);
@@ -238,17 +258,25 @@ static gboolean
 on_timer (gpointer user_data)
 {
   NimfxMozcHelper *helper = user_data;
+  GSource         *self   = helper->timer;
 
   /* mozc_server inherits the pipe of the helper. While the server runs, the end
    * of the helper does not close the pipe. */
-  if (helper_has_exited (helper))
+  if (helper->write_failed)
+  {
+    NimfxMozcHelperError code    = helper->write_error_code;
+    g_autofree gchar    *message = g_steal_pointer (&helper->write_error_message);
+
+    helper_fail (helper, code, message ? message : "write to helper failed");
+  }
+  else if (helper_has_exited (helper))
     helper_fail (helper, NIMFX_MOZC_HELPER_ERROR_LOST, "the process exited");
   else if (g_get_monotonic_time () >= helper->deadline)
     helper_fail (helper, NIMFX_MOZC_HELPER_ERROR_FAILED, "timed out waiting for a reply");
   else
     helper_expire_keys (helper);
 
-  return G_SOURCE_CONTINUE;
+  return helper->timer == self ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
 }
 
 static void
@@ -286,11 +314,34 @@ helper_send (NimfxMozcHelper *helper,
   va_end (args);
   g_string_append (line, ")\n");
 
-  /* The helper has read all earlier lines, so this one fits into the pipe. If the
-   * helper is gone, the timer notices it. */
-  g_output_stream_write_all (g_subprocess_get_stdin_pipe (helper->process),
-                             line->str, line->len, NULL, NULL, NULL);
+  /* Only one command is in flight at a time, so a small line fits into the pipe
+   * without blocking. If the write fails, arm an immediate timer so callbacks
+   * still run asynchronously after the caller returns. */
+  GOutputStream    *stdin_pipe  = g_subprocess_get_stdin_pipe (helper->process);
+  g_autoptr(GError) write_error = NULL;
+  gssize            written     = g_pollable_output_stream_write_nonblocking (
+    G_POLLABLE_OUTPUT_STREAM (stdin_pipe), line->str, line->len, NULL, &write_error);
+
   helper_expect (helper, expected);
+
+  if (written != (gssize) line->len)
+  {
+    gboolean broken_pipe = helper_has_exited (helper) ||
+                           g_error_matches (write_error, G_IO_ERROR, G_IO_ERROR_BROKEN_PIPE);
+
+    helper->write_failed     = TRUE;
+    helper->write_error_code = broken_pipe ? NIMFX_MOZC_HELPER_ERROR_LOST
+                                           : NIMFX_MOZC_HELPER_ERROR_FAILED;
+    g_free (helper->write_error_message);
+    helper->write_error_message = g_strdup (broken_pipe
+                                              ? "the process exited"
+                                              : (write_error ? write_error->message
+                                                             : "short write to helper pipe"));
+    clear_source (&helper->timer);
+    helper->timer = g_timeout_source_new (0);
+    g_source_set_callback (helper->timer, on_timer, helper, NULL);
+    g_source_attach (helper->timer, NULL);
+  }
 }
 
 /* Sends the next command if the helper has answered the last one. */
@@ -299,7 +350,7 @@ helper_continue (NimfxMozcHelper *helper)
 {
   Key *key = g_queue_peek_head (&helper->keys);
 
-  if (helper->process == NULL || helper->expected != EXPECT_NOTHING)
+  if (helper->process == NULL || helper->write_failed || helper->expected != EXPECT_NOTHING)
     return;
 
   if (key && key->session->id != 0)
@@ -371,7 +422,8 @@ helper_take_reply (NimfxMozcHelper *helper,
   }
   else if (expected == EXPECT_KEY)
   {
-    helper->has_started = TRUE;
+    helper->has_started       = TRUE;
+    helper->consecutive_exits = 0;
     g_clear_error (&helper->failure);
 
     if (helper->sent_key)
@@ -382,16 +434,22 @@ helper_take_reply (NimfxMozcHelper *helper,
 }
 
 static gchar *
-buffer_take_line (GString *buffer)
+buffer_take_line (GString  *buffer,
+                  gboolean *has_embedded_nul)
 {
   gchar *newline = memchr (buffer->str, '\n', buffer->len);
 
   if (newline == NULL)
     return NULL;
 
-  gchar *line = g_strndup (buffer->str, newline - buffer->str);
+  gsize  len  = (gsize) (newline - buffer->str);
+  gchar *line = NULL;
 
-  g_string_erase (buffer, 0, newline - buffer->str + 1);
+  *has_embedded_nul = memchr (buffer->str, '\0', len) != NULL;
+  if (!*has_embedded_nul)
+    line = g_strndup (buffer->str, len);
+
+  g_string_erase (buffer, 0, len + 1);
 
   return line;
 }
@@ -422,15 +480,32 @@ on_output (G_GNUC_UNUSED gint         fd,
     return G_SOURCE_REMOVE;
   }
 
+  if (helper->buffer->len + (gsize) size > MAX_BUFFER_SIZE)
+  {
+    helper_fail (helper, NIMFX_MOZC_HELPER_ERROR_FAILED, "reply is too large");
+    return G_SOURCE_REMOVE;
+  }
+
   g_string_append_len (helper->buffer, chunk, size);
 
-  while ((line = buffer_take_line (helper->buffer)))
+  while (helper->process != NULL)
   {
+    gboolean has_embedded_nul = FALSE;
+
+    line = buffer_take_line (helper->buffer, &has_embedded_nul);
+    if (has_embedded_nul)
+    {
+      helper_fail (helper, NIMFX_MOZC_HELPER_ERROR_FAILED, "malformed reply");
+      return G_SOURCE_REMOVE;
+    }
+    if (line == NULL)
+      break;
+
     helper_take_reply (helper, line);
     g_free (line);
   }
 
-  return G_SOURCE_CONTINUE;
+  return helper->process ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
 }
 
 static gboolean
@@ -468,7 +543,11 @@ helper_start (NimfxMozcHelper *helper,
     return FALSE;
   }
 
-  GInputStream *stream = g_subprocess_get_stdout_pipe (helper->process);
+  GInputStream  *stream       = g_subprocess_get_stdout_pipe (helper->process);
+  GOutputStream *stdin_stream = g_subprocess_get_stdin_pipe (helper->process);
+
+  g_unix_set_fd_nonblocking (
+    g_unix_output_stream_get_fd (G_UNIX_OUTPUT_STREAM (stdin_stream)), TRUE, NULL);
 
   helper->output = g_unix_fd_source_new (
     g_unix_input_stream_get_fd (G_UNIX_INPUT_STREAM (stream)), G_IO_IN | G_IO_HUP | G_IO_ERR);

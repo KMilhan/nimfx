@@ -129,8 +129,9 @@ parse_dotted_tail (const gchar **cursor, NimfxMozcSexp *list, guint depth)
     return TRUE;
   }
 
-  while (tail->items->len > 0)
-    g_ptr_array_add (list->items, g_ptr_array_steal_index (tail->items, 0));
+  g_ptr_array_set_free_func (tail->items, NULL);
+  for (guint i = 0; i < tail->items->len; i++)
+    g_ptr_array_add (list->items, g_ptr_array_index (tail->items, i));
 
   nimfx_mozc_sexp_free (tail);
 
@@ -156,7 +157,7 @@ parse_list (const gchar **cursor, guint depth)
 
     if (is_dot (*cursor))
     {
-      if (!parse_dotted_tail (cursor, list, depth))
+      if (list->items->len == 0 || !parse_dotted_tail (cursor, list, depth))
         break;
 
       skip_spaces (cursor);

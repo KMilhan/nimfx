@@ -38,7 +38,7 @@
 #define START_TIMEOUT_MS  10000
 #define RETRY_DELAY_MS    30000
 #define DEFAULT_PAGE_SIZE 9
-#define MAX_SHORTCUTS     9
+#define MAX_PAGE_BURST    10
 #define ICON              "nimfx-mozc"
 #define UNAVAILABLE_ICON  "dialog-warning"
 
@@ -49,6 +49,12 @@ struct _NimfxMozc
 {
   NimfxEngine       parent_instance;
   NimfxMozcSession *session;
+  GPtrArray        *candidate_shortcuts;
+  gboolean          select_pending;
+  guint             pending_pages;
+  guint             stale_pages;
+  guint             queued_page;
+  guint             target_page;
 };
 
 struct _NimfxMozcClass
@@ -98,8 +104,8 @@ apply_preedit (NimfxEngine         *engine,
   }
 
   g_ptr_array_add (attrs, NULL);
-  nimfx_engine_set_preedit (engine, text->str, (NimfxPreeditAttr **) attrs->pdata,
-                            nimfx_mozc_sexp_get_int (preedit, "cursor", 0));
+  gint cursor = CLAMP (nimfx_mozc_sexp_get_int (preedit, "cursor", 0), 0, (gint) offset);
+  nimfx_engine_set_preedit (engine, text->str, (NimfxPreeditAttr **) attrs->pdata, cursor);
 }
 
 /* Suggestions that come while typing have no focused-index and no shortcut keys,
@@ -108,6 +114,7 @@ static void
 apply_candidates (NimfxEngine         *engine,
                   const NimfxMozcSexp *output)
 {
+  NimfxMozc           *mozc       = NIMFX_MOZC (engine);
   const NimfxMozcSexp *window     = nimfx_mozc_get_candidate_window (output);
   const NimfxMozcSexp *list       = nimfx_mozc_sexp_lookup (window, "candidate");
   NimfxCandidates     *candidates = nimfx_engine_get_candidates (engine);
@@ -117,6 +124,7 @@ apply_candidates (NimfxEngine         *engine,
     MAX (0, nimfx_mozc_sexp_get_int (nimfx_mozc_sexp_item (list, 1), "index", 0));
 
   nimfx_candidates_clear (candidates);
+  g_ptr_array_set_size (mozc->candidate_shortcuts, 0);
 
   if (size <= 0 || nimfx_mozc_sexp_lookup (window, "focused-index") == NULL)
     return;
@@ -128,15 +136,17 @@ apply_candidates (NimfxEngine         *engine,
   {
     const NimfxMozcSexp *candidate  = nimfx_mozc_sexp_item (list, i);
     const NimfxMozcSexp *annotation = nimfx_mozc_sexp_lookup (candidate, "annotation");
+    const gchar         *shortcut   = nimfx_mozc_sexp_get_text (annotation, "shortcut");
 
     nimfx_candidates_append (candidates, nimfx_mozc_sexp_get_text (candidate, "value"),
                              nimfx_mozc_sexp_get_text (annotation, "description"));
+    g_ptr_array_add (mozc->candidate_shortcuts, g_strdup (shortcut));
   }
 
   gint n_pages = (size - 1) / page_size + 1;
+  gint page    = (gint) CLAMP ((gint64) first / page_size + 1, 1, (gint64) n_pages);
 
-  nimfx_candidates_set_page (candidates, CLAMP (first / page_size + 1, 1, n_pages),
-                             n_pages, page_size);
+  nimfx_candidates_set_page (candidates, page, n_pages, page_size);
   nimfx_candidates_select (candidates,
                            nimfx_mozc_sexp_get_int (window, "focused-index", 0) - first);
 }
@@ -159,6 +169,15 @@ apply_output (NimfxEngine         *engine,
 static void
 commit_preedit (NimfxEngine *engine)
 {
+  NimfxMozc *mozc = NIMFX_MOZC (engine);
+
+  mozc->select_pending = FALSE;
+  mozc->pending_pages  = 0;
+  mozc->stale_pages    = 0;
+  mozc->queued_page    = 0;
+  mozc->target_page    = 0;
+  g_ptr_array_set_size (mozc->candidate_shortcuts, 0);
+
   if (*nimfx_engine_get_preedit (engine))
     nimfx_engine_commit (engine, nimfx_engine_get_preedit (engine));
 
@@ -252,12 +271,83 @@ take_reply (NimfxEngine         *engine,
   return g_strcmp0 (nimfx_mozc_sexp_get_text (output, "consumed"), "t") == 0;
 }
 
+static gboolean send_key (NimfxEngine       *engine,
+                          const gchar       *tokens,
+                          NimfxMozcReplyFunc callback);
+static void queue_page_steps (NimfxEngine *engine);
+
 static void
 on_command_reply (const NimfxMozcSexp *reply,
                   const GError        *error,
                   gpointer             user_data)
 {
+  g_autoptr(GObject) retained = g_object_ref (user_data);
+
   take_reply (user_data, reply, error);
+}
+
+static void
+on_select_reply (const NimfxMozcSexp *reply,
+                 const GError        *error,
+                 gpointer             user_data)
+{
+  g_autoptr(GObject) retained = g_object_ref (user_data);
+
+  NIMFX_MOZC (user_data)->select_pending = FALSE;
+  take_reply (user_data, reply, error);
+}
+
+static void
+on_page_reply (const NimfxMozcSexp *reply,
+               const GError        *error,
+               gpointer             user_data)
+{
+  g_autoptr(GObject) retained   = g_object_ref (user_data);
+  NimfxEngine       *engine     = user_data;
+  NimfxMozc         *mozc       = NIMFX_MOZC (engine);
+  NimfxCandidates   *candidates = nimfx_engine_get_candidates (engine);
+  guint              before     = nimfx_candidates_get_page (candidates);
+
+  if (mozc->stale_pages > 0)
+  {
+    mozc->stale_pages--;
+    take_reply (engine, reply, error);
+    return;
+  }
+
+  if (mozc->pending_pages > 0)
+    mozc->pending_pages--;
+
+  take_reply (engine, reply, error);
+
+  if (reply == NULL)
+  {
+    mozc->pending_pages = 0;
+    mozc->queued_page   = 0;
+    mozc->target_page   = 0;
+    return;
+  }
+
+  guint after = nimfx_candidates_get_page (candidates);
+
+  if (after == before || after == 0 || nimfx_candidates_get_length (candidates) == 0)
+  {
+    if (mozc->pending_pages == 0)
+    {
+      mozc->queued_page = 0;
+      mozc->target_page = 0;
+    }
+    return;
+  }
+
+  if (mozc->pending_pages == 0)
+  {
+    mozc->queued_page = 0;
+    if (mozc->target_page != 0 && after != mozc->target_page)
+      queue_page_steps (engine);
+    else
+      mozc->target_page = 0;
+  }
 }
 
 static void
@@ -265,7 +355,8 @@ on_key_reply (const NimfxMozcSexp *reply,
               const GError        *error,
               gpointer             user_data)
 {
-  gboolean handled = take_reply (user_data, reply, error);
+  g_autoptr(GObject) retained = g_object_ref (user_data);
+  gboolean           handled  = take_reply (user_data, reply, error);
 
   nimfx_engine_finish_event (user_data, handled);
 }
@@ -299,7 +390,18 @@ nimfx_mozc_filter_event (NimfxEngine      *engine,
   g_autofree gchar *tokens = event->key.type == NIMFX_EVENT_KEY_RELEASE ? NULL :
     nimfx_mozc_key_to_tokens (event->key.keyval, event->key.state);
 
-  return tokens && send_key (engine, tokens, on_key_reply) ?
+  if (tokens == NULL)
+    return NIMFX_EVENT_NOT_HANDLED;
+
+  NimfxMozc *mozc = NIMFX_MOZC (engine);
+
+  /* Keyboard input supersedes any pending mouse paging target. */
+  mozc->stale_pages  += mozc->pending_pages;
+  mozc->pending_pages = 0;
+  mozc->queued_page   = 0;
+  mozc->target_page   = 0;
+
+  return send_key (engine, tokens, on_key_reply) ?
     NIMFX_EVENT_PENDING : NIMFX_EVENT_NOT_HANDLED;
 }
 
@@ -320,21 +422,115 @@ nimfx_mozc_reset (NimfxEngine *engine)
   commit_preedit (engine);
 }
 
-/* The helper has no command that selects a candidate, but a digit selects one of
- * the current page. */
+/* The helper has no command that selects a candidate by index. Use the
+ * candidate's advertised shortcut key when Mozc provides one, and fall back to
+ * cursor movement plus Enter when Mozc is configured with NO_SHORTCUT. */
 static void
 nimfx_mozc_select_candidate (NimfxEngine *engine,
                              guint        index)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  if (index >= nimfx_candidates_get_length (nimfx_engine_get_candidates (engine)) ||
-      index >= MAX_SHORTCUTS)
+  NimfxMozc       *mozc       = NIMFX_MOZC (engine);
+  NimfxCandidates *candidates = nimfx_engine_get_candidates (engine);
+
+  if (index >= nimfx_candidates_get_length (candidates) || mozc->select_pending)
     return;
 
-  g_autofree gchar *tokens = g_strdup_printf ("%u", '1' + index);
+  if (!nimfx_mozc_session_is_open (mozc->session))
+  {
+    commit_preedit (engine);
+    return;
+  }
 
-  send_key (engine, tokens, on_command_reply);
+  const gchar *shortcut = index < mozc->candidate_shortcuts->len
+    ? g_ptr_array_index (mozc->candidate_shortcuts, index)
+    : NULL;
+
+  mozc->target_page    = 0;
+  mozc->select_pending = TRUE;
+
+  if (shortcut && shortcut[0] > ' ' && shortcut[0] <= '~' && shortcut[1] == '\0')
+  {
+    g_autofree gchar *tokens = g_strdup_printf ("%u", (guint) (guchar) shortcut[0]);
+
+    if (!send_key (engine, tokens, on_select_reply))
+      mozc->select_pending = FALSE;
+    return;
+  }
+
+  gint selected = nimfx_candidates_get_selected (candidates);
+  gint delta    = (gint) index - MAX (selected, 0);
+
+  for (gint i = 0; i < ABS (delta); i++)
+  {
+    if (!nimfx_mozc_session_is_open (mozc->session))
+    {
+      commit_preedit (engine);
+      return;
+    }
+
+    if (!send_key (engine, delta > 0 ? "down" : "up", on_command_reply))
+    {
+      mozc->select_pending = FALSE;
+      return;
+    }
+  }
+
+  if (!nimfx_mozc_session_is_open (mozc->session))
+  {
+    commit_preedit (engine);
+    return;
+  }
+
+  if (!send_key (engine, "enter", on_select_reply))
+    mozc->select_pending = FALSE;
+}
+
+static void
+queue_page_steps (NimfxEngine *engine)
+{
+  NimfxMozc       *mozc       = NIMFX_MOZC (engine);
+  NimfxCandidates *candidates = nimfx_engine_get_candidates (engine);
+  guint            n_pages    = nimfx_candidates_get_n_pages (candidates);
+
+  if (mozc->target_page == 0 || nimfx_candidates_get_length (candidates) == 0 || n_pages == 0)
+  {
+    mozc->target_page = 0;
+    return;
+  }
+
+  guint target = CLAMP (mozc->target_page, 1u, n_pages);
+  guint base   = mozc->pending_pages > 0 ? mozc->queued_page
+                                         : nimfx_candidates_get_page (candidates);
+
+  if (base == 0 || base == target)
+  {
+    if (mozc->pending_pages == 0)
+      mozc->target_page = 0;
+    return;
+  }
+
+  gboolean forward   = target > base;
+  guint    remaining = forward ? target - base : base - target;
+  guint    budget    = mozc->pending_pages < MAX_PAGE_BURST
+                         ? MAX_PAGE_BURST - mozc->pending_pages : 0;
+  guint    steps     = MIN (remaining, budget);
+
+  for (guint i = 0; i < steps; i++)
+  {
+    if (!nimfx_mozc_session_is_open (mozc->session))
+    {
+      commit_preedit (engine);
+      break;
+    }
+
+    if (!send_key (engine, forward ? "pagedown" : "pageup", on_page_reply))
+      break;
+
+    mozc->pending_pages++;
+    mozc->queued_page = forward ? base + i + 1 : base - i - 1;
+  }
 }
 
 static void
@@ -343,17 +539,21 @@ nimfx_mozc_go_to_page (NimfxEngine *engine,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
+  NimfxMozc       *mozc       = NIMFX_MOZC (engine);
   NimfxCandidates *candidates = nimfx_engine_get_candidates (engine);
-  gint             n_pages    = nimfx_candidates_get_n_pages (candidates);
-  gint             steps      = CLAMP ((gint) page, 1, n_pages) -
-                                (gint) nimfx_candidates_get_page (candidates);
+  guint            n_pages    = nimfx_candidates_get_n_pages (candidates);
 
-  if (nimfx_candidates_get_length (candidates) == 0)
+  if (nimfx_candidates_get_length (candidates) == 0 || n_pages == 0)
     return;
 
-  for (gint i = 0; i < ABS (steps); i++)
-    if (!send_key (engine, steps > 0 ? "pagedown" : "pageup", on_command_reply))
-      break;
+  if (!nimfx_mozc_session_is_open (mozc->session))
+  {
+    commit_preedit (engine);
+    return;
+  }
+
+  mozc->target_page = CLAMP (page, 1u, n_pages);
+  queue_page_steps (engine);
 }
 
 static const gchar *
@@ -385,7 +585,8 @@ nimfx_mozc_init (NimfxMozc *mozc)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  mozc->session = nimfx_mozc_session_new (shared.helper);
+  mozc->session             = nimfx_mozc_session_new (shared.helper);
+  mozc->candidate_shortcuts = g_ptr_array_new_with_free_func (g_free);
 }
 
 static void
@@ -393,7 +594,10 @@ nimfx_mozc_finalize (GObject *object)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  nimfx_mozc_session_free (NIMFX_MOZC (object)->session);
+  NimfxMozc *mozc = NIMFX_MOZC (object);
+
+  nimfx_mozc_session_free (mozc->session);
+  g_clear_pointer (&mozc->candidate_shortcuts, g_ptr_array_unref);
 
   G_OBJECT_CLASS (nimfx_mozc_parent_class)->finalize (object);
 }
