@@ -21,6 +21,7 @@
 
 #include "nimfx-xim.h"
 #include <string.h>
+#include <unistd.h>
 #include <X11/XKBlib.h>
 #include "IMdkit/i18nMethod.h"
 #include "IMdkit/i18nX.h"
@@ -30,9 +31,12 @@ G_DEFINE_DYNAMIC_TYPE (NimfxXim, nimfx_xim, NIMFX_TYPE_SERVICE);
 
 static NimfxXimIC *
 get_ic (NimfxXim *xim,
+        guint16   connect_id,
         guint16   icid)
 {
-  return g_hash_table_lookup (xim->ics, GUINT_TO_POINTER (icid));
+  NimfxXimIC *xic = g_hash_table_lookup (xim->ics, GUINT_TO_POINTER (icid));
+
+  return xic && xic->connect_id == connect_id ? xic : NULL;
 }
 
 /* The values come from the program and can have a wrong size. */
@@ -55,7 +59,7 @@ nimfx_xim_set_ic_values (NimfxXim         *xim,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxXimIC *xic = get_ic (xim, data->icid);
+  NimfxXimIC *xic = get_ic (xim, data->connect_id, data->icid);
 
   if (xic == NULL)
     return FALSE;
@@ -65,17 +69,28 @@ nimfx_xim_set_ic_values (NimfxXim         *xim,
     const gchar *name = data->ic_attr[i].name;
     CARD32       value;
 
-    if (!read_value (&data->ic_attr[i], &value, sizeof value))
-      return FALSE;
-
     if (g_strcmp0 (name, XNInputStyle) == 0)
+    {
+      if (!read_value (&data->ic_attr[i], &value, sizeof value))
+        return FALSE;
       nimfx_service_ic_set_use_preedit (NIMFX_SERVICE_IC (xic), !!(value & XIMPreeditCallbacks));
+    }
     else if (g_strcmp0 (name, XNClientWindow) == 0)
+    {
+      if (!read_value (&data->ic_attr[i], &value, sizeof value))
+        return FALSE;
       xic->client_window = value;
+    }
     else if (g_strcmp0 (name, XNFocusWindow) == 0)
+    {
+      if (!read_value (&data->ic_attr[i], &value, sizeof value))
+        return FALSE;
       xic->focus_window = value;
+    }
     else
+    {
       g_debug (G_STRLOC ": %s: %s is ignored", G_STRFUNC, name);
+    }
   }
 
   for (gint i = 0; i < data->preedit_attr_num; i++)
@@ -122,7 +137,7 @@ nimfx_xim_create_ic (NimfxXim         *xim,
 
   do
     data->icid = xim->next_icid++;
-  while (data->icid == 0 || get_ic (xim, data->icid));
+  while (data->icid == 0 || g_hash_table_contains (xim->ics, GUINT_TO_POINTER (data->icid)));
 
   g_hash_table_insert (xim->ics, GUINT_TO_POINTER (data->icid),
                        nimfx_xim_ic_new (xim, data->connect_id, data->icid));
@@ -141,6 +156,9 @@ nimfx_xim_destroy_ic (NimfxXim          *xim,
                       IMDestroyICStruct *data)
 {
   g_debug (G_STRLOC ": %s: icid: %d", G_STRFUNC, data->icid);
+
+  if (get_ic (xim, data->connect_id, data->icid) == NULL)
+    return FALSE;
 
   return g_hash_table_remove (xim->ics, GUINT_TO_POINTER (data->icid));
 }
@@ -167,7 +185,7 @@ nimfx_xim_get_ic_values (NimfxXim         *xim,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxXimIC *xic = get_ic (xim, data->icid);
+  NimfxXimIC *xic = get_ic (xim, data->connect_id, data->icid);
 
   if (xic == NULL)
     return FALSE;
@@ -201,7 +219,7 @@ nimfx_xim_forward_event (NimfxXim             *xim,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxXimIC      *xic    = get_ic (xim, data->icid);
+  NimfxXimIC      *xic    = get_ic (xim, data->connect_id, data->icid);
   const XKeyEvent *key    = &data->event.xkey;
   KeySym           keysym = NoSymbol;
 
@@ -228,12 +246,31 @@ nimfx_xim_forward_event (NimfxXim             *xim,
 }
 
 static gboolean
+nimfx_xim_ext_move (NimfxXim     *xim,
+                    IMMoveStruct *data)
+{
+  g_debug (G_STRLOC ": %s: icid: %d", G_STRFUNC, data->icid);
+
+  NimfxXimIC *xic = get_ic (xim, data->connect_id, data->icid);
+
+  if (xic == NULL)
+    return FALSE;
+
+  xic->spot.x   = data->x;
+  xic->spot.y   = data->y;
+  xic->has_spot = TRUE;
+  nimfx_xim_ic_update_cursor_location (xic);
+
+  return TRUE;
+}
+
+static gboolean
 nimfx_xim_set_ic_focus (NimfxXim            *xim,
                         IMChangeFocusStruct *data)
 {
   g_debug (G_STRLOC ": %s: icid: %d", G_STRFUNC, data->icid);
 
-  NimfxXimIC *xic = get_ic (xim, data->icid);
+  NimfxXimIC *xic = get_ic (xim, data->connect_id, data->icid);
 
   if (xic == NULL)
     return FALSE;
@@ -251,7 +288,7 @@ nimfx_xim_unset_ic_focus (NimfxXim            *xim,
 {
   g_debug (G_STRLOC ": %s: icid: %d", G_STRFUNC, data->icid);
 
-  NimfxXimIC *xic = get_ic (xim, data->icid);
+  NimfxXimIC *xic = get_ic (xim, data->connect_id, data->icid);
 
   if (xic == NULL)
     return FALSE;
@@ -267,7 +304,7 @@ nimfx_xim_reset_ic (NimfxXim        *xim,
 {
   g_debug (G_STRLOC ": %s: icid: %d", G_STRFUNC, data->icid);
 
-  NimfxXimIC *xic = get_ic (xim, data->icid);
+  NimfxXimIC *xic = get_ic (xim, data->connect_id, data->icid);
 
   if (xic == NULL)
     return FALSE;
@@ -326,17 +363,31 @@ on_incoming_message (NimfxXim   *xim,
       return nimfx_xim_unset_ic_focus (xim, &data->changefocus);
     case XIM_RESET_IC:
       return nimfx_xim_reset_ic (xim, &data->resetic);
+    case XIM_EXTENSION:
+      if (data->any.minor_code == XIM_EXT_MOVE)
+        return nimfx_xim_ext_move (xim, &data->extmove);
+      if (data->any.minor_code == XIM_EXT_FORWARD_KEYEVENT)
+        return nimfx_xim_forward_event (xim, &data->forwardevent);
+      g_warning ("A program sent an unknown XIM extension: %d", data->any.minor_code);
+      return FALSE;
     default:
       g_warning ("A program sent an unknown XIM message: %d", data->major_code);
       return FALSE;
   }
 }
 
-/* Without this handler, Xlib exits when a window is gone. */
+static NimfxXim      *active_xim          = NULL;
+static XErrorHandler  prev_xerror_handler = NULL;
+
+/* Without this handler, Xlib exits when a window is gone. Forward errors from
+ * other displays (such as GDK) to the previous handler so its error traps work. */
 static int
 on_xerror (Display     *display,
            XErrorEvent *error)
 {
+  if (active_xim == NULL || display != active_xim->display)
+    return prev_xerror_handler ? prev_xerror_handler (display, error) : 0;
+
   gchar text[64];
 
   XGetErrorText (display, error->error_code, text, sizeof text);
@@ -344,6 +395,46 @@ on_xerror (Display     *display,
              error->request_code, error->minor_code, error->resourceid);
 
   return 0;
+}
+
+static void
+restore_xerror_handler (NimfxXim *xim)
+{
+  if (active_xim != xim)
+    return;
+
+  XErrorHandler current = XSetErrorHandler (prev_xerror_handler);
+
+  if (current != on_xerror)
+    XSetErrorHandler (current);
+
+  prev_xerror_handler = NULL;
+  active_xim = NULL;
+}
+
+static void
+handle_display_closed (NimfxXim *xim)
+{
+  Display *dead_display = xim->display;
+
+  if (dead_display == NULL)
+    return;
+
+  g_clear_pointer (&xim->xevent_source, g_source_unref);
+  g_hash_table_remove_all (xim->ics);
+  xi18n_closeIM_disconnected (xim);
+  g_clear_pointer (&xim->im_styles.supported_styles, g_free);
+  xim->im_styles.count_styles = 0;
+  g_clear_pointer (&xim->address.xim_attr, g_free);
+  g_clear_pointer (&xim->address.xic_attr, g_free);
+  xim->im_window = None;
+  xim->display   = NULL;
+
+  /* Do not call XCloseDisplay() on a hung-up socket: its XSync() triggers Xlib's
+   * fatal I/O error handler and terminates the entire daemon. Close the dead fd
+   * so it does not leak while keeping Wayland and NIM services running. */
+  close (ConnectionNumber (dead_display));
+  restore_xerror_handler (xim);
 }
 
 typedef struct
@@ -357,9 +448,12 @@ static gboolean
 nimfx_xevent_source_prepare (GSource *source,
                              gint    *timeout)
 {
+  NimfxXEventSource *xevent_source = (NimfxXEventSource *) source;
+
   *timeout = -1;
 
-  return XPending (((NimfxXEventSource *) source)->xim->display) > 0;
+  return xevent_source->xim->display != NULL &&
+         XEventsQueued (xevent_source->xim->display, QueuedAlready) > 0;
 }
 
 static gboolean
@@ -367,8 +461,14 @@ nimfx_xevent_source_check (GSource *source)
 {
   NimfxXEventSource *xevent_source = (NimfxXEventSource *) source;
 
+  if (xevent_source->xim->display == NULL)
+    return FALSE;
+
+  if (xevent_source->poll_fd.revents & (G_IO_HUP | G_IO_ERR))
+    return TRUE;
+
   return (xevent_source->poll_fd.revents & G_IO_IN) &&
-         XPending (xevent_source->xim->display) > 0;
+         XEventsQueued (xevent_source->xim->display, QueuedAfterReading) > 0;
 }
 
 static void
@@ -395,6 +495,30 @@ process_destroy_notify (NimfxXim *xim,
   Xi18nXDisconnect (xim, connect_id);
 }
 
+static void
+dispatch_xevent (NimfxXim *xim,
+                 XEvent   *event)
+{
+  /* This is also how IMdkit gets its events. */
+  if (XFilterEvent (event, None))
+    return;
+
+  switch (event->type)
+  {
+    case SelectionRequest:
+      WaitXSelectionRequest (xim, event);
+      break;
+    case ClientMessage:
+      process_client_message (xim, event);
+      break;
+    case DestroyNotify:
+      process_destroy_notify (xim, event->xdestroywindow.window);
+      break;
+    default:
+      break;
+  }
+}
+
 static gboolean
 nimfx_xevent_source_dispatch (GSource                   *source,
                               G_GNUC_UNUSED GSourceFunc  callback,
@@ -402,34 +526,29 @@ nimfx_xevent_source_dispatch (GSource                   *source,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxXim *xim = ((NimfxXEventSource *) source)->xim;
-  XEvent    event;
+  NimfxXEventSource *xevent_source = (NimfxXEventSource *) source;
+  NimfxXim          *xim           = xevent_source->xim;
+  XEvent             event;
 
-  while (XPending (xim->display) > 0)
+  if (xim->display == NULL)
+    return G_SOURCE_REMOVE;
+
+  if (xevent_source->poll_fd.revents & (G_IO_HUP | G_IO_ERR))
   {
-    XNextEvent (xim->display, &event);
-
-    /* This is also how IMdkit gets its events. */
-    if (XFilterEvent (&event, None))
-      continue;
-
-    switch (event.type)
-    {
-      case SelectionRequest:
-        WaitXSelectionRequest (xim, &event);
-        break;
-      case ClientMessage:
-        process_client_message (xim, &event);
-        break;
-      case DestroyNotify:
-        process_destroy_notify (xim, event.xdestroywindow.window);
-        break;
-      default:
-        break;
-    }
+    /* Do not dispatch buffered events here: handlers issue Xlib requests that
+     * trigger Xlib's fatal I/O error handler on a closed socket. */
+    g_warning ("The X11 connection closed");
+    handle_display_closed (xim);
+    return G_SOURCE_REMOVE;
   }
 
-  return G_SOURCE_CONTINUE;
+  while (xim->display != NULL && XPending (xim->display) > 0)
+  {
+    XNextEvent (xim->display, &event);
+    dispatch_xevent (xim, &event);
+  }
+
+  return xim->display != NULL ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
 }
 
 static GSourceFuncs event_funcs = {
@@ -448,7 +567,7 @@ nimfx_xevent_source_new (NimfxXim *xim)
 
   xevent_source->xim            = xim;
   xevent_source->poll_fd.fd     = ConnectionNumber (xim->display);
-  xevent_source->poll_fd.events = G_IO_IN;
+  xevent_source->poll_fd.events = G_IO_IN | G_IO_HUP | G_IO_ERR;
   g_source_add_poll (source, &xevent_source->poll_fd);
   g_source_set_priority (source, G_PRIORITY_DEFAULT);
 
@@ -598,7 +717,8 @@ nimfx_xim_start (NimfxService *service)
 
   xim->xevent_source = nimfx_xevent_source_new (xim);
   g_source_attach (xim->xevent_source, NULL);
-  XSetErrorHandler (on_xerror);
+  active_xim = xim;
+  prev_xerror_handler = XSetErrorHandler (on_xerror);
 
   return TRUE;
 }
@@ -613,13 +733,17 @@ nimfx_xim_stop (NimfxService *service)
   if (xim->display == NULL)
     return;
 
-  g_source_destroy (xim->xevent_source);
-  g_clear_pointer (&xim->xevent_source, g_source_unref);
+  if (xim->xevent_source)
+  {
+    g_source_destroy (xim->xevent_source);
+    g_clear_pointer (&xim->xevent_source, g_source_unref);
+  }
 
   /* The contexts still need the display. */
   g_hash_table_remove_all (xim->ics);
   xi18n_closeIM (xim);
   close_display (xim);
+  restore_xerror_handler (xim);
 }
 
 static void

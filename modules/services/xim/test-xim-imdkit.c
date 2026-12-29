@@ -56,6 +56,8 @@ _Xi18nSetEventMask (G_GNUC_UNUSED NimfxXim *xim,
 {
 }
 
+static gboolean populate_get_ic_values = TRUE;
+
 int
 on_incoming_message (G_GNUC_UNUSED NimfxXim *xim,
                      IMProtocol             *data)
@@ -71,6 +73,8 @@ on_incoming_message (G_GNUC_UNUSED NimfxXim *xim,
   {
     last_ic_attr_num = data->changeic.ic_attr_num;
     last_preedit_attr_num = data->changeic.preedit_attr_num;
+    if (!populate_get_ic_values)
+      return 1;
     for (int i = 0; i < data->changeic.ic_attr_num; i++)
     {
       data->changeic.ic_attr[i].value_length = sizeof (CARD32);
@@ -217,11 +221,57 @@ test_get_ic_value_unknown_ids (void)
   memset (&call_data, 0, sizeof (call_data));
   call_data.major_code = XIM_GET_IC_VALUES;
   call_data.any.connect_id = 1;
-  _Xi18nGetIC (&xim, &call_data, pkt);
+  _Xi18nGetIC (&xim, &call_data, pkt, pkt_size);
   g_assert_cmpint (on_incoming_calls, ==, 1);
   g_assert_cmpint (last_ic_attr_num, ==, 1);
   g_assert_cmpint (last_preedit_attr_num, ==, 1);
   g_assert_cmpint (last_sent_opcode, ==, XIM_GET_IC_VALUES_REPLY);
+
+  g_free (pkt);
+  teardown_xim (&xim);
+}
+
+static void
+test_get_ic_unpopulated_nested_attrs_and_truncation (void)
+{
+  NimfxXim xim;
+  setup_xim (&xim);
+
+  CARD16 spot_id = find_ic_attr_id (&xim, XNSpotLocation);
+  CARD16 area_id = find_ic_attr_id (&xim, XNArea);
+  CARD16 font_id = find_ic_attr_id (&xim, XNFontSet);
+  CARD16 req_ids[] = { xim.address.preeditAttr_id, spot_id, area_id, font_id };
+  CARD16 byte_len = sizeof (req_ids);
+  CARD16 im_id = 1;
+  CARD16 ic_id = 1;
+  size_t pkt_size = 6 + byte_len + IMPAD (byte_len);
+  unsigned char *pkt = g_malloc0 (pkt_size);
+  memcpy (pkt, &im_id, 2);
+  memcpy (pkt + 2, &ic_id, 2);
+  memcpy (pkt + 4, &byte_len, 2);
+  memcpy (pkt + 6, req_ids, byte_len);
+
+  /* Unpopulated nested XPoint/XRectangle/XFontSet must not crash or overflow. */
+  populate_get_ic_values = FALSE;
+  IMProtocol call_data;
+  memset (&call_data, 0, sizeof (call_data));
+  call_data.major_code = XIM_GET_IC_VALUES;
+  call_data.any.connect_id = 1;
+  _Xi18nGetIC (&xim, &call_data, pkt, pkt_size);
+  populate_get_ic_values = TRUE;
+  g_assert_cmpint (last_sent_opcode, ==, XIM_GET_IC_VALUES_REPLY);
+
+  /* Truncated payload claiming more bytes than present must return XIM_ERROR. */
+  last_sent_opcode = 0;
+  _Xi18nGetIC (&xim, &call_data, pkt, 6);
+  g_assert_cmpint (last_sent_opcode, ==, XIM_ERROR);
+
+  /* Truncated _Xi18nChangeIC payload must return XIM_ERROR. */
+  last_sent_opcode = 0;
+  call_data.major_code = XIM_CREATE_IC;
+  unsigned char short_create[4] = { 1, 0, 20, 0 };
+  _Xi18nChangeIC (&xim, &call_data, short_create, sizeof (short_create), True);
+  g_assert_cmpint (last_sent_opcode, ==, XIM_ERROR);
 
   g_free (pkt);
   teardown_xim (&xim);
@@ -256,7 +306,7 @@ test_change_and_get_ic_over_ic_size (void)
   memset (&call_data, 0, sizeof (call_data));
   call_data.major_code = XIM_CREATE_IC;
   call_data.any.connect_id = 1;
-  _Xi18nChangeIC (&xim, &call_data, pkt, True);
+  _Xi18nChangeIC (&xim, &call_data, pkt, 4 + attr_bytes, True);
   g_assert_cmpint (on_incoming_calls, ==, 1);
   g_assert_cmpint (last_ic_attr_num, ==, count);
   g_assert_cmpint (last_sent_opcode, ==, XIM_CREATE_IC_REPLY);
@@ -268,7 +318,8 @@ test_change_and_get_ic_over_ic_size (void)
   last_sent_opcode = 0;
   CARD16 ic_id = 1;
   CARD16 id_bytes = (CARD16) (count * sizeof (CARD16));
-  pkt = g_malloc0 (6 + id_bytes + IMPAD (id_bytes));
+  size_t get_pkt_size = 6 + id_bytes + IMPAD (id_bytes);
+  pkt = g_malloc0 (get_pkt_size);
   memcpy (pkt, &im_id, 2);
   memcpy (pkt + 2, &ic_id, 2);
   memcpy (pkt + 4, &id_bytes, 2);
@@ -278,7 +329,7 @@ test_change_and_get_ic_over_ic_size (void)
   memset (&call_data, 0, sizeof (call_data));
   call_data.major_code = XIM_GET_IC_VALUES;
   call_data.any.connect_id = 1;
-  _Xi18nGetIC (&xim, &call_data, pkt);
+  _Xi18nGetIC (&xim, &call_data, pkt, get_pkt_size);
   g_assert_cmpint (on_incoming_calls, ==, 1);
   g_assert_cmpint (last_ic_attr_num, ==, count);
   g_assert_cmpint (last_sent_opcode, ==, XIM_GET_IC_VALUES_REPLY);
@@ -287,12 +338,39 @@ test_change_and_get_ic_over_ic_size (void)
   teardown_xim (&xim);
 }
 
+static void
+test_encoding_negotiation_empty_names_frame (void)
+{
+  extern XimFrameRec encoding_negotiation_fr[];
+  /* im_id=1, names_byte_len=0, details_byte_len=4, pad(2)=0, detail_len=0, pad=0 */
+  unsigned char pkt[12] = { 1, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0 };
+  FrameMgr fm = FrameMgrInit (encoding_negotiation_fr, (char *) pkt, 0);
+  FmStatus status;
+  CARD16 im_id = 0, names_len = 99, details_len = 0;
+
+  FrameMgrSetTotalSize (fm, sizeof (pkt));
+  g_assert_cmpint (FrameMgrGetToken (fm, im_id), ==, FmSuccess);
+  g_assert_cmpint (FrameMgrGetToken (fm, names_len), ==, FmSuccess);
+  g_assert_cmpuint (im_id, ==, 1);
+  g_assert_cmpuint (names_len, ==, 0);
+  /* Empty first list must immediately report loop end and advance cleanly to details_len. */
+  g_assert_true (FrameMgrIsIterLoopEnd (fm, &status));
+  g_assert_cmpint (status, ==, FmSuccess);
+  g_assert_cmpint (FrameMgrGetToken (fm, details_len), ==, FmSuccess);
+  g_assert_cmpuint (details_len, ==, 4);
+  FrameMgrFree (fm);
+}
+
 int
 main (int argc, char **argv)
 {
   g_test_init (&argc, &argv, NULL);
   g_test_add_func ("/xim/imdkit/read_ic_value_bad_lengths", test_read_ic_value_bad_lengths);
   g_test_add_func ("/xim/imdkit/get_ic_value_unknown_ids", test_get_ic_value_unknown_ids);
+  g_test_add_func ("/xim/imdkit/get_ic_unpopulated_nested_attrs_and_truncation",
+                   test_get_ic_unpopulated_nested_attrs_and_truncation);
   g_test_add_func ("/xim/imdkit/change_and_get_ic_over_ic_size", test_change_and_get_ic_over_ic_size);
+  g_test_add_func ("/xim/imdkit/encoding_negotiation_empty_names_frame",
+                   test_encoding_negotiation_empty_names_frame);
   return g_test_run ();
 }

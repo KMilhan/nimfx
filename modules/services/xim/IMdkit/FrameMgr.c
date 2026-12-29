@@ -28,6 +28,7 @@ SOFTWARE.
 
 #include <X11/Xlibint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <glib.h>
 #include "FrameMgr.h"
 
@@ -271,6 +272,57 @@ FmStatus FrameMgrSetBuffer (FrameMgr fm, void* area)
     return FmSuccess;
 }
 
+static Bool _FrameMgrHasBytes (FrameMgr fm, int need)
+{
+    if (need < 0)
+        return False;
+    if (fm->total_size != NO_VALUE &&
+        (fm->idx > fm->total_size || need > fm->total_size - fm->idx))
+        return False;
+    return True;
+}
+
+static CARD16 _FrameMgrRead16 (FrameMgr fm)
+{
+    CARD16 val;
+    memcpy (&val, fm->area + fm->idx, sizeof (val));
+    return Swap16 (fm, val);
+}
+
+static CARD32 _FrameMgrRead32 (FrameMgr fm)
+{
+    CARD32 val;
+    memcpy (&val, fm->area + fm->idx, sizeof (val));
+    return Swap32 (fm, val);
+}
+
+static void _FrameMgrWrite16 (FrameMgr fm, CARD16 val)
+{
+    val = Swap16 (fm, val);
+    memcpy (fm->area + fm->idx, &val, sizeof (val));
+}
+
+static void _FrameMgrWrite32 (FrameMgr fm, CARD32 val)
+{
+    val = Swap32 (fm, val);
+    memcpy (fm->area + fm->idx, &val, sizeof (val));
+}
+
+#if defined(_NEED64BIT)
+static CARD64 _FrameMgrRead64 (FrameMgr fm)
+{
+    CARD64 val;
+    memcpy (&val, fm->area + fm->idx, sizeof (val));
+    return Swap64 (fm, val);
+}
+
+static void _FrameMgrWrite64 (FrameMgr fm, CARD64 val)
+{
+    val = Swap64 (fm, val);
+    memcpy (fm->area + fm->idx, &val, sizeof (val));
+}
+#endif
+
 FmStatus _FrameMgrPutToken (FrameMgr fm, void *data, int data_size)
 {
     XimFrameType type;
@@ -313,18 +365,18 @@ FmStatus _FrameMgrPutToken (FrameMgr fm, void *data, int data_size)
             break;
         
         case COUNTER_BIT16:
-            *(CARD16 *) (fm->area + fm->idx) = Swap16 (fm, input_length);
+            _FrameMgrWrite16 (fm, (CARD16) input_length);
             fm->idx += 2;
             break;
             
         case COUNTER_BIT32:
-            *(CARD32 *) (fm->area + fm->idx) = Swap32 (fm, input_length);
+            _FrameMgrWrite32 (fm, (CARD32) input_length);
             fm->idx += 4;
             break;
 
 #if defined(_NEED64BIT)
         case COUNTER_BIT64:
-            *(CARD64 *) (fm->area + fm->idx) = Swap64 (fm, input_length);
+            _FrameMgrWrite64 (fm, (CARD64) input_length);
             fm->idx += 8;
             break;
 #endif
@@ -372,22 +424,22 @@ FmStatus _FrameMgrPutToken (FrameMgr fm, void *data, int data_size)
         if (data_size == sizeof (unsigned char))
         {
             unsigned long num = *(unsigned char *) data;
-            *(CARD16*)(fm->area + fm->idx) = Swap16 (fm, num);
+            _FrameMgrWrite16 (fm, (CARD16) num);
         }
         else if (data_size == sizeof (unsigned short))
         {
             unsigned long num = *(unsigned short *) data;
-            *(CARD16 *) (fm->area + fm->idx) = Swap16 (fm, num);
+            _FrameMgrWrite16 (fm, (CARD16) num);
         }
         else if (data_size == sizeof (unsigned int))
         {
             unsigned long num = *(unsigned int *) data;
-            *(CARD16 *) (fm->area + fm->idx) = Swap16 (fm, num);
+            _FrameMgrWrite16 (fm, (CARD16) num);
         }
         else if (data_size == sizeof (unsigned long))
         {
             unsigned long num = *(unsigned long *) data;
-            *(CARD16 *) (fm->area + fm->idx) = Swap16 (fm, num);
+            _FrameMgrWrite16 (fm, (CARD16) num);
         }
         else
         {
@@ -401,22 +453,22 @@ FmStatus _FrameMgrPutToken (FrameMgr fm, void *data, int data_size)
         if (data_size == sizeof (unsigned char))
         {
             unsigned long num = *(unsigned char *) data;
-            *(CARD32 *) (fm->area + fm->idx) = Swap32 (fm, num);
+            _FrameMgrWrite32 (fm, (CARD32) num);
         }
         else if (data_size == sizeof (unsigned short))
         {
             unsigned long num = *(unsigned short *) data;
-            *(CARD32 *) (fm->area + fm->idx) = Swap32 (fm, num);
+            _FrameMgrWrite32 (fm, (CARD32) num);
         }
         else if (data_size == sizeof (unsigned int))
         {
             unsigned long num = *(unsigned int *) data;
-            *(CARD32 *) (fm->area + fm->idx) = Swap32 (fm, num);
+            _FrameMgrWrite32 (fm, (CARD32) num);
         }
         else if (data_size == sizeof (unsigned long))
         {
             unsigned long num = *(unsigned long *) data;
-            *(CARD32 *) (fm->area + fm->idx) = Swap32 (fm, num);
+            _FrameMgrWrite32 (fm, (CARD32) num);
         }
         else
         {
@@ -431,29 +483,29 @@ FmStatus _FrameMgrPutToken (FrameMgr fm, void *data, int data_size)
         if (data_size == sizeof (unsigned char))
         {
             unsigned long num = *(unsigned char *) data;
-            *(CARD64 *) (fm->area + fm->idx) = Swap64 (fm, num);
+            _FrameMgrWrite64 (fm, (CARD64) num);
         }
         else if (data_size == sizeof (unsigned short))
         {
             unsigned long num = *(unsigned short *) data;
-            *(CARD64 *) (fm->area + fm->idx) = Swap64 (fm, num);
+            _FrameMgrWrite64 (fm, (CARD64) num);
         }
         else if (data_size == sizeof (unsigned int))
         {
             unsigned long num = *(unsigned int *) data;
-            *(CARD64 *) (fm->area + fm->idx) = Swap64 (fm, num);
+            _FrameMgrWrite64 (fm, (CARD64) num);
         }
         else if (data_size == sizeof (unsigned long))
         {
             unsigned long num = *(unsigned long *) data;
-            *(CARD64 *) (fm->area + fm->idx) = Swap64 (fm, num);
+            _FrameMgrWrite64 (fm, (CARD64) num);
         }
         else
         {
             ; /* Should never reached */
         }
         /*endif*/
-        fm->idx += 4;
+        fm->idx += 8;
         return FmSuccess;
 #endif
 
@@ -463,7 +515,7 @@ FmStatus _FrameMgrPutToken (FrameMgr fm, void *data, int data_size)
         /*endif*/
         if (info.num > 0)
         {
-            bcopy (*(char **) data, fm->area + fm->idx, info.num);
+            memmove (fm->area + fm->idx, *(char **) data, info.num);
             fm->idx += info.num;
         }
         /*endif*/
@@ -485,13 +537,13 @@ FmStatus _FrameMgrPutToken (FrameMgr fm, void *data, int data_size)
 	break;
     }
     /*endswitch*/
-    return (FmStatus) NULL;  /* Should never be reached */
+    return FmInvalidCall;  /* Should never be reached */
 }
 
 FmStatus _FrameMgrGetToken (FrameMgr fm , void* data, int data_size)
 {
     XimFrameType type;
-    static XimFrameTypeInfoRec info;  /* memory */
+    XimFrameTypeInfoRec info;
     FrameIter fitr;
 
     if (fm->total_size != NO_VALUE  &&  fm->idx >= fm->total_size)
@@ -509,28 +561,40 @@ FmStatus _FrameMgrGetToken (FrameMgr fm , void* data, int data_size)
         switch (type)
         {
         case BIT8:
+            if (!_FrameMgrHasBytes (fm, 1))
+                return FmNoMoreData;
             end = *(CARD8 *) (fm->area + fm->idx);
             break;
         
         case BIT16:
-            end = Swap16 (fm, *(CARD16 *) (fm->area + fm->idx));
+            if (!_FrameMgrHasBytes (fm, 2))
+                return FmNoMoreData;
+            end = _FrameMgrRead16 (fm);
             break;
         
         case BIT32:
-            end = Swap32 (fm, *(CARD32 *) (fm->area + fm->idx));
+            if (!_FrameMgrHasBytes (fm, 4))
+                return FmNoMoreData;
+            end = _FrameMgrRead32 (fm);
             break;
 
 #if defined(_NEED64BIT)        
         case BIT64:
-            end = Swap64 (fm, *(CARD64 *) (fm->area + fm->idx));
+            if (!_FrameMgrHasBytes (fm, 8))
+                return FmNoMoreData;
+            end = _FrameMgrRead64 (fm);
             break;
 #endif
 	default:
 	    break;
         }
         /*endswitch*/
-        
-        if ((client_data = _FrameMgrAppendIter (fm, info.counter.iter, end)))
+
+        if (end == 0)
+        {
+            IterFixIteration (info.counter.iter);
+        }
+        else if ((client_data = _FrameMgrAppendIter (fm, info.counter.iter, end)))
         {
             IterSetStarter (info.counter.iter);
             IterSetStartWatch (info.counter.iter,
@@ -545,6 +609,8 @@ FmStatus _FrameMgrGetToken (FrameMgr fm , void* data, int data_size)
     switch (type)
     {
     case BIT8:
+        if (!_FrameMgrHasBytes (fm, 1))
+            return FmNoMoreData;
         if (data_size == sizeof (unsigned char))
         {
             *(unsigned char*) data = *(CARD8 *) (fm->area + fm->idx);
@@ -573,25 +639,23 @@ FmStatus _FrameMgrGetToken (FrameMgr fm , void* data, int data_size)
         return FmSuccess;
 
     case BIT16:
+        if (!_FrameMgrHasBytes (fm, 2))
+            return FmNoMoreData;
         if (data_size == sizeof (unsigned char))
         {
-            *(unsigned char *) data =
-                Swap16 (fm, *(CARD16 *) (fm->area + fm->idx));
+            *(unsigned char *) data = _FrameMgrRead16 (fm);
         }
         else if (data_size == sizeof (unsigned short))
         {
-            *(unsigned short *) data =
-                Swap16 (fm, *(CARD16 *) (fm->area + fm->idx));
+            *(unsigned short *) data = _FrameMgrRead16 (fm);
         }
         else if (data_size == sizeof (unsigned int))
         {
-            *(unsigned int *) data =
-                Swap16 (fm, *(CARD16 *) (fm->area + fm->idx));
+            *(unsigned int *) data = _FrameMgrRead16 (fm);
         }
         else if (data_size == sizeof (unsigned long))
         {
-            *(unsigned long *) data =
-                Swap16 (fm, *(CARD16 *) (fm->area + fm->idx));
+            *(unsigned long *) data = _FrameMgrRead16 (fm);
         }
         else
         {
@@ -605,25 +669,23 @@ FmStatus _FrameMgrGetToken (FrameMgr fm , void* data, int data_size)
         return FmSuccess;
 
     case BIT32:
+        if (!_FrameMgrHasBytes (fm, 4))
+            return FmNoMoreData;
         if (data_size == sizeof (unsigned char))
         {
-            *(unsigned char *) data =
-                Swap32 (fm, *(CARD32 *) (fm->area + fm->idx));
+            *(unsigned char *) data = _FrameMgrRead32 (fm);
         }
         else if (data_size == sizeof (unsigned short))
         {
-            *(unsigned short *) data =
-                Swap32 (fm, *(CARD32 *) (fm->area + fm->idx));
+            *(unsigned short *) data = _FrameMgrRead32 (fm);
         }
         else if (data_size == sizeof (unsigned int))
         {
-            *(unsigned int *) data =
-                Swap32 (fm, *(CARD32 *) (fm->area + fm->idx));
+            *(unsigned int *) data = _FrameMgrRead32 (fm);
         }
         else if (data_size == sizeof (unsigned long))
         {
-            *(unsigned long *) data =
-                Swap32 (fm, *(CARD32 *) (fm->area + fm->idx));
+            *(unsigned long *) data = _FrameMgrRead32 (fm);
         }
         else
         {
@@ -638,25 +700,23 @@ FmStatus _FrameMgrGetToken (FrameMgr fm , void* data, int data_size)
 
 #if defined(_NEED64BIT)    
     case BIT64:
+        if (!_FrameMgrHasBytes (fm, 8))
+            return FmNoMoreData;
         if (data_size == sizeof (unsigned char))
         {
-            *(unsigned char *) data =
-                Swap64 (fm, *(CARD64 *) (fm->area + fm->idx));
+            *(unsigned char *) data = _FrameMgrRead64 (fm);
         }
         else if (data_size == sizeof (unsigned short))
         {
-            *(unsigned short *) data =
-                Swap64 (fm, *(CARD64 *) (fm->area + fm->idx));
+            *(unsigned short *) data = _FrameMgrRead64 (fm);
         }
         else if (data_size == sizeof (unsigned int))
         {
-            *(unsigned int *) data =
-                Swap64 (fm, *(CARD64 *) (fm->area + fm->idx));
+            *(unsigned int *) data = _FrameMgrRead64 (fm);
         }
         else if (data_size == sizeof (unsigned long))
         {
-            *(unsigned long *) data =
-                Swap64 (fm, *(CARD64 *) (fm->area + fm->idx));
+            *(unsigned long *) data = _FrameMgrRead64 (fm);
         }
         else
         {
@@ -676,6 +736,8 @@ FmStatus _FrameMgrGetToken (FrameMgr fm , void* data, int data_size)
         /*endif*/
         if (info.num > 0)
         {
+            if (!_FrameMgrHasBytes (fm, info.num))
+                return FmNoMoreData;
             *(char **) data = fm->area + fm->idx;
             
             fm->idx += info.num;
@@ -694,6 +756,8 @@ FmStatus _FrameMgrGetToken (FrameMgr fm , void* data, int data_size)
         if (info.num == NO_VALUE)
             return FmInvalidCall;
         /*endif*/
+        if (!_FrameMgrHasBytes (fm, info.num))
+            return FmNoMoreData;
         fm->idx += info.num;
         if ((fitr = _FrameIterCounterIncr (fm->iters, info.num)))
             _FrameMgrRemoveIter (fm, fitr);
@@ -709,7 +773,7 @@ FmStatus _FrameMgrGetToken (FrameMgr fm , void* data, int data_size)
 	break;
     }
     /*endswitch*/
-    return (FmStatus) NULL;  /* Should never be reached */
+    return FmInvalidCall;  /* Should never be reached */
 }
 
 FmStatus FrameMgrSetSize (FrameMgr fm, int barray_size)
@@ -818,15 +882,22 @@ void FrameMgrReset (FrameMgr fm)
 
 Bool FrameMgrIsIterLoopEnd (FrameMgr fm, FmStatus* status)
 {
+    *status = FmSuccess;
     do
     {
         if (_FrameMgrIsIterLoopEnd (fm))
-            return  True;
+            return True;
         /*endif*/
     }
     while (_FrameMgrProcessPadding (fm, status));
 
-    return False;
+    if (*status == FmSuccess && fm->total_size != NO_VALUE && fm->idx >= fm->total_size)
+    {
+        *status = FmNoMoreData;
+        return True;
+    }
+
+    return *status != FmSuccess;
 }
 
 
@@ -834,6 +905,8 @@ Bool FrameMgrIsIterLoopEnd (FrameMgr fm, FmStatus* status)
 
 static Bool _FrameMgrIsIterLoopEnd (FrameMgr fm)
 {
+    if (fm->fi->template[fm->fi->cur_no].type == EOL)
+        return True;
     return FrameInstIsIterLoopEnd (fm->fi);
 }
 
@@ -848,7 +921,13 @@ static Bool _FrameMgrProcessPadding (FrameMgr fm, FmStatus* status)
         if (info.num == NO_VALUE)
         {
             *status = FmInvalidCall;
-            return True;
+            return False;
+        }
+        /*endif*/
+        if (!_FrameMgrHasBytes (fm, info.num))
+        {
+            *status = FmNoMoreData;
+            return False;
         }
         /*endif*/
         next_type = FrameInstGetNextType (fm->fi, &info);

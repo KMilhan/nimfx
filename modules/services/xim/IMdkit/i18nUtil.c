@@ -156,7 +156,7 @@ void _Xi18nSendMessage (NimfxXim *xim,
     reply_hdr = (unsigned char *) malloc (header_size);
     if (reply_hdr == NULL)
     {
-        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        FrameMgrFree (fm);
         return;
     }
     /*endif*/
@@ -169,6 +169,12 @@ void _Xi18nSendMessage (NimfxXim *xim,
 
     reply_length = header_size + length;
     reply = (unsigned char *) malloc (reply_length);
+    if (reply == NULL)
+    {
+        XFree (reply_hdr);
+        FrameMgrFree (fm);
+        return;
+    }
     replyp = reply;
     memmove (reply, reply_hdr, header_size);
     replyp += header_size;

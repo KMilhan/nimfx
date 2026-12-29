@@ -60,7 +60,8 @@ static void GetProtocolVersion (CARD16 client_major,
 
 static void ConnectMessageProc (NimfxXim *xim,
                                 IMProtocol *call_data,
-                                unsigned char *p)
+                                unsigned char *p,
+                                size_t payload_len)
 {
     FrameMgr fm;
     extern XimFrameRec connect_fr[], connect_reply_fr[];
@@ -74,11 +75,17 @@ static void ConnectMessageProc (NimfxXim *xim,
     fm = FrameMgrInit (connect_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
 
     /* get data */
-    FrameMgrGetToken (fm, imconnect->byte_order);
-    FrameMgrGetToken (fm, imconnect->major_version);
-    FrameMgrGetToken (fm, imconnect->minor_version);
+    if (FrameMgrGetToken (fm, imconnect->byte_order) != FmSuccess ||
+        FrameMgrGetToken (fm, imconnect->major_version) != FmSuccess ||
+        FrameMgrGetToken (fm, imconnect->minor_version) != FmSuccess)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     FrameMgrFree (fm);
 
@@ -95,6 +102,7 @@ static void ConnectMessageProc (NimfxXim *xim,
     reply = (unsigned char *) malloc (total_size);
     if (!reply)
     {
+        FrameMgrFree (fm);
         _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
         return;
     }
@@ -133,7 +141,8 @@ static void DisConnectMessageProc (NimfxXim *xim, IMProtocol *call_data)
 }
 
 static void
-OpenMessageProc (NimfxXim *xim, IMProtocol *call_data, unsigned char *p)
+OpenMessageProc (NimfxXim *xim, IMProtocol *call_data, unsigned char *p,
+                 size_t payload_len)
 {
     FrameMgr fm;
     extern XimFrameRec open_fr[];
@@ -142,21 +151,39 @@ OpenMessageProc (NimfxXim *xim, IMProtocol *call_data, unsigned char *p)
     int str_size;
     register int i, total_size;
     CARD16 connect_id = call_data->any.connect_id;
-    int str_length;
-    char *name;
+    int str_length = 0;
+    char *name = NULL;
     IMOpenStruct *imopen = (IMOpenStruct *) &call_data->imopen;
 
     fm = FrameMgrInit (open_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
 
     /* get data */
-    FrameMgrGetToken (fm, str_length);
+    if (FrameMgrGetToken (fm, str_length) != FmSuccess || str_length < 0)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
     FrameMgrSetSize (fm, str_length);
-    FrameMgrGetToken (fm, name);
+    if (FrameMgrGetToken (fm, name) != FmSuccess)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
     imopen->lang.length = str_length;
-    imopen->lang.name = malloc (str_length + 1);
-    strncpy (imopen->lang.name, name, str_length);
+    imopen->lang.name = malloc ((size_t) str_length + 1);
+    if (!imopen->lang.name)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
+    if (str_length > 0 && name != NULL)
+        memcpy (imopen->lang.name, name, (size_t) str_length);
     imopen->lang.name[str_length] = (char) 0;
 
     FrameMgrFree (fm);
@@ -164,6 +191,7 @@ OpenMessageProc (NimfxXim *xim, IMProtocol *call_data, unsigned char *p)
     on_incoming_message (xim, call_data);
 
     XFree (imopen->lang.name);
+    imopen->lang.name = NULL;
 
     fm = FrameMgrInit (open_reply_fr,
                        NULL,
@@ -193,6 +221,7 @@ OpenMessageProc (NimfxXim *xim, IMProtocol *call_data, unsigned char *p)
     reply = (unsigned char *) malloc (total_size);
     if (!reply)
     {
+        FrameMgrFree (fm);
         _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
         return;
     }
@@ -235,7 +264,8 @@ OpenMessageProc (NimfxXim *xim, IMProtocol *call_data, unsigned char *p)
 
 static void CloseMessageProc (NimfxXim *xim,
                               IMProtocol *call_data,
-                              unsigned char *p)
+                              unsigned char *p,
+                              size_t payload_len)
 {
     FrameMgr fm;
     extern XimFrameRec close_fr[];
@@ -243,13 +273,19 @@ static void CloseMessageProc (NimfxXim *xim,
     unsigned char *reply = NULL;
     register int total_size;
     CARD16 connect_id = call_data->any.connect_id;
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
 
     fm = FrameMgrInit (close_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
 
-    FrameMgrGetToken (fm, input_method_ID);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     FrameMgrFree (fm);
 
@@ -263,6 +299,7 @@ static void CloseMessageProc (NimfxXim *xim,
     reply = (unsigned char *) malloc (total_size);
     if (!reply)
     {
+        FrameMgrFree (fm);
         _Xi18nSendMessage (xim,
                            connect_id,
                            XIM_ERROR,
@@ -377,7 +414,8 @@ static XIMExt *MakeExtensionList (NimfxXim *xim,
 
 static void QueryExtensionMessageProc (NimfxXim *xim,
                                        IMProtocol *call_data,
-                                       unsigned char *p)
+                                       unsigned char *p,
+                                       size_t payload_len)
 {
     FrameMgr fm;
     FmStatus status;
@@ -396,14 +434,27 @@ static void QueryExtensionMessageProc (NimfxXim *xim,
     IMQueryExtensionStruct *query_ext =
         (IMQueryExtensionStruct *) &call_data->queryext;
     CARD16 connect_id = call_data->any.connect_id;
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
+
+    if (payload_len < sizeof (CARD16) * 2)
+    {
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     fm = FrameMgrInit (query_extension_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
 
-    FrameMgrGetToken (fm, input_method_ID);
-    FrameMgrGetToken (fm, byte_length);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, byte_length) != FmSuccess ||
+        (size_t) byte_length > payload_len - sizeof (CARD16) * 2)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
     remaining = byte_length;
     query_ext->extension = NULL;
     number = 0;
@@ -534,16 +585,64 @@ static void QueryExtensionMessageProc (NimfxXim *xim,
     XFree ((char *) ext_list);
 }
 
+static void SyncMessageProc (NimfxXim *xim,
+                             IMProtocol *call_data,
+                             unsigned char *p,
+                             size_t payload_len)
+{
+    FrameMgr fm;
+    extern XimFrameRec sync_fr[];
+    extern XimFrameRec sync_reply_fr[];
+    CARD16 connect_id = call_data->any.connect_id;
+    CARD16 input_method_ID = 0;
+    CARD16 input_context_ID = 0;
+    unsigned char *reply = NULL;
+    int total_size;
+
+    fm = FrameMgrInit (sync_fr,
+                       (char *) p,
+                       _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, input_context_ID) != FmSuccess)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
+    FrameMgrFree (fm);
+
+    fm = FrameMgrInit (sync_reply_fr,
+                       NULL,
+                       _Xi18nNeedSwap (xim, connect_id));
+    total_size = FrameMgrGetTotalSize (fm);
+    reply = (unsigned char *) malloc (total_size);
+    if (!reply)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
+    memset (reply, 0, total_size);
+    FrameMgrSetBuffer (fm, reply);
+    FrameMgrPutToken (fm, input_method_ID);
+    FrameMgrPutToken (fm, input_context_ID);
+    _Xi18nSendMessage (xim, connect_id, XIM_SYNC_REPLY, 0, reply, total_size);
+    FrameMgrFree (fm);
+    XFree (reply);
+}
+
 static void SyncReplyMessageProc (NimfxXim *xim,
                                   IMProtocol *call_data,
-                                  unsigned char *p)
+                                  unsigned char *p,
+                                  size_t payload_len)
 {
     FrameMgr fm;
     extern XimFrameRec sync_reply_fr[];
     CARD16 connect_id = call_data->any.connect_id;
     Xi18nClient *client;
-    CARD16 input_method_ID;
-    CARD16 input_context_ID;
+    CARD16 input_method_ID = 0;
+    CARD16 input_context_ID = 0;
 
     client = (Xi18nClient *)_Xi18nFindClient (xim, connect_id);
     if (client == NULL)
@@ -551,8 +650,14 @@ static void SyncReplyMessageProc (NimfxXim *xim,
     fm = FrameMgrInit (sync_reply_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
-    FrameMgrGetToken (fm, input_method_ID);
-    FrameMgrGetToken (fm, input_context_ID);
+    FrameMgrSetTotalSize (fm, (int) payload_len);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, input_context_ID) != FmSuccess)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
     FrameMgrFree (fm);
 
     client->sync = False;
@@ -701,7 +806,8 @@ static XIMAttribute *MakeIMAttributeList (NimfxXim *xim,
 
 static void GetIMValuesMessageProc (NimfxXim *xim,
                                     IMProtocol *call_data,
-                                    unsigned char *p)
+                                    unsigned char *p,
+                                    size_t payload_len)
 {
     FrameMgr fm;
     FmStatus status;
@@ -721,15 +827,28 @@ static void GetIMValuesMessageProc (NimfxXim *xim,
     XIMAttribute *im_attribute_list;
     IMGetIMValuesStruct *getim = (IMGetIMValuesStruct *)&call_data->getim;
     CARD16 connect_id = call_data->any.connect_id;
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
+
+    if (payload_len < sizeof (CARD16) * 2)
+    {
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     /* create FrameMgr */
     fm = FrameMgrInit (get_im_values_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
 
-    FrameMgrGetToken (fm, input_method_ID);
-    FrameMgrGetToken (fm, byte_length);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, byte_length) != FmSuccess ||
+        (size_t) byte_length > payload_len - sizeof (CARD16) * 2)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
     max_count = byte_length / (int) sizeof (CARD16);
     if (max_count > 0)
     {
@@ -827,44 +946,54 @@ static void GetIMValuesMessageProc (NimfxXim *xim,
 
 static void CreateICMessageProc (NimfxXim *xim,
                                  IMProtocol *call_data,
-                                 unsigned char *p)
+                                 unsigned char *p,
+                                 size_t payload_len)
 {
-    _Xi18nChangeIC (xim, call_data, p, True);
+    _Xi18nChangeIC (xim, call_data, p, payload_len, True);
 }
 
 static void SetICValuesMessageProc (NimfxXim *xim,
                                     IMProtocol *call_data,
-                                    unsigned char *p)
+                                    unsigned char *p,
+                                    size_t payload_len)
 {
-    _Xi18nChangeIC (xim, call_data, p, False);
+    _Xi18nChangeIC (xim, call_data, p, payload_len, False);
 }
 
 static void GetICValuesMessageProc (NimfxXim *xim,
                                     IMProtocol *call_data,
-                                    unsigned char *p)
+                                    unsigned char *p,
+                                    size_t payload_len)
 {
-    _Xi18nGetIC (xim, call_data, p);
+    _Xi18nGetIC (xim, call_data, p, payload_len);
 }
 
 static void SetICFocusMessageProc (NimfxXim *xim,
                                    IMProtocol *call_data,
-                                   unsigned char *p)
+                                   unsigned char *p,
+                                   size_t payload_len)
 {
     FrameMgr fm;
     extern XimFrameRec set_ic_focus_fr[];
     IMChangeFocusStruct *setfocus;
     CARD16 connect_id = call_data->any.connect_id;
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
 
     setfocus = (IMChangeFocusStruct *) &call_data->changefocus;
 
     fm = FrameMgrInit (set_ic_focus_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
 
     /* get data */
-    FrameMgrGetToken (fm, input_method_ID);
-    FrameMgrGetToken (fm, setfocus->icid);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, setfocus->icid) != FmSuccess)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     FrameMgrFree (fm);
 
@@ -873,23 +1002,30 @@ static void SetICFocusMessageProc (NimfxXim *xim,
 
 static void UnsetICFocusMessageProc (NimfxXim *xim,
                                      IMProtocol *call_data,
-                                     unsigned char *p)
+                                     unsigned char *p,
+                                     size_t payload_len)
 {
     FrameMgr fm;
     extern XimFrameRec unset_ic_focus_fr[];
     IMChangeFocusStruct *unsetfocus;
     CARD16 connect_id = call_data->any.connect_id;
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
 
     unsetfocus = (IMChangeFocusStruct *) &call_data->changefocus;
 
     fm = FrameMgrInit (unset_ic_focus_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
 
     /* get data */
-    FrameMgrGetToken (fm, input_method_ID);
-    FrameMgrGetToken (fm, unsetfocus->icid);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, unsetfocus->icid) != FmSuccess)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     FrameMgrFree (fm);
 
@@ -898,7 +1034,8 @@ static void UnsetICFocusMessageProc (NimfxXim *xim,
 
 static void DestroyICMessageProc (NimfxXim *xim,
                                   IMProtocol *call_data,
-                                  unsigned char *p)
+                                  unsigned char *p,
+                                  size_t payload_len)
 {
     FrameMgr fm;
     extern XimFrameRec destroy_ic_fr[];
@@ -908,19 +1045,29 @@ static void DestroyICMessageProc (NimfxXim *xim,
     IMDestroyICStruct *destroy =
         (IMDestroyICStruct *) &call_data->destroyic;
     CARD16 connect_id = call_data->any.connect_id;
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
 
     fm = FrameMgrInit (destroy_ic_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
 
     /* get data */
-    FrameMgrGetToken (fm, input_method_ID);
-    FrameMgrGetToken (fm, destroy->icid);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, destroy->icid) != FmSuccess)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     FrameMgrFree (fm);
 
-    on_incoming_message (xim, call_data);
+    if (!on_incoming_message (xim, call_data))
+    {
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     fm = FrameMgrInit (destroy_ic_reply_fr,
                        NULL,
@@ -930,6 +1077,7 @@ static void DestroyICMessageProc (NimfxXim *xim,
     reply = (unsigned char *) malloc (total_size);
     if (!reply)
     {
+        FrameMgrFree (fm);
         _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
         return;
     }
@@ -952,7 +1100,8 @@ static void DestroyICMessageProc (NimfxXim *xim,
 
 static void ResetICMessageProc (NimfxXim *xim,
                                 IMProtocol *call_data,
-                                unsigned char *p)
+                                unsigned char *p,
+                                size_t payload_len)
 {
     FrameMgr fm;
     extern XimFrameRec reset_ic_fr[];
@@ -962,19 +1111,29 @@ static void ResetICMessageProc (NimfxXim *xim,
     IMResetICStruct *resetic =
         (IMResetICStruct *) &call_data->resetic;
     CARD16 connect_id = call_data->any.connect_id;
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
 
     fm = FrameMgrInit (reset_ic_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
 
     /* get data */
-    FrameMgrGetToken (fm, input_method_ID);
-    FrameMgrGetToken (fm, resetic->icid);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, resetic->icid) != FmSuccess)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     FrameMgrFree (fm);
 
-    on_incoming_message (xim, call_data);
+    if (!on_incoming_message (xim, call_data))
+    {
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     /* create FrameMgr */
     fm = FrameMgrInit (reset_ic_reply_fr,
@@ -988,6 +1147,7 @@ static void ResetICMessageProc (NimfxXim *xim,
     reply = (unsigned char *) malloc (total_size);
     if (!reply)
     {
+        FrameMgrFree (fm);
         _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
         return;
     }
@@ -1056,10 +1216,10 @@ static int WireEventToEvent (NimfxXim *xim,
           FrameMgrGetToken(fm, c32); kev->root = (Window)c32;
           FrameMgrGetToken(fm, c32); kev->window = (Window)c32;
           FrameMgrGetToken(fm, c32); kev->subwindow = (Window)c32;
-          FrameMgrGetToken(fm, c16); kev->x_root = (int)c16;
-          FrameMgrGetToken(fm, c16); kev->y_root = (int)c16;
-          FrameMgrGetToken(fm, c16); kev->x = (int)c16;
-          FrameMgrGetToken(fm, c16); kev->y = (int)c16;
+          FrameMgrGetToken(fm, c16); kev->x_root = (int)(INT16)c16;
+          FrameMgrGetToken(fm, c16); kev->y_root = (int)(INT16)c16;
+          FrameMgrGetToken(fm, c16); kev->x = (int)(INT16)c16;
+          FrameMgrGetToken(fm, c16); kev->y = (int)(INT16)c16;
           FrameMgrGetToken(fm, c16); kev->state = (unsigned int)c16;
           FrameMgrGetToken(fm, b);   kev->same_screen = (Bool)b;
       }
@@ -1117,43 +1277,50 @@ static void ForwardEventMessageProc (NimfxXim *xim,
 
 static void ExtForwardKeyEventMessageProc (NimfxXim *xim,
                                            IMProtocol *call_data,
-                                           unsigned char *p)
+                                           unsigned char *p,
+                                           size_t payload_len)
 {
     FrameMgr fm;
     extern XimFrameRec ext_forward_keyevent_fr[];
-    CARD8 type, keycode;
-    CARD16 state;
-    CARD32 ev_time, window;
+    CARD8 type = 0, keycode = 0;
+    CARD16 state = 0;
+    CARD32 ev_time = 0, window = 0;
     IMForwardEventStruct *forward =
         (IMForwardEventStruct *) &call_data->forwardevent;
     XEvent *ev = (XEvent *) &forward->event;
     CARD16 connect_id = call_data->any.connect_id;
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
 
     fm = FrameMgrInit (ext_forward_keyevent_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
     /* get data */
-    FrameMgrGetToken (fm, input_method_ID);
-    FrameMgrGetToken (fm, forward->icid);
-    FrameMgrGetToken (fm, forward->sync_bit);
-    FrameMgrGetToken (fm, forward->serial_number);
-    FrameMgrGetToken (fm, type);
-    FrameMgrGetToken (fm, keycode);
-    FrameMgrGetToken (fm, state);
-    FrameMgrGetToken (fm, ev_time);
-    FrameMgrGetToken (fm, window);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, forward->icid) != FmSuccess ||
+        FrameMgrGetToken (fm, forward->sync_bit) != FmSuccess ||
+        FrameMgrGetToken (fm, forward->serial_number) != FmSuccess ||
+        FrameMgrGetToken (fm, type) != FmSuccess ||
+        FrameMgrGetToken (fm, keycode) != FmSuccess ||
+        FrameMgrGetToken (fm, state) != FmSuccess ||
+        FrameMgrGetToken (fm, ev_time) != FmSuccess ||
+        FrameMgrGetToken (fm, window) != FmSuccess)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     FrameMgrFree (fm);
 
-    if (type != KeyPress)
+    if (type != KeyPress && type != KeyRelease)
     {
         _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
         return;
     }
     /*endif*/
 
-    /* make a faked keypress event */
+    /* make a faked key event */
     ev->type = (int)type;
     ev->xany.send_event = True;
     ev->xany.display = xim->display;
@@ -1173,23 +1340,30 @@ static void ExtForwardKeyEventMessageProc (NimfxXim *xim,
 
 static void ExtMoveMessageProc (NimfxXim *xim,
                                 IMProtocol *call_data,
-                                unsigned char *p)
+                                unsigned char *p,
+                                size_t payload_len)
 {
     FrameMgr fm;
     extern XimFrameRec ext_move_fr[];
     IMMoveStruct *extmove =
         (IMMoveStruct*) & call_data->extmove;
     CARD16 connect_id = call_data->any.connect_id;
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
 
     fm = FrameMgrInit (ext_move_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
     /* get data */
-    FrameMgrGetToken (fm, input_method_ID);
-    FrameMgrGetToken (fm, extmove->icid);
-    FrameMgrGetToken (fm, extmove->x);
-    FrameMgrGetToken (fm, extmove->y);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, extmove->icid) != FmSuccess ||
+        FrameMgrGetToken (fm, extmove->x) != FmSuccess ||
+        FrameMgrGetToken (fm, extmove->y) != FmSuccess)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     FrameMgrFree (fm);
 
@@ -1198,16 +1372,17 @@ static void ExtMoveMessageProc (NimfxXim *xim,
 
 static void ExtensionMessageProc (NimfxXim *xim,
                                   IMProtocol *call_data,
-                                  unsigned char *p)
+                                  unsigned char *p,
+                                  size_t payload_len)
 {
     switch (call_data->any.minor_code)
     {
     case XIM_EXT_FORWARD_KEYEVENT:
-        ExtForwardKeyEventMessageProc (xim, call_data, p);
+        ExtForwardKeyEventMessageProc (xim, call_data, p, payload_len);
         break;
 
     case XIM_EXT_MOVE:
-        ExtMoveMessageProc (xim, call_data, p);
+        ExtMoveMessageProc (xim, call_data, p, payload_len);
         break;
     }
     /*endswitch*/
@@ -1233,11 +1408,12 @@ static INT16 ChooseEncoding (NimfxXim *xim,
 
 static void EncodingNegotiatonMessageProc (NimfxXim *xim,
                                            IMProtocol *call_data,
-                                           unsigned char *p)
+                                           unsigned char *p,
+                                           size_t payload_len)
 {
     FrameMgr fm;
     FmStatus status;
-    CARD16 byte_length;
+    CARD16 byte_length = 0;
     extern XimFrameRec encoding_negotiation_fr[];
     extern XimFrameRec encoding_negotiation_reply_fr[];
     register int i, total_size;
@@ -1245,60 +1421,92 @@ static void EncodingNegotiatonMessageProc (NimfxXim *xim,
     IMEncodingNegotiationStruct *enc_nego =
         (IMEncodingNegotiationStruct *) &call_data->encodingnego;
     CARD16 connect_id = call_data->any.connect_id;
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
+    size_t remaining;
 
     fm = FrameMgrInit (encoding_negotiation_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
 
-    FrameMgrGetToken (fm, input_method_ID);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, byte_length) != FmSuccess)
+        goto error;
 
-    /* get ENCODING STR field */
-    FrameMgrGetToken (fm, byte_length);
     if (byte_length > 0)
     {
+        if ((size_t) byte_length > payload_len)
+            goto error;
         enc_nego->encoding = g_new0 (XIMStr, byte_length);
+        remaining = byte_length;
         i = 0;
         while (FrameMgrIsIterLoopEnd (fm, &status) == False)
         {
-            char *name;
-            int str_length;
+            char *name = NULL;
+            int str_length = 0;
 
-            FrameMgrGetToken (fm, str_length);
+            if (i >= (int) byte_length || remaining < 1)
+                goto error;
+            if (FrameMgrGetToken (fm, str_length) != FmSuccess ||
+                str_length < 0 || (size_t) str_length > remaining - 1)
+                goto error;
+            remaining -= 1 + (size_t) str_length;
             FrameMgrSetSize (fm, str_length);
+            if (FrameMgrGetToken (fm, name) != FmSuccess)
+                goto error;
             enc_nego->encoding[i].length = str_length;
-            FrameMgrGetToken (fm, name);
-            enc_nego->encoding[i].name = g_malloc (str_length + 1);
-            strncpy (enc_nego->encoding[i].name, name, str_length);
+            enc_nego->encoding[i].name = g_malloc ((size_t) str_length + 1);
+            if (str_length > 0 && name != NULL)
+                memcpy (enc_nego->encoding[i].name, name, (size_t) str_length);
             enc_nego->encoding[i].name[str_length] = '\0';
             i++;
+            enc_nego->encoding_number = i;
         }
         /*endwhile*/
-        enc_nego->encoding_number = i;
+        if (status != FmSuccess)
+            goto error;
     }
     /*endif*/
     /* get ENCODING INFO field */
-    FrameMgrGetToken (fm, byte_length);
+    byte_length = 0;
+    if (FrameMgrGetToken (fm, byte_length) != FmSuccess)
+        goto error;
     if (byte_length > 0)
     {
+        if ((size_t) byte_length > payload_len)
+            goto error;
         enc_nego->encodinginfo = g_new0 (XIMStr, byte_length);
+        remaining = byte_length;
         i = 0;
         while (FrameMgrIsIterLoopEnd (fm, &status) == False)
         {
-            char *name;
-            int str_length;
+            char *name = NULL;
+            int str_length = 0;
+            size_t pad;
 
-            FrameMgrGetToken (fm, str_length);
+            if (i >= (int) byte_length || remaining < sizeof (CARD16))
+                goto error;
+            if (FrameMgrGetToken (fm, str_length) != FmSuccess ||
+                str_length < 0 || (size_t) str_length > remaining - sizeof (CARD16))
+                goto error;
+            pad = IMPAD (sizeof (CARD16) + (size_t) str_length);
+            if (pad > remaining - sizeof (CARD16) - (size_t) str_length)
+                goto error;
+            remaining -= sizeof (CARD16) + (size_t) str_length + pad;
             FrameMgrSetSize (fm, str_length);
+            if (FrameMgrGetToken (fm, name) != FmSuccess)
+                goto error;
             enc_nego->encodinginfo[i].length = str_length;
-            FrameMgrGetToken (fm, name);
-            enc_nego->encodinginfo[i].name = g_malloc (str_length + 1);
-            strncpy (enc_nego->encodinginfo[i].name, name, str_length);
+            enc_nego->encodinginfo[i].name = g_malloc ((size_t) str_length + 1);
+            if (str_length > 0 && name != NULL)
+                memcpy (enc_nego->encodinginfo[i].name, name, (size_t) str_length);
             enc_nego->encodinginfo[i].name[str_length] = '\0';
             i++;
+            enc_nego->encoding_info_number = i;
         }
         /*endwhile*/
-        enc_nego->encoding_info_number = i;
+        if (status != FmSuccess)
+            goto error;
     }
     /*endif*/
 
@@ -1306,6 +1514,7 @@ static void EncodingNegotiatonMessageProc (NimfxXim *xim,
     enc_nego->category = 0;
 
     FrameMgrFree (fm);
+    fm = NULL;
 
     fm = FrameMgrInit (encoding_negotiation_reply_fr,
                        NULL,
@@ -1313,13 +1522,6 @@ static void EncodingNegotiatonMessageProc (NimfxXim *xim,
 
     total_size = FrameMgrGetTotalSize (fm);
     reply = g_malloc0 (total_size);
-    if (!reply)
-    {
-        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
-        return;
-    }
-    /*endif*/
-    memset (reply, 0, total_size);
     FrameMgrSetBuffer (fm, reply);
 
     FrameMgrPutToken (fm, input_method_ID);
@@ -1333,7 +1535,12 @@ static void EncodingNegotiatonMessageProc (NimfxXim *xim,
                        reply,
                        total_size);
     XFree (reply);
+    goto cleanup;
 
+error:
+    _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+
+cleanup:
     /* free data for encoding list */
     if (enc_nego->encoding)
     {
@@ -1341,6 +1548,7 @@ static void EncodingNegotiatonMessageProc (NimfxXim *xim,
             XFree (enc_nego->encoding[i].name);
         /*endfor*/
         XFree (enc_nego->encoding);
+        enc_nego->encoding = NULL;
     }
     /*endif*/
     if (enc_nego->encodinginfo)
@@ -1349,29 +1557,38 @@ static void EncodingNegotiatonMessageProc (NimfxXim *xim,
             XFree (enc_nego->encodinginfo[i].name);
         /*endfor*/
         XFree (enc_nego->encodinginfo);
+        enc_nego->encodinginfo = NULL;
     }
     /*endif*/
-    FrameMgrFree (fm);
+    if (fm)
+        FrameMgrFree (fm);
 }
 
 void PreeditStartReplyMessageProc (NimfxXim *xim,
                                    IMProtocol *call_data,
-                                   unsigned char *p)
+                                   unsigned char *p,
+                                   size_t payload_len)
 {
     FrameMgr fm;
     extern XimFrameRec preedit_start_reply_fr[];
     IMPreeditCBStruct *preedit_CB =
         (IMPreeditCBStruct *) &call_data->preedit_callback;
     CARD16 connect_id = call_data->any.connect_id;
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
 
     fm = FrameMgrInit (preedit_start_reply_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
     /* get data */
-    FrameMgrGetToken (fm, input_method_ID);
-    FrameMgrGetToken (fm, preedit_CB->icid);
-    FrameMgrGetToken (fm, preedit_CB->todo.return_value);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, preedit_CB->icid) != FmSuccess ||
+        FrameMgrGetToken (fm, preedit_CB->todo.return_value) != FmSuccess)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     FrameMgrFree (fm);
 
@@ -1380,7 +1597,8 @@ void PreeditStartReplyMessageProc (NimfxXim *xim,
 
 void PreeditCaretReplyMessageProc (NimfxXim *xim,
                                    IMProtocol *call_data,
-                                   unsigned char *p)
+                                   unsigned char *p,
+                                   size_t payload_len)
 {
     FrameMgr fm;
     extern XimFrameRec preedit_caret_reply_fr[];
@@ -1389,15 +1607,21 @@ void PreeditCaretReplyMessageProc (NimfxXim *xim,
     XIMPreeditCaretCallbackStruct *caret =
         (XIMPreeditCaretCallbackStruct *) & preedit_CB->todo.caret;
     CARD16 connect_id = call_data->any.connect_id;
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
 
     fm = FrameMgrInit (preedit_caret_reply_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
     /* get data */
-    FrameMgrGetToken (fm, input_method_ID);
-    FrameMgrGetToken (fm, preedit_CB->icid);
-    FrameMgrGetToken (fm, caret->position);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, preedit_CB->icid) != FmSuccess ||
+        FrameMgrGetToken (fm, caret->position) != FmSuccess)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     FrameMgrFree (fm);
 
@@ -1442,6 +1666,7 @@ static void ProcessQueue (NimfxXim *xim, CARD16 connect_id)
         unsigned char *p1 = (unsigned char *) (hdr + 1);
         IMProtocol call_data;
 
+        memset (&call_data, 0, sizeof (call_data));
         call_data.major_code = hdr->major_opcode;
         call_data.any.minor_code = hdr->minor_opcode;
         call_data.any.connect_id = connect_id;
@@ -1473,6 +1698,7 @@ void _Xi18nMessageHandler (NimfxXim *xim,
 {
     XimProtoHdr	*hdr = (XimProtoHdr *)p;
     unsigned char *p1 = (unsigned char *)(hdr + 1);
+    size_t payload_len;
     IMProtocol call_data;
     Xi18nClient *client;
 
@@ -1481,6 +1707,7 @@ void _Xi18nMessageHandler (NimfxXim *xim,
         return;
     /*endif*/
 
+    payload_len = (size_t) hdr->length * 4;
     memset (&call_data, 0, sizeof(IMProtocol));
 
     call_data.major_code = hdr->major_opcode;
@@ -1490,7 +1717,7 @@ void _Xi18nMessageHandler (NimfxXim *xim,
     switch (call_data.major_code)
     {
     case XIM_CONNECT:
-        ConnectMessageProc (xim, &call_data, p1);
+        ConnectMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_DISCONNECT:
@@ -1498,47 +1725,47 @@ void _Xi18nMessageHandler (NimfxXim *xim,
         break;
 
     case XIM_OPEN:
-        OpenMessageProc (xim, &call_data, p1);
+        OpenMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_CLOSE:
-        CloseMessageProc (xim, &call_data, p1);
+        CloseMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_QUERY_EXTENSION:
-        QueryExtensionMessageProc (xim, &call_data, p1);
+        QueryExtensionMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_GET_IM_VALUES:
-        GetIMValuesMessageProc (xim, &call_data, p1);
+        GetIMValuesMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_CREATE_IC:
-        CreateICMessageProc (xim, &call_data, p1);
+        CreateICMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_SET_IC_VALUES:
-        SetICValuesMessageProc (xim, &call_data, p1);
+        SetICValuesMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_GET_IC_VALUES:
-        GetICValuesMessageProc (xim, &call_data, p1);
+        GetICValuesMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_SET_IC_FOCUS:
-        SetICFocusMessageProc (xim, &call_data, p1);
+        SetICFocusMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_UNSET_IC_FOCUS:
-        UnsetICFocusMessageProc (xim, &call_data, p1);
+        UnsetICFocusMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_DESTROY_IC:
-        DestroyICMessageProc (xim, &call_data, p1);
+        DestroyICMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_RESET_IC:
-        ResetICMessageProc (xim, &call_data, p1);
+        ResetICMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_FORWARD_EVENT:
@@ -1549,32 +1776,33 @@ void _Xi18nMessageHandler (NimfxXim *xim,
         }
         else
         {
-            ForwardEventMessageProc (xim, &call_data, p1, (size_t) hdr->length * 4);
+            ForwardEventMessageProc (xim, &call_data, p1, payload_len);
         }
         break;
 
     case XIM_EXTENSION:
-        ExtensionMessageProc (xim, &call_data, p1);
+        ExtensionMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_SYNC:
+        SyncMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_SYNC_REPLY:
-        SyncReplyMessageProc (xim, &call_data, p1);
+        SyncReplyMessageProc (xim, &call_data, p1, payload_len);
         ProcessQueue (xim, connect_id);
         break;
 
     case XIM_ENCODING_NEGOTIATION:
-        EncodingNegotiatonMessageProc (xim, &call_data, p1);
+        EncodingNegotiatonMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_PREEDIT_START_REPLY:
-        PreeditStartReplyMessageProc (xim, &call_data, p1);
+        PreeditStartReplyMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_PREEDIT_CARET_REPLY:
-        PreeditCaretReplyMessageProc (xim, &call_data, p1);
+        PreeditCaretReplyMessageProc (xim, &call_data, p1, payload_len);
         break;
 
     case XIM_STR_CONVERSION_REPLY:

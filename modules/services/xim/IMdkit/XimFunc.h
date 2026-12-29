@@ -49,8 +49,9 @@ int _Xi18nStringConversionCallback (NimfxXim *xim, IMProtocol *call_data);
 
 /* i18nIc.c */
 void _Xi18nChangeIC (NimfxXim *xim, IMProtocol *call_data, unsigned char *p,
-                     int create_flag);
-void _Xi18nGetIC (NimfxXim *xim, IMProtocol *call_data, unsigned char *p);
+                     size_t payload_len, int create_flag);
+void _Xi18nGetIC (NimfxXim *xim, IMProtocol *call_data, unsigned char *p,
+                  size_t payload_len);
 
 /* i18nUtil.c */
 int _Xi18nNeedSwap (NimfxXim *xim, CARD16 connect_id);

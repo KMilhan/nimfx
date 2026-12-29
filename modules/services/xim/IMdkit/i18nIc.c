@@ -126,10 +126,10 @@ static int SetFontAttribute (XICAttribute *value_ret,
     value_ret->name = ic_attr->name;
     value_ret->name_length = ic_attr->length;
     value_ret->type = ic_attr->type;
-    value_ret->value_length = value_length;
+    value_ret->value_length = base_length;
     value_ret->value = *value_buf;
 
-    *value_buf += (base_length + 1);
+    *value_buf = (char *) *value_buf + (base_length + 1);
     return 1;
 }
 
@@ -140,26 +140,27 @@ static void SetPointAttribute (XICAttribute *value_ret,
                                int need_swap,
                                void **value_buf)
 {
-    XPoint *buf;
+    XPoint pt = { 0, 0 };
     FrameMgr fm;
     extern XimFrameRec xpoint_fr[];
 
-    buf = (XPoint *) (*value_buf);
-
     fm = FrameMgrInit (xpoint_fr, (char *) p, need_swap);
     /* get data */
-    FrameMgrGetToken (fm, buf->x);
-    FrameMgrGetToken (fm, buf->y);
+    FrameMgrGetToken (fm, pt.x);
+    FrameMgrGetToken (fm, pt.y);
     FrameMgrFree (fm);
+
+    memcpy (*value_buf, &pt, sizeof (pt));
 
     value_ret->attribute_id = ic_attr->attribute_id;
     value_ret->name = ic_attr->name;
     value_ret->name_length = ic_attr->length;
     value_ret->type = ic_attr->type;
-    value_ret->value_length = value_length;
-    value_ret->value = (char *) buf;
+    value_ret->value_length = sizeof (pt);
+    value_ret->value = *value_buf;
 
-    *value_buf += value_length;
+    *value_buf = (char *) *value_buf + sizeof (pt);
+    (void) value_length;
 }
 
 static void SetRectAttribute (XICAttribute *value_ret,
@@ -169,28 +170,29 @@ static void SetRectAttribute (XICAttribute *value_ret,
                               int need_swap,
                               void **value_buf)
 {
-    XRectangle *buf;
+    XRectangle rect = { 0, 0, 0, 0 };
     FrameMgr fm;
     extern XimFrameRec xrectangle_fr[];
 
-    buf = (XRectangle *) (*value_buf);
-
     fm = FrameMgrInit (xrectangle_fr, (char *) p, need_swap);
     /* get data */
-    FrameMgrGetToken (fm, buf->x);
-    FrameMgrGetToken (fm, buf->y);
-    FrameMgrGetToken (fm, buf->width);
-    FrameMgrGetToken (fm, buf->height);
+    FrameMgrGetToken (fm, rect.x);
+    FrameMgrGetToken (fm, rect.y);
+    FrameMgrGetToken (fm, rect.width);
+    FrameMgrGetToken (fm, rect.height);
     FrameMgrFree (fm);
+
+    memcpy (*value_buf, &rect, sizeof (rect));
 
     value_ret->attribute_id = ic_attr->attribute_id;
     value_ret->name = ic_attr->name;
     value_ret->name_length = ic_attr->length;
     value_ret->type = ic_attr->type;
-    value_ret->value_length = value_length;
-    value_ret->value = (char *) buf;
+    value_ret->value_length = sizeof (rect);
+    value_ret->value = *value_buf;
 
-    *value_buf += value_length;
+    *value_buf = (char *) *value_buf + sizeof (rect);
+    (void) value_length;
 }
 
 /* get IC values */
@@ -243,14 +245,18 @@ static void GetCardAttribute (char *rec, XICAttribute *list, int need_swap)
     /*endif*/
 }
 
-static void GetFontAttribute(char *rec, XICAttribute *list, int need_swap)
+static void GetFontAttribute(char *rec, XICAttribute *list, CARD16 wire_len, int need_swap)
 {
     FrameMgr fm;
     extern XimFrameRec fontset_fr[];
+    extern XimFrameRec attr_head_fr[];
     char *base_name = (char *) list->value;
     unsigned char *recp = (unsigned char *) rec;
 
-    GetAttrHeader (recp, list, need_swap);
+    fm = FrameMgrInit (attr_head_fr, (char *) recp, need_swap);
+    FrameMgrPutToken (fm, list->attribute_id);
+    FrameMgrPutToken (fm, wire_len);
+    FrameMgrFree (fm);
     recp += sizeof (CARD16)*2;
 
     fm = FrameMgrInit (fontset_fr, (char *)recp, need_swap);
@@ -265,18 +271,19 @@ static void GetRectAttribute (char *rec, XICAttribute *list, int need_swap)
 {
     FrameMgr fm;
     extern XimFrameRec xrectangle_fr[];
-    XRectangle *rect = (XRectangle *) list->value;
+    XRectangle rect;
     unsigned char *recp = (unsigned char *) rec;
 
+    memcpy (&rect, list->value, sizeof (rect));
     GetAttrHeader (recp, list, need_swap);
     recp += sizeof(CARD16)*2;
 
     fm = FrameMgrInit (xrectangle_fr, (char *) recp, need_swap);
     /* put data */
-    FrameMgrPutToken (fm, rect->x);
-    FrameMgrPutToken (fm, rect->y);
-    FrameMgrPutToken (fm, rect->width);
-    FrameMgrPutToken (fm, rect->height);
+    FrameMgrPutToken (fm, rect.x);
+    FrameMgrPutToken (fm, rect.y);
+    FrameMgrPutToken (fm, rect.width);
+    FrameMgrPutToken (fm, rect.height);
     FrameMgrFree (fm);
 }
 
@@ -284,16 +291,17 @@ static void GetPointAttribute (char *rec, XICAttribute *list, int need_swap)
 {
     FrameMgr fm;
     extern XimFrameRec xpoint_fr[];
-    XPoint *rect = (XPoint *) list->value;
+    XPoint pt;
     unsigned char *recp = (unsigned char *) rec;
 
+    memcpy (&pt, list->value, sizeof (pt));
     GetAttrHeader (recp, list, need_swap);
     recp += sizeof(CARD16)*2;
 
     fm = FrameMgrInit (xpoint_fr, (char *) recp, need_swap);
     /* put data */
-    FrameMgrPutToken (fm, rect->x);
-    FrameMgrPutToken (fm, rect->y);
+    FrameMgrPutToken (fm, pt.x);
+    FrameMgrPutToken (fm, pt.y);
     FrameMgrFree (fm);
 }
 
@@ -325,15 +333,18 @@ static int ensure_ic_attr_capacity (XICAttribute **arr,
     return 1;
 }
 
-static int ReadICValue (NimfxXim *xim,
-                        CARD16 icvalue_id,
-                        int value_length,
-                        void *p,
-                        XICAttribute *value_ret,
-                        int max_attrs,
-                        CARD16 *number_ret,
-                        int need_swap,
-                        void **value_buf)
+#define MAX_IC_NEST_DEPTH 2
+
+static int ReadICValueDepth (NimfxXim *xim,
+                             CARD16 icvalue_id,
+                             int value_length,
+                             void *p,
+                             XICAttribute *value_ret,
+                             int max_attrs,
+                             CARD16 *number_ret,
+                             int need_swap,
+                             void **value_buf,
+                             int depth)
 {
     XICAttr *ic_attr = xim->address.xic_attr;
     int i;
@@ -357,6 +368,8 @@ static int ReadICValue (NimfxXim *xim,
     {
     case XimType_NEST:
         {
+            if (depth >= MAX_IC_NEST_DEPTH)
+                return 0;
             size_t total_length = 0;
             size_t header_size = sizeof (CARD16) * 2;
             CARD16 attribute_ID = 0;
@@ -391,15 +404,16 @@ static int ReadICValue (NimfxXim *xim,
 
                 step = header_size + attr_len + pad;
                 p1 += header_size;
-                ReadICValue (xim,
-                             attribute_ID,
-                             (int) attr_len,
-                             p1,
-                             (value_ret + ic_len),
-                             max_attrs - (int) ic_len,
-                             &number,
-                             need_swap,
-                             value_buf);
+                ReadICValueDepth (xim,
+                                  attribute_ID,
+                                  (int) attr_len,
+                                  p1,
+                                  (value_ret + ic_len),
+                                  max_attrs - (int) ic_len,
+                                  &number,
+                                  need_swap,
+                                  value_buf,
+                                  depth + 1);
                 ic_len += number;
                 *number_ret += number;
                 p1 += attr_len + pad;
@@ -445,6 +459,20 @@ static int ReadICValue (NimfxXim *xim,
     return 0;
 }
 
+static int ReadICValue (NimfxXim *xim,
+                        CARD16 icvalue_id,
+                        int value_length,
+                        void *p,
+                        XICAttribute *value_ret,
+                        int max_attrs,
+                        CARD16 *number_ret,
+                        int need_swap,
+                        void **value_buf)
+{
+    return ReadICValueDepth (xim, icvalue_id, value_length, p, value_ret,
+                             max_attrs, number_ret, need_swap, value_buf, 0);
+}
+
 static XICAttribute *CreateNestedList (CARD16 attr_id,
                                        XICAttribute *list,
                                        int number,
@@ -461,11 +489,57 @@ static XICAttribute *CreateNestedList (CARD16 attr_id,
     /*endif*/
     for (i = 0;  i < number;  i++)
     {
-        value_length += sizeof (CARD16)*2;
-        value_length += list[i].value_length;
-        value_length += IMPAD (list[i].value_length);
+        int wire_len;
+
+        if (list[i].value == NULL)
+            continue;
+
+        switch (list[i].type)
+        {
+        case XimType_CARD8:
+        case XimType_CARD16:
+        case XimType_CARD32:
+        case XimType_Window:
+            if (list[i].value_length != sizeof (CARD8) &&
+                list[i].value_length != sizeof (CARD16) &&
+                list[i].value_length != sizeof (CARD32))
+                continue;
+            wire_len = list[i].value_length;
+            break;
+
+        case XimType_XFontSet:
+            if (list[i].value_length < 0 || list[i].value_length > G_MAXUINT16 - 5)
+                continue;
+            wire_len = (int) sizeof (CARD16) + list[i].value_length +
+                       IMPAD ((int) sizeof (CARD16) + list[i].value_length);
+            break;
+
+        case XimType_XRectangle:
+            if (list[i].value_length < (int) sizeof (XRectangle))
+                continue;
+            wire_len = sizeof (CARD16) * 4;
+            break;
+
+        case XimType_XPoint:
+            if (list[i].value_length < (int) sizeof (XPoint))
+                continue;
+            wire_len = sizeof (CARD16) * 2;
+            break;
+
+        default:
+            continue;
+        }
+        {
+            int entry_len = (int) (sizeof (CARD16) * 2) + wire_len + IMPAD (wire_len);
+
+            if (value_length > G_MAXUINT16 - entry_len)
+                return NULL;
+            value_length += entry_len;
+        }
     }
     /*endfor*/
+    if (value_length == 0)
+        return NULL;
     if ((values = (char *) malloc (value_length)) == NULL)
         return NULL;
     /*endif*/
@@ -474,37 +548,54 @@ static XICAttribute *CreateNestedList (CARD16 attr_id,
     valuesp = values;
     for (i = 0;  i < number;  i++)
     {
+        int wire_len;
+
+        if (list[i].value == NULL)
+            continue;
+
         switch (list[i].type)
         {
         case XimType_CARD8:
         case XimType_CARD16:
         case XimType_CARD32:
         case XimType_Window:
+            if (list[i].value_length != sizeof (CARD8) &&
+                list[i].value_length != sizeof (CARD16) &&
+                list[i].value_length != sizeof (CARD32))
+                continue;
             GetCardAttribute (valuesp, &list[i], need_swap);
+            wire_len = list[i].value_length;
             break;
 
         case XimType_XFontSet:
-            GetFontAttribute (valuesp, &list[i], need_swap);
+            if (list[i].value_length < 0 || list[i].value_length > G_MAXUINT16 - 5)
+                continue;
+            wire_len = (int) sizeof (CARD16) + list[i].value_length +
+                       IMPAD ((int) sizeof (CARD16) + list[i].value_length);
+            GetFontAttribute (valuesp, &list[i], (CARD16) wire_len, need_swap);
             break;
 
         case XimType_XRectangle:
+            if (list[i].value_length < (int) sizeof (XRectangle))
+                continue;
             GetRectAttribute (valuesp, &list[i], need_swap);
+            wire_len = sizeof (CARD16) * 4;
             break;
 
         case XimType_XPoint:
+            if (list[i].value_length < (int) sizeof (XPoint))
+                continue;
             GetPointAttribute (valuesp, &list[i], need_swap);
+            wire_len = sizeof (CARD16) * 2;
             break;
 
-#if 0
-        case XimType_XIMHotKeyTriggers:
-            GetHotKeyAttribute (valuesp, &list[i], need_swap);
-            break;
-#endif
+        default:
+            continue;
         }
         /*endswitch*/
         valuesp += sizeof (CARD16)*2;
-        valuesp += list[i].value_length;
-        valuesp += IMPAD(list[i].value_length);
+        valuesp += wire_len;
+        valuesp += IMPAD (wire_len);
     }
     /*endfor*/
 
@@ -638,6 +729,8 @@ static void SwapAttributes (XICAttribute *list,
 	    continue;
 	switch (list->type) {
 	case XimType_CARD16:
+	    if (list->value_length < (int) sizeof (CARD16))
+		break;
 	    fm = FrameMgrInit (short_fr, (char *)list->value, 1);
 	    FrameMgrGetToken (fm, c16);
 	    memmove(list->value, &c16, sizeof(CARD16));
@@ -645,20 +738,30 @@ static void SwapAttributes (XICAttribute *list,
 	    break;
 	case XimType_CARD32:
 	case XimType_Window:
+	    if (list->value_length < (int) sizeof (CARD32))
+		break;
 	    fm = FrameMgrInit (long_fr, (char *)list->value, 1);
 	    FrameMgrGetToken (fm, c32);
 	    memmove(list->value, &c32, sizeof(CARD32));
 	    FrameMgrFree (fm);
 	    break;
 	case XimType_XRectangle:
+	    if (list->value_length < (int) sizeof (XRectangle))
+		break;
 	    fm = FrameMgrInit (xrectangle_fr, (char *)list->value, 1);
-	    FrameMgrGetToken (fm, xrect);
+	    FrameMgrGetToken (fm, xrect.x);
+	    FrameMgrGetToken (fm, xrect.y);
+	    FrameMgrGetToken (fm, xrect.width);
+	    FrameMgrGetToken (fm, xrect.height);
 	    memmove(list->value, &xrect, sizeof(XRectangle));
 	    FrameMgrFree (fm);
 	    break;
 	case XimType_XPoint:
+	    if (list->value_length < (int) sizeof (XPoint))
+		break;
 	    fm = FrameMgrInit (xpoint_fr, (char *)list->value, 1);
-	    FrameMgrGetToken (fm, xpoint);
+	    FrameMgrGetToken (fm, xpoint.x);
+	    FrameMgrGetToken (fm, xpoint.y);
 	    memmove(list->value, &xpoint, sizeof(XPoint));
 	    FrameMgrFree (fm);
 	    break;
@@ -672,12 +775,14 @@ static void SwapAttributes (XICAttribute *list,
 void _Xi18nChangeIC (NimfxXim *xim,
                      IMProtocol *call_data,
                      unsigned char *p,
+                     size_t payload_len,
                      int create_flag)
 {
     FrameMgr fm;
     FmStatus status;
     CARD16 byte_length = 0;
     size_t remaining;
+    size_t header_bytes;
     register int total_size;
     unsigned char *reply = NULL;
     register int i;
@@ -699,7 +804,7 @@ void _Xi18nChangeIC (NimfxXim *xim,
     extern XimFrameRec create_ic_reply_fr[];
     extern XimFrameRec set_ic_values_fr[];
     extern XimFrameRec set_ic_values_reply_fr[];
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
 
     void *value_buf = NULL;
     void *value_buf_ptr;
@@ -708,24 +813,43 @@ void _Xi18nChangeIC (NimfxXim *xim,
 
     if (create_flag == True)
     {
+        header_bytes = sizeof (CARD16) * 2;
+        if (payload_len < header_bytes)
+        {
+            _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+            return;
+        }
         fm = FrameMgrInit (create_ic_fr,
                            (char *) p,
                            _Xi18nNeedSwap (xim, connect_id));
+        FrameMgrSetTotalSize (fm, (int) payload_len);
         /* get data */
-        FrameMgrGetToken (fm, input_method_ID);
-        FrameMgrGetToken (fm, byte_length);
+        if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+            FrameMgrGetToken (fm, byte_length) != FmSuccess)
+            goto error;
     }
     else
     {
+        /* im_id (2) + ic_id (2) + byte_length (2) + pad (2) */
+        header_bytes = sizeof (CARD16) * 4;
+        if (payload_len < header_bytes)
+        {
+            _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+            return;
+        }
         fm = FrameMgrInit (set_ic_values_fr,
                            (char *) p,
                            _Xi18nNeedSwap (xim, connect_id));
+        FrameMgrSetTotalSize (fm, (int) payload_len);
         /* get data */
-        FrameMgrGetToken (fm, input_method_ID);
-        FrameMgrGetToken (fm, changeic->icid);
-        FrameMgrGetToken (fm, byte_length);
+        if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+            FrameMgrGetToken (fm, changeic->icid) != FmSuccess ||
+            FrameMgrGetToken (fm, byte_length) != FmSuccess)
+            goto error;
     }
     /*endif*/
+    if ((size_t) byte_length > payload_len - header_bytes)
+        goto error;
     remaining = byte_length;
     attrib_list = (XICAttribute *) calloc (attrib_cap, sizeof (XICAttribute));
     if (!attrib_list)
@@ -774,6 +898,9 @@ void _Xi18nChangeIC (NimfxXim *xim,
         total_value_length += (size_t) value_length + 1;
     }
     /*endwhile*/
+
+    if (status != FmSuccess || remaining != 0)
+        goto error;
 
     value_buf = (void *) malloc (total_value_length > 0 ? total_value_length : 1);
     value_buf_ptr = value_buf;
@@ -967,7 +1094,8 @@ error:
 }
 
 /* called from GetICValueMessageProc */
-void _Xi18nGetIC (NimfxXim *xim, IMProtocol *call_data, unsigned char *p)
+void _Xi18nGetIC (NimfxXim *xim, IMProtocol *call_data, unsigned char *p,
+                  size_t payload_len)
 {
     FrameMgr fm;
     FmStatus status;
@@ -991,16 +1119,29 @@ void _Xi18nGetIC (NimfxXim *xim, IMProtocol *call_data, unsigned char *p)
     CARD16 ic_count = 0;
     IMChangeICStruct *getic = (IMChangeICStruct *) &call_data->changeic;
     CARD16 connect_id = call_data->any.connect_id;
-    CARD16 input_method_ID;
+    CARD16 input_method_ID = 0;
+
+    if (payload_len < sizeof (CARD16) * 3)
+    {
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     fm = FrameMgrInit (get_ic_values_fr,
                        (char *) p,
                        _Xi18nNeedSwap (xim, connect_id));
+    FrameMgrSetTotalSize (fm, (int) payload_len);
 
     /* get data */
-    FrameMgrGetToken (fm, input_method_ID);
-    FrameMgrGetToken (fm, getic->icid);
-    FrameMgrGetToken (fm, byte_length);
+    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+        FrameMgrGetToken (fm, getic->icid) != FmSuccess ||
+        FrameMgrGetToken (fm, byte_length) != FmSuccess ||
+        (size_t) byte_length > payload_len - sizeof (CARD16) * 3)
+    {
+        FrameMgrFree (fm);
+        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
+        return;
+    }
 
     max_ids = byte_length / (int) sizeof (CARD16);
     if (max_ids > 0)
@@ -1106,7 +1247,10 @@ void _Xi18nGetIC (NimfxXim *xim, IMProtocol *call_data, unsigned char *p)
     if (_Xi18nNeedSwap (xim, connect_id))
       SwapAttributes(getic->ic_attr, getic->ic_attr_num);
 
-    iter_count = getic->ic_attr_num;
+    iter_count = 0;
+    for (i = 0;  ic_attr != NULL && i < (int) getic->ic_attr_num;  i++)
+        if (ic_attr[i].value != NULL)
+            iter_count++;
 
     preedit_ret = CreateNestedList (xim->address.preeditAttr_id,
                                     getic->preedit_attr,
@@ -1132,7 +1276,8 @@ void _Xi18nGetIC (NimfxXim *xim, IMProtocol *call_data, unsigned char *p)
 
     /* set length of BARRAY item in xicattribute_fr */
     for (i = 0;  ic_attr != NULL && i < (int) getic->ic_attr_num;  i++)
-        FrameMgrSetSize (fm, ic_attr[i].value_length);
+        if (ic_attr[i].value != NULL)
+            FrameMgrSetSize (fm, ic_attr[i].value_length);
     /*endfor*/
 
     if (preedit_ret)
@@ -1157,6 +1302,8 @@ void _Xi18nGetIC (NimfxXim *xim, IMProtocol *call_data, unsigned char *p)
 
     for (i = 0;  ic_attr != NULL && i < (int) getic->ic_attr_num;  i++)
     {
+        if (ic_attr[i].value == NULL)
+            continue;
         FrameMgrPutToken (fm, ic_attr[i].attribute_id);
         FrameMgrPutToken (fm, ic_attr[i].value_length);
         FrameMgrPutToken (fm, ic_attr[i].value);

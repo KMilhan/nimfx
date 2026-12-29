@@ -47,6 +47,7 @@ int  nimfx_xim_call_callback (NimfxXim *, XPointer);
 
 Status xi18n_openIM (NimfxXim *, Window);
 Status xi18n_closeIM (NimfxXim *);
+void   xi18n_closeIM_disconnected (NimfxXim *);
 Status xi18n_forwardEvent (NimfxXim *, XPointer);
 Status xi18n_commit (NimfxXim *, XPointer);
 int    xi18n_syncXlib (NimfxXim *, XPointer);

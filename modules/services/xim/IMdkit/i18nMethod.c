@@ -72,11 +72,11 @@ extern Xi18nClient *_Xi18nFindClient (NimfxXim *, CARD16);
 static int SetXi18nSelectionOwner (NimfxXim *xim, Window im_window)
 {
     Window root = RootWindow (xim->display, DefaultScreen (xim->display));
-    Atom realtype;
-    int realformat;
-    unsigned long bytesafter;
+    Atom realtype = None;
+    int realformat = 0;
+    unsigned long bytesafter = 0;
     long *data=NULL;
-    unsigned long length;
+    unsigned long length = 0;
     Atom atom;
     Atom XIM_Servers;
     int i;
@@ -89,18 +89,19 @@ static int SetXi18nSelectionOwner (NimfxXim *xim, Window im_window)
     xim->address.selection = atom;
 
     XIM_Servers = XInternAtom (xim->display, XIM_SERVERS, False);
-    XGetWindowProperty (xim->display,
-                        root,
-                        XIM_Servers,
-                        0L,
-                        1000000L,
-                        False,
-                        XA_ATOM,
-                        &realtype,
-                        &realformat,
-                        &length,
-                        &bytesafter,
-                        (unsigned char **) (&data));
+    if (XGetWindowProperty (xim->display,
+                            root,
+                            XIM_Servers,
+                            0L,
+                            1000000L,
+                            False,
+                            XA_ATOM,
+                            &realtype,
+                            &realformat,
+                            &length,
+                            &bytesafter,
+                            (unsigned char **) (&data)) != Success)
+        return False;
     if (realtype != None && (realtype != XA_ATOM || realformat != 32)) {
         if (data != NULL)
             XFree ((char *) data);
@@ -162,11 +163,11 @@ static int SetXi18nSelectionOwner (NimfxXim *xim, Window im_window)
 static int DeleteXi18nAtom (NimfxXim *xim)
 {
     Window root = RootWindow (xim->display, DefaultScreen (xim->display));
-    Atom realtype;
-    int realformat;
-    unsigned long bytesafter;
+    Atom realtype = None;
+    int realformat = 0;
+    unsigned long bytesafter = 0;
     long *data=NULL;
-    unsigned long length;
+    unsigned long length = 0;
     Atom atom;
     Atom XIM_Servers;
     int i, ret;
@@ -178,18 +179,19 @@ static int DeleteXi18nAtom (NimfxXim *xim)
     xim->address.selection = atom;
 
     XIM_Servers = XInternAtom (xim->display, XIM_SERVERS, False);
-    XGetWindowProperty (xim->display,
-                        root,
-                        XIM_Servers,
-                        0L,
-                        1000000L,
-                        False,
-                        XA_ATOM,
-                        &realtype,
-                        &realformat,
-                        &length,
-                        &bytesafter,
-                        (unsigned char **) (&data));
+    if (XGetWindowProperty (xim->display,
+                            root,
+                            XIM_Servers,
+                            0L,
+                            1000000L,
+                            False,
+                            XA_ATOM,
+                            &realtype,
+                            &realformat,
+                            &length,
+                            &bytesafter,
+                            (unsigned char **) (&data)) != Success)
+        return False;
     if (realtype != XA_ATOM || realformat != 32) {
         if (data != NULL)
             XFree ((char *) data);
@@ -249,7 +251,7 @@ ReturnSelectionNotify (NimfxXim *xim, XSelectionRequestEvent *ev)
   event.xselection.property = property;
 
   if (ev->target == xim->address.Localename)
-    data = "@locale=C" SUPPORTED_LOCALES;
+    data = "@locale=C," SUPPORTED_LOCALES;
   else if (ev->target == xim->address.Transportname)
     data = "@transport=X/";
 
@@ -310,6 +312,18 @@ Status xi18n_closeIM (NimfxXim *xim)
     }
     DeleteXi18nAtom (xim);
     return True;
+}
+
+void xi18n_closeIM_disconnected (NimfxXim *xim)
+{
+    while (xim->address.clients)
+        _Xi18nDeleteClient (xim, xim->address.clients->connect_id);
+    while (xim->address.free_clients)
+    {
+        Xi18nClient *client = xim->address.free_clients;
+        xim->address.free_clients = client->next;
+        g_free (client);
+    }
 }
 
 static void EventToWireEvent (XEvent *ev, xEvent *event,
