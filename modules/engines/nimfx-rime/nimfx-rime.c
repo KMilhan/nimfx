@@ -132,15 +132,21 @@ update (NimfxRime *rime)
   if (shared.api->get_context (rime->session_id, &context))
   {
     /* The preedit is the text that Rime would commit, and the auxiliary text is
-     * what the user has typed for it. */
-    gboolean     has_text = context.composition.length > 0;
-    const gchar *preview  = has_text ? context.commit_text_preview : NULL;
-    const gchar *typed    = has_text ? context.composition.preedit : NULL;
+     * what the user has typed for it. Fall back to the typed text when Rime
+     * has no preview (for example reverse lookup or switcher menus). */
+    gboolean     has_text   = context.composition.length > 0;
+    const gchar *preview    = has_text ? context.commit_text_preview : NULL;
+    const gchar *typed      = has_text ? context.composition.preedit : NULL;
+    gint         typed_pos  = typed ? count_characters (typed, context.composition.cursor_pos) : 0;
 
-    nimfx_engine_set_preedit (engine, preview ? preview : "", NULL,
-                              preview ? g_utf8_strlen (preview, -1) : 0);
-    nimfx_engine_set_auxiliary_text (engine, typed, typed ?
-                                     count_characters (typed, context.composition.cursor_pos) : 0);
+    if (preview != NULL)
+      nimfx_engine_set_preedit (engine, preview, NULL, g_utf8_strlen (preview, -1));
+    else if (typed != NULL)
+      nimfx_engine_set_preedit (engine, typed, NULL, typed_pos);
+    else
+      nimfx_engine_set_preedit (engine, "", NULL, 0);
+
+    nimfx_engine_set_auxiliary_text (engine, typed, typed_pos);
     update_candidates (engine, &context.menu);
     rime->is_composing = has_text || context.menu.num_candidates > 0;
   }
@@ -172,6 +178,53 @@ nimfx_rime_reset (NimfxEngine *engine)
   update (rime);
 }
 
+static int
+translate_modifiers (const NimfxEvent *event)
+{
+  guint32 state = event->key.state;
+  guint32 mask  = state & (NIMFX_SHIFT_MASK   | NIMFX_LOCK_MASK |
+                           NIMFX_CONTROL_MASK | NIMFX_MOD1_MASK |
+                           NIMFX_SUPER_MASK);
+
+  if (state & (NIMFX_MOD4_MASK | NIMFX_HYPER_MASK))
+    mask |= NIMFX_SUPER_MASK;
+  if (state & NIMFX_META_MASK)
+    mask |= NIMFX_MOD1_MASK;
+  if (event->key.type == NIMFX_EVENT_KEY_RELEASE)
+    mask |= NIMFX_RELEASE_MASK;
+
+  return (int) mask;
+}
+
+static gboolean
+is_modifier_or_media_key (guint32 keyval)
+{
+  switch (keyval)
+  {
+    case NIMFX_KEY_Shift_L:
+    case NIMFX_KEY_Shift_R:
+    case NIMFX_KEY_Control_L:
+    case NIMFX_KEY_Control_R:
+    case NIMFX_KEY_Caps_Lock:
+    case NIMFX_KEY_Shift_Lock:
+    case NIMFX_KEY_Meta_L:
+    case NIMFX_KEY_Meta_R:
+    case NIMFX_KEY_Alt_L:
+    case NIMFX_KEY_Alt_R:
+    case NIMFX_KEY_Super_L:
+    case NIMFX_KEY_Super_R:
+    case NIMFX_KEY_ISO_Level3_Shift:
+    case NIMFX_KEY_Scroll_Lock:
+    case NIMFX_KEY_Print:
+    case 0xff7f: /* Num_Lock */
+    case 0xffed: /* Hyper_L */
+    case 0xffee: /* Hyper_R */
+      return TRUE;
+    default:
+      return keyval >= 0x10080000 && keyval <= 0x1008ffff;
+  }
+}
+
 static NimfxEventResult
 nimfx_rime_filter_event (NimfxEngine      *engine,
                          const NimfxEvent *event)
@@ -181,19 +234,21 @@ nimfx_rime_filter_event (NimfxEngine      *engine,
   NimfxRime *rime = NIMFX_RIME (engine);
 
   if (event->key.type == NIMFX_EVENT_KEY_RELEASE)
-    return NIMFX_EVENT_NOT_HANDLED;
+  {
+    if (rime->session_id == 0 || !shared.api->find_session (rime->session_id))
+      return NIMFX_EVENT_NOT_HANDLED;
+
+    gboolean handled = shared.api->process_key (rime->session_id, event->key.keyval,
+                                                translate_modifiers (event));
+    if (handled || rime->is_composing)
+      update (rime);
+    return handled ? NIMFX_EVENT_HANDLED : NIMFX_EVENT_NOT_HANDLED;
+  }
 
   gboolean was_composing = rime->is_composing;
-  gboolean is_shortcut   = event->key.state & (NIMFX_CONTROL_MASK | NIMFX_MOD1_MASK |
-                                               NIMFX_MOD4_MASK    | NIMFX_SUPER_MASK |
-                                               NIMFX_HYPER_MASK   | NIMFX_META_MASK);
-
-  /* Not every schema has this key. */
-  if (was_composing && !is_shortcut && event->key.keyval == NIMFX_KEY_Escape)
-  {
-    nimfx_rime_reset (engine);
-    return NIMFX_EVENT_HANDLED;
-  }
+  gboolean is_shortcut   = (event->key.state & (NIMFX_CONTROL_MASK | NIMFX_MOD1_MASK |
+                                                NIMFX_MOD4_MASK    | NIMFX_SUPER_MASK |
+                                                NIMFX_HYPER_MASK   | NIMFX_META_MASK)) != 0;
 
   if (!ensure_session (rime))
   {
@@ -202,13 +257,22 @@ nimfx_rime_filter_event (NimfxEngine      *engine,
   }
 
   gboolean handled = shared.api->process_key (rime->session_id, event->key.keyval,
-                                              event->key.state & NIMFX_MODIFIER_MASK);
+                                              translate_modifiers (event));
 
   update (rime);
 
+  /* Not every schema binds Escape. Fall back to reset only when Rime ignored
+   * Escape while a composition was active (so closing F4 switcher keeps text). */
+  if (!handled && was_composing && !is_shortcut && event->key.keyval == NIMFX_KEY_Escape)
+  {
+    nimfx_rime_reset (engine);
+    handled = TRUE;
+  }
+
   /* Programs on Wayland would let a key such as Left change their text while the
-   * composition is still there. */
-  if (shared.is_wayland && (was_composing || rime->is_composing))
+   * composition is still there. Never swallow bare modifiers or media keys. */
+  if (shared.is_wayland && (was_composing || rime->is_composing) &&
+      !is_modifier_or_media_key (event->key.keyval))
     handled |= !is_shortcut;
 
   return handled ? NIMFX_EVENT_HANDLED : NIMFX_EVENT_NOT_HANDLED;
@@ -255,12 +319,18 @@ nimfx_rime_go_to_page (NimfxEngine *engine,
   {
     guint previous = current;
 
-    shared.api->process_key (rime->session_id,
-                             page > current ? NIMFX_KEY_Page_Down : NIMFX_KEY_Page_Up, 0);
+#ifdef HAVE_RIME_CHANGE_PAGE
+    if (RIME_API_AVAILABLE (shared.api, change_page))
+      shared.api->change_page (rime->session_id, page < current);
+    else
+#endif
+      shared.api->process_key (rime->session_id,
+                               page > current ? NIMFX_KEY_Page_Down : NIMFX_KEY_Page_Up, 0);
     update (rime);
     current = nimfx_candidates_get_page (candidates);
 
-    if (current == previous || current == 0)
+    if (nimfx_candidates_get_length (candidates) == 0 ||
+        current == previous || current == 0)
       break;
   }
 }
@@ -342,9 +412,17 @@ on_notification (G_GNUC_UNUSED void         *user_data,
       g_message ("Rime is ready");
     /* The others work. Debian can have fewer schemas than its default.yaml lists. */
     else if (g_strcmp0 (value, "failure") == 0)
-      g_warning ("Rime could not prepare all of its dictionaries. See nimfx-rime.WARNING in %s",
+      g_warning ("Rime could not prepare all of its dictionaries. See rime.nimfx.WARNING in %s",
                  g_get_tmp_dir ());
   }
+}
+
+static gboolean
+env_nonempty (const gchar *name)
+{
+  const gchar *value = g_getenv (name);
+
+  return value != NULL && *value != '\0';
 }
 
 static void
@@ -360,7 +438,10 @@ nimfx_rime_load (GSettings *settings)
   shared.settings      = g_object_ref (settings);
   shared.engines       = g_ptr_array_new ();
   shared.is_simplified = g_settings_get_boolean (settings, SIMPLIFICATION);
-  shared.is_wayland    = g_strcmp0 (g_getenv ("XDG_SESSION_TYPE"), "wayland") == 0;
+  shared.is_wayland    = g_strcmp0 (g_getenv ("XDG_SESSION_TYPE"), "wayland") == 0 ||
+                         env_nonempty ("WAYLAND_DISPLAY") ||
+                         env_nonempty ("NIMFX_WAYLAND_SOCKET") ||
+                         env_nonempty ("WAYLAND_SOCKET");
   g_signal_connect (settings, "changed::" SIMPLIFICATION,
                     G_CALLBACK (on_simplification_changed), NULL);
 
@@ -373,7 +454,7 @@ nimfx_rime_load (GSettings *settings)
   traits.distribution_code_name = "nimfx-rime";
   traits.distribution_version   = RIME_API_AVAILABLE (shared.api, get_version) ?
     shared.api->get_version () : "unknown";
-  traits.app_name               = "nimfx-rime";
+  traits.app_name               = "rime.nimfx";
 
   /* Before 1.13, librime aborts when a process calls setup () twice. */
   if (!has_setup && RIME_API_AVAILABLE (shared.api, setup))

@@ -218,6 +218,29 @@ test_unused_keys (void)
     g_assert_false (nimfx_test_ic_press (program, 'c', NIMFX_CONTROL_MASK));
     /* The text would change under the composition. */
     g_assert_cmpint (nimfx_test_ic_press (program, NIMFX_KEY_F9, 0), ==, shared.is_wayland);
+    /* Bare modifiers and XF86 media keys must never be swallowed on Wayland. */
+    g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Control_L, 0));
+    g_assert_false (nimfx_test_ic_press (program, 0x1008ff13, 0));
+    /* Super (Mod4) shortcuts must pass through rather than being typed into Rime. */
+    g_assert_false (nimfx_test_ic_press (program, 'a', NIMFX_MOD4_MASK));
+    g_assert_false (nimfx_test_ic_press (program, '1', NIMFX_MOD4_MASK));
+    nimfx_test_ic_reset (program);
+
+    /* Num Lock (Mod2) must not disable Rime key bindings. */
+    nimfx_test_ic_type (program, "shi");
+    g_assert_cmpuint (nimfx_candidates_get_page (get_candidates (program)), ==, 1);
+    g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Page_Down, NIMFX_MOD2_MASK));
+    g_assert_cmpuint (nimfx_candidates_get_page (get_candidates (program)), ==, 2);
+    g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Escape, NIMFX_MOD2_MASK));
+    g_assert_cmpstr (program->preedit, ==, "");
+
+    /* F4 switcher followed by Escape closes the switcher without clearing composition. */
+    nimfx_test_ic_type (program, "ni");
+    if (nimfx_test_ic_press (program, NIMFX_KEY_F4, NIMFX_MOD2_MASK))
+    {
+      g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Escape, 0));
+      g_assert_cmpstr (program->preedit, ==, "你");
+    }
     nimfx_test_ic_reset (program);
 
     shared.api->set_option (get_session (program), "ascii_mode", True);

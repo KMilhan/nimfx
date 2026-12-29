@@ -28,6 +28,7 @@ struct _NimfxLibhangul
 
   HangulInputContext *context;
   guint               settings_version;
+  gchar              *last_method;
   /* Chinese characters or symbols for the text that is being composed */
   HanjaList          *hanja_list;
   gint                current_page;
@@ -57,10 +58,28 @@ static struct
 
 G_DEFINE_DYNAMIC_TYPE (NimfxLibhangul, nimfx_libhangul, NIMFX_TYPE_ENGINE);
 
+static void nimfx_libhangul_reset (NimfxEngine *engine);
+
+static const gchar *
+resolve_method (const gchar *method)
+{
+  if (method != NULL && hangul_keyboard_list_get_keyboard (method) != NULL)
+    return method;
+
+  return "2";
+}
+
 static void
 apply_settings (NimfxLibhangul *hangul)
 {
-  hangul_ic_select_keyboard (hangul->context, shared.method);
+  const gchar *method = resolve_method (shared.method);
+
+  if (hangul->last_method != NULL && g_strcmp0 (hangul->last_method, method) != 0)
+    nimfx_libhangul_reset (NIMFX_ENGINE (hangul));
+
+  g_free (hangul->last_method);
+  hangul->last_method = g_strdup (method);
+  hangul_ic_select_keyboard (hangul->context, method);
   hangul_ic_set_option (hangul->context, HANGUL_IC_OPTION_AUTO_REORDER,
                         shared.auto_reordering);
 #if HAVE_DECL_HANGUL_IC_OPTION_COMBI_ON_DOUBLE_STROKE
@@ -263,9 +282,11 @@ filter_candidate_key (NimfxLibhangul *hangul,
       turn_page (hangul, 1);
       break;
     case NIMFX_KEY_Home:
+    case 0xff95: /* KP_Home */
       show_page (hangul, 1, FALSE);
       break;
     case NIMFX_KEY_End:
+    case 0xff9c: /* KP_End */
       show_page (hangul, hangul->n_pages, TRUE);
       break;
     case NIMFX_KEY_Escape:
@@ -281,20 +302,37 @@ filter_candidate_key (NimfxLibhangul *hangul,
   }
 }
 
-/* Before version 0.2, libhangul always makes ㄲ of two ㄱ. Users who type double
- * consonants only with Shift get the first ㄱ as a text of its own. */
+/* Before version 0.2, libhangul always makes ㄲ of two ㄱ (and 갂/갔 in
+ * jongseong). Users who type double consonants only with Shift get the first
+ * syllable or consonant as text of its own. */
 static gboolean
 separate_consonants (NimfxLibhangul *hangul,
                      guint           keyval)
 {
   const ucschar *preedit = hangul_ic_get_preedit_string (hangul->context);
+  gboolean       match   = FALSE;
 
-  /* ㄱ ㄷ ㅂ ㅅ ㅈ */
-  if (!((keyval == 'r' && preedit[0] == 0x3131) ||
-        (keyval == 'e' && preedit[0] == 0x3137) ||
-        (keyval == 'q' && preedit[0] == 0x3142) ||
-        (keyval == 't' && preedit[0] == 0x3145) ||
-        (keyval == 'w' && preedit[0] == 0x3148)) || preedit[1] != 0)
+  if (preedit[0] == 0 || preedit[1] != 0)
+    return FALSE;
+
+  /* Standalone initial consonants: ㄱ ㄷ ㅂ ㅅ ㅈ */
+  if ((keyval == 'r' && preedit[0] == 0x3131) ||
+      (keyval == 'e' && preedit[0] == 0x3137) ||
+      (keyval == 'q' && preedit[0] == 0x3142) ||
+      (keyval == 't' && preedit[0] == 0x3145) ||
+      (keyval == 'w' && preedit[0] == 0x3148))
+  {
+    match = TRUE;
+  }
+  /* Syllables ending in jongseong ㄱ (offset 1) or ㅅ (offset 19) */
+  else if (preedit[0] >= 0xac00 && preedit[0] <= 0xd7a3)
+  {
+    guint jong = (preedit[0] - 0xac00) % 28;
+
+    match = (keyval == 'r' && jong == 1) || (keyval == 't' && jong == 19);
+  }
+
+  if (!match)
     return FALSE;
 
   commit_ucs4 (hangul, preedit);
@@ -306,11 +344,31 @@ separate_consonants (NimfxLibhangul *hangul,
 }
 
 static gboolean
-is_ignored (const NimfxEvent *event)
+is_modifier_key (guint32 keyval)
 {
-  return event->key.type   == NIMFX_EVENT_KEY_RELEASE ||
-         event->key.keyval == NIMFX_KEY_Shift_L       ||
-         event->key.keyval == NIMFX_KEY_Shift_R;
+  switch (keyval)
+  {
+    case NIMFX_KEY_Shift_L:
+    case NIMFX_KEY_Shift_R:
+    case NIMFX_KEY_Control_L:
+    case NIMFX_KEY_Control_R:
+    case NIMFX_KEY_Caps_Lock:
+    case NIMFX_KEY_Shift_Lock:
+    case NIMFX_KEY_Meta_L:
+    case NIMFX_KEY_Meta_R:
+    case NIMFX_KEY_Alt_L:
+    case NIMFX_KEY_Alt_R:
+    case NIMFX_KEY_Super_L:
+    case NIMFX_KEY_Super_R:
+    case NIMFX_KEY_ISO_Level3_Shift:
+    case NIMFX_KEY_Scroll_Lock:
+    case 0xff7f: /* Num_Lock */
+    case 0xffed: /* Hyper_L */
+    case 0xffee: /* Hyper_R */
+      return TRUE;
+    default:
+      return FALSE;
+  }
 }
 
 static gboolean
@@ -323,7 +381,7 @@ static gboolean
 nimfx_libhangul_needs_surrounding (NimfxEngine      *engine,
                                    const NimfxEvent *event)
 {
-  return !is_ignored (event) && is_hanja_key (event) &&
+  return event->key.type != NIMFX_EVENT_KEY_RELEASE && is_hanja_key (event) &&
          !candidates_are_visible (NIMFX_LIBHANGUL (engine)) &&
          *nimfx_engine_get_preedit (engine) == '\0';
 }
@@ -332,12 +390,14 @@ static gboolean
 filter_key (NimfxLibhangul   *hangul,
             const NimfxEvent *event)
 {
+  const gchar *method = resolve_method (shared.method);
+
   /* The layout ro uses the letters that the keyboard types. The others are about
    * the positions of the keys. */
-  guint keyval = g_str_equal (shared.method, "ro") ?
+  guint keyval = g_str_equal (method, "ro") ?
     event->key.keyval : nimfx_event_keycode_to_qwerty_keyval (event);
 
-  if (!shared.double_consonant_rule && g_str_equal (shared.method, "2") &&
+  if (!shared.double_consonant_rule && g_str_equal (method, "2") &&
       separate_consonants (hangul, keyval))
     return TRUE;
 
@@ -382,7 +442,7 @@ nimfx_libhangul_filter_event (NimfxEngine      *engine,
 
   NimfxLibhangul *hangul = NIMFX_LIBHANGUL (engine);
 
-  if (is_ignored (event))
+  if (event->key.type == NIMFX_EVENT_KEY_RELEASE)
     return NIMFX_EVENT_NOT_HANDLED;
 
   if (hangul->settings_version != shared.version)
@@ -396,6 +456,11 @@ nimfx_libhangul_filter_event (NimfxEngine      *engine,
     close_candidates (hangul);
     return NIMFX_EVENT_HANDLED;
   }
+
+  /* Ignore pure modifier/lock presses so they do not split Hangul syllables
+   * or get swallowed while the Hanja candidate list is visible. */
+  if (is_modifier_key (event->key.keyval))
+    return NIMFX_EVENT_NOT_HANDLED;
 
   if (event->key.state & SHORTCUT_MASK)
   {
@@ -484,7 +549,7 @@ nimfx_libhangul_init (NimfxLibhangul *hangul)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  hangul->context = hangul_ic_new (shared.method);
+  hangul->context = hangul_ic_new (resolve_method (shared.method));
   apply_settings (hangul);
 }
 
@@ -496,6 +561,7 @@ nimfx_libhangul_finalize (GObject *object)
   NimfxLibhangul *hangul = NIMFX_LIBHANGUL (object);
 
   g_clear_pointer (&hangul->hanja_list, hanja_list_delete);
+  g_clear_pointer (&hangul->last_method, g_free);
   hangul_ic_delete (hangul->context);
 
   G_OBJECT_CLASS (nimfx_libhangul_parent_class)->finalize (object);

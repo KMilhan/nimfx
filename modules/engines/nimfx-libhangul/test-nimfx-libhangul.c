@@ -172,11 +172,32 @@ test_editing_keys (void)
   g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Return, 0));
   nimfx_test_ic_assert_log (program, "commit(하) preedit(,0) end");
 
-  /* Shift comes before each double consonant. */
-  nimfx_test_ic_type (program, "g");
+  /* Pure modifier and lock keys must not flush or split an active syllable. */
+  nimfx_test_ic_type (program, "gk");
   g_string_truncate (program->log, 0);
   g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Shift_L, 0));
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Control_L, 0));
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Alt_L, 0));
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Caps_Lock, 0));
+  g_assert_false (nimfx_test_ic_press (program, 0xff7f, 0));
   nimfx_test_ic_assert_log (program, "");
+  nimfx_test_ic_type (program, "s");
+  g_assert_cmpstr (program->preedit, ==, "한");
+  nimfx_test_ic_reset (program);
+
+  /* A modifier-based Hanja shortcut works on active preedit without flushing it. */
+  const gchar *ctrl_h[] = { "<Control> h", NULL };
+  g_settings_set_strv (settings, "hanja-keys", ctrl_h);
+  nimfx_test_ic_type (program, "gks");
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Control_L, 0));
+  g_assert_cmpstr (program->preedit, ==, "한");
+  g_assert_true (nimfx_test_ic_press (program, 'h', NIMFX_CONTROL_MASK));
+  g_assert_cmpuint (count_candidates (program), >, 1);
+  /* Pure modifier while candidates are visible is not swallowed. */
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Alt_L, 0));
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Escape, 0));
+  g_settings_reset (settings, "hanja-keys");
+  nimfx_test_ic_reset (program);
 
   nimfx_test_ic_free (program);
 }
@@ -210,12 +231,12 @@ test_layout_changes (void)
 {
   NimfxTestIC *program = program_new ();
 
-  nimfx_test_ic_type (program, "k");
-  g_assert_cmpstr (program->preedit, ==, "ㅏ");
-  nimfx_test_ic_reset (program);
-
+  /* Switching layout mid-composition flushes the old buffer cleanly. */
+  nimfx_test_ic_type (program, "gk");
+  g_assert_cmpstr (program->preedit, ==, "하");
   nimfx_engine_set_method (nimfx_service_ic_get_engine (NIMFX_SERVICE_IC (program)), "3f");
   nimfx_test_ic_type (program, "k");
+  g_assert_cmpstr (program->text->str, ==, "하");
   g_assert_cmpstr (program->preedit, ==, "ㄱ");
   g_settings_reset (settings, "get-method-infos");
 
@@ -349,6 +370,12 @@ test_pages (void)
   g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, 1);
   g_assert_cmpint (nimfx_candidates_get_selected (candidates), ==,
                    nimfx_candidates_get_length (candidates) - 1);
+
+  /* KP_End and KP_Home navigate pages too. */
+  nimfx_test_ic_press (program, 0xff9c, 0);
+  g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, n_pages);
+  nimfx_test_ic_press (program, 0xff95, 0);
+  g_assert_cmpuint (nimfx_candidates_get_page (candidates), ==, 1);
 
   nimfx_test_ic_free (program);
 }
