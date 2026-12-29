@@ -59,13 +59,25 @@ libnimfx_wayland_la_CFLAGS = \
 libnimfx_wayland_la_LDFLAGS = -avoid-version -module
 libnimfx_wayland_la_LIBADD  = $(top_builddir)/libnimfx-server/libnimfx-server.la $(top_builddir)/libnimfx/libnimfx.la $(NIMFX_WAYLAND_DEPS_LIBS)
 
-check_PROGRAMS = test-wayland-ic
+check_PROGRAMS = test-wayland-ic test-wayland-popup
 TESTS = $(check_PROGRAMS)
 test_wayland_ic_SOURCES = \
 	test-wayland-ic.c \
 	$(libnimfx_wayland_la_SOURCES)
 test_wayland_ic_CFLAGS = $(libnimfx_wayland_la_CFLAGS) -DNIMFX_COMPILATION
 test_wayland_ic_LDADD  = \
+	$(top_builddir)/libnimfx-server/libnimfx-server-private.la \
+	$(NIMFX_WAYLAND_DEPS_LIBS)
+
+test_wayland_popup_SOURCES = \
+	test-wayland-popup.c \
+	input-method-unstable-v1-client-protocol.h \
+	input-method-unstable-v1-protocol.c \
+	input-method-unstable-v2-client-protocol.h \
+	input-method-unstable-v2-protocol.c \
+	$(NULL)
+test_wayland_popup_CFLAGS = $(libnimfx_wayland_la_CFLAGS) -DNIMFX_COMPILATION -I$(srcdir)
+test_wayland_popup_LDADD  = \
 	$(top_builddir)/libnimfx-server/libnimfx-server-private.la \
 	$(NIMFX_WAYLAND_DEPS_LIBS)
 

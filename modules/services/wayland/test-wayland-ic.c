@@ -1,4 +1,7 @@
 /* -*- Mode: C; indent-tabs-mode: nil; c-basic-offset: 2; tab-width: 2 -*- */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 /*
  * test-wayland-ic.c
  * This file is part of Nimfx.
@@ -23,7 +26,9 @@
 
 #ifdef HAVE_WAYLAND_SERVER_TESTS
 #include <errno.h>
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <wayland-server.h>
@@ -163,6 +168,78 @@ test_xkb_locked_modifiers (void)
   xkb_context_unref (ctx);
 }
 
+static void
+test_xkb_virtual_modifiers (void)
+{
+  struct xkb_context  *ctx = xkb_context_new (XKB_CONTEXT_NO_FLAGS);
+  struct xkb_keymap   *keymap = xkb_keymap_new_from_names (ctx, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);
+  struct xkb_state    *state = xkb_state_new (keymap);
+  NimfxWaylandModMasks masks;
+
+  nimfx_wayland_mod_masks_init (&masks, keymap);
+  g_assert_cmpuint (masks.super_index, !=, XKB_MOD_INVALID);
+  g_assert_cmpuint (masks.hyper_index, !=, XKB_MOD_INVALID);
+  g_assert_cmpuint (masks.meta_index, !=, XKB_MOD_INVALID);
+
+  /* Custom minimal keymap where Super/Hyper/Meta are virtual modifiers. */
+  const char *custom_keymap =
+    "xkb_keymap {\n"
+    "  xkb_keycodes { <SUP> = 133; <HYP> = 207; <MET> = 205; };\n"
+    "  xkb_types { type \"ONE_LEVEL\" { modifiers = none; map[none] = Level1; }; };\n"
+    "  xkb_compatibility {\n"
+    "    virtual_modifiers Super, Hyper, Meta;\n"
+    "    interpret Super_L { virtualModifier = Super; };\n"
+    "    interpret Hyper_L { virtualModifier = Hyper; };\n"
+    "    interpret Meta_L  { virtualModifier = Meta; };\n"
+    "  };\n"
+    "  xkb_symbols {\n"
+    "    virtual_modifiers Super, Hyper, Meta;\n"
+    "    key <SUP> { [ Super_L ] };\n"
+    "    key <HYP> { [ Hyper_L ] };\n"
+    "    key <MET> { [ Meta_L ] };\n"
+    "    modifier_map Mod4 { <SUP> };\n"
+    "    modifier_map Mod3 { <HYP> };\n"
+    "    modifier_map Mod1 { <MET> };\n"
+    "  };\n"
+    "};\n";
+  struct xkb_keymap *custom =
+    xkb_keymap_new_from_string (ctx, custom_keymap, XKB_KEYMAP_FORMAT_TEXT_V1,
+                                XKB_KEYMAP_COMPILE_NO_FLAGS);
+  g_assert_nonnull (custom);
+  struct xkb_state *cstate = xkb_state_new (custom);
+  NimfxWaylandModMasks cmasks;
+  nimfx_wayland_mod_masks_init (&cmasks, custom);
+  g_assert_cmpuint (cmasks.super_index, !=, XKB_MOD_INVALID);
+  g_assert_cmpuint (cmasks.hyper_index, !=, XKB_MOD_INVALID);
+  g_assert_cmpuint (cmasks.meta_index, !=, XKB_MOD_INVALID);
+
+  /* Set both real and virtual modifier bits so libxkbcommon < 1.8 and >= 1.8 both match. */
+  xkb_state_update_mask (cstate, cmasks.mod4_mask | ((xkb_mod_mask_t) 1 << cmasks.super_index),
+                         0, 0, 0, 0, 0);
+  g_assert_true ((nimfx_wayland_modifiers_from_xkb_state (cstate, &cmasks) & NIMFX_SUPER_MASK) != 0);
+  xkb_state_update_mask (cstate, cmasks.mod3_mask | ((xkb_mod_mask_t) 1 << cmasks.hyper_index),
+                         0, 0, 0, 0, 0);
+  g_assert_true ((nimfx_wayland_modifiers_from_xkb_state (cstate, &cmasks) & NIMFX_HYPER_MASK) != 0);
+  xkb_state_update_mask (cstate, cmasks.mod1_mask | ((xkb_mod_mask_t) 1 << cmasks.meta_index),
+                         0, 0, 0, 0, 0);
+  g_assert_true ((nimfx_wayland_modifiers_from_xkb_state (cstate, &cmasks) & NIMFX_META_MASK) != 0);
+  xkb_state_unref (cstate);
+  xkb_keymap_unref (custom);
+
+  /* NULL keymap sets virtual indices to XKB_MOD_INVALID so Shift index 0 returns 0. */
+  nimfx_wayland_mod_masks_init (&masks, NULL);
+  g_assert_cmpuint (masks.shift_mask, ==, 0);
+  g_assert_cmpuint (masks.super_index, ==, XKB_MOD_INVALID);
+  g_assert_cmpuint (masks.hyper_index, ==, XKB_MOD_INVALID);
+  g_assert_cmpuint (masks.meta_index, ==, XKB_MOD_INVALID);
+  xkb_state_update_mask (state, 1, 0, 0, 0, 0, 0);
+  g_assert_cmpuint (nimfx_wayland_modifiers_from_xkb_state (state, &masks), ==, 0);
+
+  xkb_state_unref (state);
+  xkb_keymap_unref (keymap);
+  xkb_context_unref (ctx);
+}
+
 #ifdef HAVE_WAYLAND_SERVER_TESTS
 /* A compositor that runs in its own thread. Only that thread uses the resources. */
 typedef struct
@@ -184,6 +261,12 @@ typedef struct
   gint                got_vk;
   gint                got_vk_keymap;
   gint                got_keyboard;
+  uint32_t            last_commit_serial;
+  uint32_t            vk_mod_depressed;
+  uint32_t            vk_mod_latched;
+  uint32_t            vk_mod_locked;
+  uint32_t            vk_mod_group;
+  gint                vk_mod_calls;
   GAsyncQueue        *calls;  /* functions to run in the compositor thread */
   GMutex              lock;
   GPtrArray          *log;    /* requests from the input method, in order */
@@ -435,11 +518,19 @@ static void
 mock_vk_modifiers (G_GNUC_UNUSED struct wl_client   *client,
                    struct wl_resource               *resource,
                    uint32_t                          mods_depressed,
-                   G_GNUC_UNUSED uint32_t            mods_latched,
-                   G_GNUC_UNUSED uint32_t            mods_locked,
-                   G_GNUC_UNUSED uint32_t            group)
+                   uint32_t                          mods_latched,
+                   uint32_t                          mods_locked,
+                   uint32_t                          group)
 {
-  mock_log (wl_resource_get_user_data (resource), "modifiers %u", mods_depressed);
+  MockCompositor *comp = wl_resource_get_user_data (resource);
+  g_mutex_lock (&comp->lock);
+  comp->vk_mod_depressed = mods_depressed;
+  comp->vk_mod_latched = mods_latched;
+  comp->vk_mod_locked = mods_locked;
+  comp->vk_mod_group = group;
+  comp->vk_mod_calls++;
+  g_mutex_unlock (&comp->lock);
+  mock_log (comp, "modifiers %u", mods_depressed);
 }
 
 static const struct zwp_virtual_keyboard_v1_interface mock_vk_iface = {
@@ -524,9 +615,13 @@ mock_im_delete_surrounding (G_GNUC_UNUSED struct wl_client   *client,
 static void
 mock_im_commit (G_GNUC_UNUSED struct wl_client   *client,
                 struct wl_resource               *resource,
-                G_GNUC_UNUSED uint32_t            serial)
+                uint32_t                          serial)
 {
-  mock_log (wl_resource_get_user_data (resource), "commit");
+  MockCompositor *comp = wl_resource_get_user_data (resource);
+  g_mutex_lock (&comp->lock);
+  comp->last_commit_serial = serial;
+  g_mutex_unlock (&comp->lock);
+  mock_log (comp, "commit");
 }
 
 static const struct zwp_input_popup_surface_v2_interface mock_popup_iface = {
@@ -2496,6 +2591,429 @@ test_none_start_fails (void)
     pump (5);
   g_assert_cmpuint (count_open_files (), ==, before);
 }
+
+static void
+send_repeated_utf8 (GString *buf, const gchar *ch, guint target_bytes)
+{
+  g_string_set_size (buf, 0);
+  gsize ch_len = strlen (ch);
+  while (buf->len + ch_len <= target_bytes)
+    g_string_append_len (buf, ch, (gssize) ch_len);
+}
+
+static GPtrArray *
+steal_entries (void)
+{
+  GPtrArray *out = g_ptr_array_new_with_free_func (g_free);
+  g_mutex_lock (&session.comp.lock);
+  for (guint i = 0; i < session.comp.log->len; i++)
+    g_ptr_array_add (out, g_strdup (g_ptr_array_index (session.comp.log, i)));
+  g_ptr_array_set_size (session.comp.log, 0);
+  g_mutex_unlock (&session.comp.lock);
+  return out;
+}
+
+static void
+assert_chunked_commits (const gchar *ch, guint total_bytes,
+                        guint first_len, guint second_len, gboolean v2)
+{
+  g_autoptr(GString) text = g_string_new (NULL);
+  send_repeated_utf8 (text, ch, total_bytes);
+  g_assert_cmpuint (text->len, ==, total_bytes);
+
+  clear_log ();
+  nimfx_engine_commit (NIMFX_ENGINE (get_engine ()), text->str);
+  pump (80);
+  g_autoptr(GPtrArray) entries = steal_entries ();
+
+  GPtrArray *chunks = g_ptr_array_new ();
+  guint commits = 0;
+  for (guint i = 0; i < entries->len; i++)
+  {
+    const gchar *e = g_ptr_array_index (entries, i);
+    if (g_str_has_prefix (e, "text "))
+      g_ptr_array_add (chunks, (gpointer) (e + 5));
+    else if (g_str_equal (e, "commit"))
+      commits++;
+  }
+
+  guint expected_chunks = second_len > 0 ? 2 : 1;
+  g_assert_cmpuint (chunks->len, ==, expected_chunks);
+  g_assert_cmpuint (strlen (g_ptr_array_index (chunks, 0)), ==, first_len);
+  g_assert_true (g_utf8_validate (g_ptr_array_index (chunks, 0), -1, NULL));
+  if (second_len > 0)
+  {
+    g_assert_cmpuint (strlen (g_ptr_array_index (chunks, 1)), ==, second_len);
+    g_assert_true (g_utf8_validate (g_ptr_array_index (chunks, 1), -1, NULL));
+  }
+  if (v2)
+    g_assert_cmpuint (commits, ==, expected_chunks);
+  g_ptr_array_unref (chunks);
+}
+
+static void
+test_v2_long_commit_splits_utf8 (void)
+{
+  v2_begin ();
+  /* 4002B emoji (1000 * 4 + 2? use 1000 emoji + "ab" = 4002 -> 3996 + 6 or 999*4+2=3998+4). */
+  g_autoptr(GString) emoji = g_string_new ("aa");
+  while (emoji->len < 4002)
+    g_string_append (emoji, "😀");
+  g_assert_cmpuint (emoji->len, ==, 4002);
+  clear_log ();
+  nimfx_engine_commit (NIMFX_ENGINE (get_engine ()), emoji->str);
+  pump (80);
+  g_autoptr(GPtrArray) entries = steal_entries ();
+  GPtrArray *chunks = g_ptr_array_new ();
+  guint commits = 0;
+  for (guint i = 0; i < entries->len; i++)
+  {
+    const gchar *e = g_ptr_array_index (entries, i);
+    if (g_str_has_prefix (e, "text "))
+      g_ptr_array_add (chunks, (gpointer) (e + 5));
+    else if (g_str_equal (e, "commit"))
+      commits++;
+  }
+  g_assert_cmpuint (chunks->len, ==, 2);
+  g_assert_cmpuint (strlen (g_ptr_array_index (chunks, 0)), ==, 3998);
+  g_assert_cmpuint (strlen (g_ptr_array_index (chunks, 1)), ==, 4);
+  g_assert_true (g_utf8_validate (g_ptr_array_index (chunks, 0), -1, NULL));
+  g_assert_true (g_utf8_validate (g_ptr_array_index (chunks, 1), -1, NULL));
+  g_assert_cmpuint (commits, ==, 2);
+  g_ptr_array_unref (chunks);
+
+  /* 4501B Hangul ("a" + 1500 * "한" -> 3997 + 504). */
+  g_autoptr(GString) hangul = g_string_new ("a");
+  while (hangul->len < 4501)
+    g_string_append (hangul, "한");
+  g_assert_cmpuint (hangul->len, ==, 4501);
+  clear_log ();
+  nimfx_engine_commit (NIMFX_ENGINE (get_engine ()), hangul->str);
+  pump (80);
+  g_clear_pointer (&entries, g_ptr_array_unref);
+  entries = steal_entries ();
+  chunks = g_ptr_array_new ();
+  for (guint i = 0; i < entries->len; i++)
+  {
+    const gchar *e = g_ptr_array_index (entries, i);
+    if (g_str_has_prefix (e, "text "))
+      g_ptr_array_add (chunks, (gpointer) (e + 5));
+  }
+  g_assert_cmpuint (chunks->len, ==, 2);
+  g_assert_cmpuint (strlen (g_ptr_array_index (chunks, 0)), ==, 3997);
+  g_assert_cmpuint (strlen (g_ptr_array_index (chunks, 1)), ==, 504);
+  g_ptr_array_unref (chunks);
+
+  /* Exact 3999B ASCII fits in a single chunk. */
+  assert_chunked_commits ("a", 3999, 3999, 0, TRUE);
+}
+
+static void
+test_v2_long_preedit_truncates_utf8 (void)
+{
+  v2_begin ();
+  g_autoptr(GString) emoji = g_string_new ("aa");
+  while (emoji->len < 4002)
+    g_string_append (emoji, "😀");
+  NimfxPreeditAttr attr = { .type = NIMFX_PREEDIT_ATTR_HIGHLIGHT, .start_index = 0, .end_index = 2000 };
+  NimfxPreeditAttr *attrs[] = { &attr, NULL };
+
+  clear_log ();
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*exceeded 3999 bytes*");
+  nimfx_engine_set_preedit (NIMFX_ENGINE (get_engine ()), emoji->str, attrs, 2000);
+  pump (80);
+  g_test_assert_expected_messages ();
+
+  g_autoptr(GPtrArray) entries = steal_entries ();
+  gboolean saw_preedit = FALSE;
+  for (guint i = 0; i < entries->len; i++)
+  {
+    const gchar *e = g_ptr_array_index (entries, i);
+    if (g_str_has_prefix (e, "preedit "))
+    {
+      saw_preedit = TRUE;
+      g_assert_cmpuint (strlen (e + 8), ==, 3998);
+      g_assert_true (g_utf8_validate (e + 8, -1, NULL));
+    }
+  }
+  g_assert_true (saw_preedit);
+  nimfx_engine_set_preedit (NIMFX_ENGINE (get_engine ()), "", NULL, 0);
+  clear_log ();
+}
+
+static void
+test_v2_deactivate_resets_vk_modifiers (void)
+{
+  v2_begin ();
+  on_compositor (press_shift);
+  g_assert_true (wait_logged ("modifiers 1", 1));
+
+  g_mutex_lock (&session.comp.lock);
+  gint before = session.comp.vk_mod_calls;
+  g_mutex_unlock (&session.comp.lock);
+
+  on_compositor (deactivate);
+  g_assert_true (wait_logged ("ungrab", 1));
+  pump (30);
+
+  g_mutex_lock (&session.comp.lock);
+  g_assert_cmpint (session.comp.vk_mod_calls, >, before);
+  g_assert_cmpuint (session.comp.vk_mod_depressed, ==, 0);
+  g_assert_cmpuint (session.comp.vk_mod_latched, ==, 0);
+  g_mutex_unlock (&session.comp.lock);
+
+  v2_reactivate ();
+  on_compositor (release_shift);
+  clear_log ();
+}
+
+static void
+send_sealed_keymap_now (MockCompositor *comp)
+{
+  struct xkb_context *ctx = xkb_context_new (XKB_CONTEXT_NO_FLAGS);
+  struct xkb_keymap  *keymap = xkb_keymap_new_from_names (ctx, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);
+  char *str = xkb_keymap_get_as_string (keymap, XKB_KEYMAP_FORMAT_TEXT_V1);
+  size_t len = strlen (str) + 1;
+  int memfd = memfd_create ("nimfx-sealed-keymap", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+  g_assert_cmpint (memfd, >=, 0);
+  g_assert_cmpint (write (memfd, str, len), ==, (gssize) len);
+  g_assert_cmpint (fcntl (memfd, F_ADD_SEALS,
+                          F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL), ==, 0);
+  g_autofree gchar *proc_path = g_strdup_printf ("/proc/self/fd/%d", memfd);
+  int ro_fd = open (proc_path, O_RDONLY | O_CLOEXEC);
+  g_assert_cmpint (ro_fd, >=, 0);
+  zwp_input_method_keyboard_grab_v2_send_keymap (comp->grab_resource,
+                                                 WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1,
+                                                 ro_fd, (uint32_t) len);
+  close (ro_fd);
+  close (memfd);
+  free (str);
+  xkb_keymap_unref (keymap);
+  xkb_context_unref (ctx);
+}
+
+static void
+test_v2_sealed_readonly_keymap (void)
+{
+  v2_begin ();
+  gint before = g_atomic_int_get (&session.comp.got_vk_keymap);
+  on_compositor (send_sealed_keymap_now);
+  for (gint i = 0; i < 400 && g_atomic_int_get (&session.comp.got_vk_keymap) == before; i++)
+    pump (5);
+  g_assert_cmpint (g_atomic_int_get (&session.comp.got_vk_keymap), >, before);
+}
+
+static void
+press_z_and_deactivate_v2 (MockCompositor *comp)
+{
+  press_z (comp);
+  deactivate (comp);
+}
+
+static void
+test_v2_deactivate_drops_unflushed_pending_text (void)
+{
+  v2_begin ();
+  on_compositor (press_enter);
+  g_assert_true (wait_logged ("key 28 down", 1));
+  on_compositor (press_z);
+  on_compositor (release_z);
+  g_assert_true (wait_logged ("preedit ㅋ", 1));
+  clear_log ();
+
+  /* Single compositor batch: commit queued text then deactivate before prepare(). */
+  on_compositor (press_z_and_deactivate_v2);
+  g_assert_true (wait_logged ("ungrab", 1));
+  pump (50);
+  g_assert_cmpuint (count_logged ("text ㅋ"), ==, 0);
+  v2_reactivate ();
+}
+
+static void
+test_v2_reactivate_while_active_and_serial (void)
+{
+  v2_begin ();
+  on_compositor (press_z);
+  on_compositor (release_z);
+  g_assert_true (wait_logged ("preedit ㅋ", 1));
+  clear_log ();
+
+  uint32_t s1 = NIMFX_WAYLAND (session.service)->serial;
+  on_compositor (activate);
+  pump (80);
+  uint32_t s2 = NIMFX_WAYLAND (session.service)->serial;
+  g_assert_cmpuint (s2, ==, s1 + 1);
+  g_assert_true (wait_logged ("ungrab", 1));
+  clear_log ();
+}
+
+static void
+change_text_without_surrounding (MockCompositor *comp)
+{
+  zwp_input_method_v2_send_text_change_cause (comp->im_resource, 1 /* other */);
+  zwp_input_method_v2_send_done (comp->im_resource);
+}
+
+static void
+test_v2_external_change_without_surrounding_clears_stale (void)
+{
+  v2_begin ();
+  on_compositor (tell_text);
+  pump (40);
+  g_assert_nonnull (NIMFX_WAYLAND (session.service)->wic->surrounding_text);
+
+  on_compositor (change_text_without_surrounding);
+  pump (40);
+  g_assert_null (NIMFX_WAYLAND (session.service)->wic->surrounding_text);
+}
+
+static void
+test_v1_long_commit_splits_utf8 (void)
+{
+  v1_begin ();
+  g_autoptr(GString) emoji = g_string_new ("aa");
+  while (emoji->len < 4002)
+    g_string_append (emoji, "😀");
+  clear_log ();
+  nimfx_engine_commit (NIMFX_ENGINE (get_engine ()), emoji->str);
+  pump (80);
+  g_autoptr(GPtrArray) entries = steal_entries ();
+  GPtrArray *chunks = g_ptr_array_new ();
+  for (guint i = 0; i < entries->len; i++)
+  {
+    const gchar *e = g_ptr_array_index (entries, i);
+    if (g_str_has_prefix (e, "text "))
+      g_ptr_array_add (chunks, (gpointer) (e + 5));
+  }
+  g_assert_cmpuint (chunks->len, ==, 2);
+  g_assert_cmpuint (strlen (g_ptr_array_index (chunks, 0)), ==, 3998);
+  g_assert_cmpuint (strlen (g_ptr_array_index (chunks, 1)), ==, 4);
+  g_ptr_array_unref (chunks);
+
+  /* Delete-only commit on v1 sends delete plus empty commit_string. */
+  clear_log ();
+  on_compositor (tell_text);
+  pump (30);
+  nimfx_engine_delete_surrounding (NIMFX_ENGINE (get_engine ()), -1, 1);
+  pump (60);
+  assert_log ("delete -3 3, text ");
+}
+
+static void
+test_v1_long_preedit_truncates_utf8 (void)
+{
+  v1_begin ();
+  g_autoptr(GString) emoji = g_string_new ("aa");
+  while (emoji->len < 4002)
+    g_string_append (emoji, "😀");
+  NimfxPreeditAttr attr = { .type = NIMFX_PREEDIT_ATTR_HIGHLIGHT, .start_index = 0, .end_index = 2000 };
+  NimfxPreeditAttr *attrs[] = { &attr, NULL };
+
+  clear_log ();
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*exceeded 1999 bytes*");
+  nimfx_engine_set_preedit (NIMFX_ENGINE (get_engine ()), emoji->str, attrs, 2000);
+  pump (80);
+  g_test_assert_expected_messages ();
+
+  g_autoptr(GPtrArray) entries = steal_entries ();
+  gboolean saw_preedit = FALSE;
+  for (guint i = 0; i < entries->len; i++)
+  {
+    const gchar *e = g_ptr_array_index (entries, i);
+    if (g_str_has_prefix (e, "preedit "))
+    {
+      saw_preedit = TRUE;
+      g_assert_cmpuint (strlen (e + 8), ==, 1998);
+      g_assert_true (g_utf8_validate (e + 8, -1, NULL));
+    }
+  }
+  g_assert_true (saw_preedit);
+  nimfx_engine_set_preedit (NIMFX_ENGINE (get_engine ()), "", NULL, 0);
+  clear_log ();
+}
+
+static void
+test_v1_deactivate_releases_keys (void)
+{
+  v1_begin ();
+  on_compositor (press_enter);
+  g_assert_true (wait_logged ("key 28 down", 1));
+  on_compositor (deactivate_v1);
+  g_assert_true (wait_logged ("key 28 up", 1));
+  v1_reactivate ();
+}
+
+typedef struct
+{
+  MockCompositor *comp;
+  int             client_fd;
+} AttachClientData;
+
+static gpointer
+serve_single_fd (gpointer data)
+{
+  MockCompositor *comp = data;
+  struct wl_event_loop *loop = wl_display_get_event_loop (comp->display);
+  while (!g_atomic_int_get (&comp->stop))
+  {
+    wl_display_flush_clients (comp->display);
+    wl_event_loop_dispatch (loop, 5);
+  }
+  return NULL;
+}
+
+static void
+test_wayland_socket_fd_consumed_once (void)
+{
+  if (g_test_subprocess ())
+  {
+    g_autofree gchar *empty_rt = g_dir_make_tmp ("nimfx-wl-empty-XXXXXX", NULL);
+    g_setenv ("XDG_RUNTIME_DIR", empty_rt, TRUE);
+    g_setenv ("XDG_SESSION_TYPE", "wayland", TRUE);
+    g_unsetenv ("WAYLAND_DISPLAY");
+
+    MockCompositor comp = { 0 };
+    comp.display = wl_display_create ();
+    comp.log = g_ptr_array_new_with_free_func (g_free);
+    g_mutex_init (&comp.lock);
+    wl_display_init_shm (comp.display);
+    wl_global_create (comp.display, &wl_compositor_interface, 4, &comp, bind_compositor);
+    wl_global_create (comp.display, &wl_seat_interface, 5, &comp, bind_seat);
+    wl_global_create (comp.display, &zwp_input_method_manager_v2_interface, 1, &comp, bind_im_manager_v2);
+    wl_global_create (comp.display, &zwp_virtual_keyboard_manager_v1_interface, 1, &comp, bind_vk_manager_v1);
+
+    int fds[2];
+    g_assert_cmpint (socketpair (AF_UNIX, SOCK_STREAM, 0, fds), ==, 0);
+    g_assert_nonnull (wl_client_create (comp.display, fds[1]));
+    GThread *thread = g_thread_new ("single-fd-comp", serve_single_fd, &comp);
+
+    g_autofree gchar *fd_str = g_strdup_printf ("%d", fds[0]);
+    g_setenv ("NIMFX_WAYLAND_SOCKET", fd_str, TRUE);
+
+    NimfxService *svc = g_object_new (nimfx_test_register_engine (module_register_type,
+                                                                  module_get_type), NULL);
+    g_assert_true (nimfx_service_start (svc));
+    nimfx_service_stop (svc);
+
+    /* Second start must NOT reuse the already-consumed NIMFX_WAYLAND_SOCKET. */
+    g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*wl_display_connect() failed*");
+    g_assert_false (nimfx_service_start (svc));
+    g_test_assert_expected_messages ();
+
+    g_object_unref (svc);
+    g_atomic_int_set (&comp.stop, 1);
+    g_thread_join (thread);
+    wl_display_destroy_clients (comp.display);
+    wl_display_destroy (comp.display);
+    g_ptr_array_unref (comp.log);
+    g_mutex_clear (&comp.lock);
+    g_rmdir (empty_rt);
+    return;
+  }
+
+  g_test_trap_subprocess (NULL, 0, 0);
+  g_test_trap_assert_passed ();
+}
 #endif
 
 int
@@ -2506,14 +3024,25 @@ main (int argc, char **argv)
   g_test_add_func ("/wayland/ic/byte_offset_int", test_byte_offset_int);
   g_test_add_func ("/wayland/ic/surrounding_and_delete", test_v2_surrounding_and_delete);
   g_test_add_func ("/wayland/ic/xkb_locked_modifiers", test_xkb_locked_modifiers);
+  g_test_add_func ("/wayland/ic/xkb_virtual_modifiers", test_xkb_virtual_modifiers);
 #ifdef HAVE_WAYLAND_SERVER_TESTS
   g_test_add_func ("/wayland/v2/compositor_handshake", test_v2_compositor_handshake);
   g_test_add_func ("/wayland/v2/text_and_preedit", test_v2_text_and_preedit);
+  g_test_add_func ("/wayland/v2/long_commit_splits_utf8", test_v2_long_commit_splits_utf8);
+  g_test_add_func ("/wayland/v2/long_preedit_truncates_utf8", test_v2_long_preedit_truncates_utf8);
   g_test_add_func ("/wayland/v2/replaces_text", test_v2_replaces_text);
   g_test_add_func ("/wayland/v2/deactivate_releases_keys", test_v2_deactivate_releases_keys);
+  g_test_add_func ("/wayland/v2/deactivate_resets_vk_modifiers", test_v2_deactivate_resets_vk_modifiers);
+  g_test_add_func ("/wayland/v2/sealed_readonly_keymap", test_v2_sealed_readonly_keymap);
   g_test_add_func ("/wayland/v2/deactivate_drops_text", test_v2_deactivate_drops_text);
+  g_test_add_func ("/wayland/v2/deactivate_drops_unflushed_pending_text",
+                   test_v2_deactivate_drops_unflushed_pending_text);
+  g_test_add_func ("/wayland/v2/reactivate_while_active_and_serial",
+                   test_v2_reactivate_while_active_and_serial);
   g_test_add_func ("/wayland/v2/consumed_release_reaches_client", test_v2_consumed_release_reaches_client);
   g_test_add_func ("/wayland/v2/external_change_keeps_text", test_v2_external_change_keeps_text);
+  g_test_add_func ("/wayland/v2/external_change_without_surrounding_clears_stale",
+                   test_v2_external_change_without_surrounding_clears_stale);
   g_test_add_func ("/wayland/v2/slow_engine", test_v2_slow_engine);
   g_test_add_func ("/wayland/v2/deactivate_while_waiting", test_v2_deactivate_while_waiting);
   g_test_add_func ("/wayland/v2/repeat_consumed_key", test_v2_repeat_consumed_key);
@@ -2534,6 +3063,9 @@ main (int argc, char **argv)
   g_test_add_func ("/wayland/v2/stop", test_v2_stop);
   g_test_add_func ("/wayland/v2/stop_when_socket_is_full", test_v2_stop_when_socket_is_full);
   g_test_add_func ("/wayland/v1/text_and_preedit", test_v1_text_and_preedit);
+  g_test_add_func ("/wayland/v1/long_commit_splits_utf8", test_v1_long_commit_splits_utf8);
+  g_test_add_func ("/wayland/v1/long_preedit_truncates_utf8", test_v1_long_preedit_truncates_utf8);
+  g_test_add_func ("/wayland/v1/deactivate_releases_keys", test_v1_deactivate_releases_keys);
   g_test_add_func ("/wayland/v1/replaces_text", test_v1_replaces_text);
   g_test_add_func ("/wayland/v1/reset", test_v1_reset);
   g_test_add_func ("/wayland/v1/deactivate_keeps_text", test_v1_deactivate_keeps_text);
@@ -2545,6 +3077,7 @@ main (int argc, char **argv)
   g_test_add_func ("/wayland/v1/popup", test_v1_popup);
   g_test_add_func ("/wayland/v1/compositor_ends", test_v1_compositor_ends);
   g_test_add_func ("/wayland/none/start_fails", test_none_start_fails);
+  g_test_add_func ("/wayland/socket/consumed_once", test_wayland_socket_fd_consumed_once);
 
   gint status = g_test_run ();
   session_stop ();

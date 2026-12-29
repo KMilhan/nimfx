@@ -151,25 +151,69 @@ test_dbusmenu_tree_and_layout (void)
 static void
 test_dbusmenu_label_escaping (void)
 {
-  GMenu     *root_menu = g_menu_new ();
-  GMenuItem *item      = g_menu_item_new ("hangul_2_bul", "indicator.engine");
-  GHashTable *id_map   = NULL;
+  const struct {
+    const gchar *input;
+    const gchar *expected;
+  } cases[] = {
+    { "Korean", "Korean" },
+    { "hangul_2_bul", "hangul__2__bul" },
+    { "_a_", "__a__" },
+  };
 
-  g_menu_append_item (root_menu, item);
-  NimfxDbusMenuNode *tree = nimfx_dbus_menu_build_tree (G_MENU_MODEL (root_menu), &id_map);
-  g_assert_cmpuint (tree->children->len, ==, 1);
+  for (gsize i = 0; i < G_N_ELEMENTS (cases); i++)
+  {
+    GMenu     *root_menu = g_menu_new ();
+    GMenuItem *item      = g_menu_item_new (cases[i].input, "indicator.engine");
+    GHashTable *id_map   = NULL;
 
-  NimfxDbusMenuNode  *node  = g_ptr_array_index (tree->children, 0);
-  g_autoptr(GVariant) props = g_variant_ref_sink (nimfx_dbus_menu_node_props_variant (node, NULL));
-  const gchar        *label = NULL;
+    g_menu_append_item (root_menu, item);
+    NimfxDbusMenuNode *tree = nimfx_dbus_menu_build_tree (G_MENU_MODEL (root_menu), &id_map);
+    g_assert_cmpuint (tree->children->len, ==, 1);
 
-  g_assert_true (g_variant_lookup (props, "label", "&s", &label));
-  g_assert_cmpstr (label, ==, "hangul__2__bul");
+    NimfxDbusMenuNode  *node  = g_ptr_array_index (tree->children, 0);
+    g_autoptr(GVariant) props = g_variant_ref_sink (nimfx_dbus_menu_node_props_variant (node, NULL));
+    const gchar        *label = NULL;
 
-  g_hash_table_unref (id_map);
-  nimfx_dbus_menu_node_free (tree);
-  g_object_unref (item);
-  g_object_unref (root_menu);
+    g_assert_true (g_variant_lookup (props, "label", "&s", &label));
+    g_assert_cmpstr (label, ==, cases[i].expected);
+
+    g_hash_table_unref (id_map);
+    nimfx_dbus_menu_node_free (tree);
+    g_object_unref (item);
+    g_object_unref (root_menu);
+  }
+}
+
+static void
+test_engine_menu_item_empty_and_methods (void)
+{
+  NimfxMethodInfo *empty[] = { NULL };
+  NimfxMethodInfo m0 = { "2", "Dubeolsik", NULL };
+  NimfxMethodInfo *non_empty[] = { &m0, NULL };
+  NimfxMethodInfo **lists[] = { NULL, empty };
+
+  for (gsize i = 0; i < G_N_ELEMENTS (lists); i++)
+  {
+    g_autoptr(GMenuItem) item = nimfx_indicator_build_engine_menu_item ("Korean", "nimfx-libhangul",
+                                                                        lists[i], FALSE);
+    gchar *action = NULL;
+    gchar *target = NULL;
+    g_assert_true (g_menu_item_get_attribute (item, G_MENU_ATTRIBUTE_ACTION, "s", &action));
+    g_assert_cmpstr (action, ==, "indicator.engine");
+    g_assert_true (g_menu_item_get_attribute (item, G_MENU_ATTRIBUTE_TARGET, "s", &target));
+    g_assert_cmpstr (target, ==, "nimfx-libhangul");
+    g_assert_null (g_menu_item_get_link (item, G_MENU_LINK_SUBMENU));
+    g_free (action);
+    g_free (target);
+  }
+
+  g_autoptr(GMenuItem) item = nimfx_indicator_build_engine_menu_item ("Korean", "nimfx-libhangul",
+                                                                      non_empty, FALSE);
+  gchar *action = NULL;
+  g_assert_false (g_menu_item_get_attribute (item, G_MENU_ATTRIBUTE_ACTION, "s", &action));
+  g_autoptr(GMenuModel) submenu = g_menu_item_get_link (item, G_MENU_LINK_SUBMENU);
+  g_assert_nonnull (submenu);
+  g_assert_cmpint (g_menu_model_get_n_items (submenu), ==, 1);
 }
 
 int
@@ -180,5 +224,7 @@ main (int argc, char **argv)
   g_test_add_func ("/indicator/menu/populate_groups", test_populate_method_submenu_groups);
   g_test_add_func ("/indicator/menu/dbusmenu_tree_and_layout", test_dbusmenu_tree_and_layout);
   g_test_add_func ("/indicator/menu/dbusmenu_label_escaping", test_dbusmenu_label_escaping);
+  g_test_add_func ("/indicator/menu/engine_menu_item_empty_and_methods",
+                   test_engine_menu_item_empty_and_methods);
   return g_test_run ();
 }

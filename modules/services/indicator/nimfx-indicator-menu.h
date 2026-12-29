@@ -102,6 +102,32 @@ nimfx_indicator_populate_method_submenu (GMenu            *submenu1,
   g_clear_object (&submenu2);
 }
 
+static inline GMenuItem *
+nimfx_indicator_build_engine_menu_item (const gchar      *label,
+                                        const gchar      *engine_id,
+                                        NimfxMethodInfo **infos,
+                                        gboolean          gnome)
+{
+  GMenuItem *engine_menu = NULL;
+
+  if (infos != NULL && infos[0] != NULL)
+  {
+    GMenu *submenu1 = g_menu_new ();
+    engine_menu = g_menu_item_new (label, NULL);
+    g_menu_item_set_submenu (engine_menu, G_MENU_MODEL (submenu1));
+    nimfx_indicator_populate_method_submenu (submenu1, engine_id, infos, gnome);
+    g_object_unref (submenu1);
+  }
+  else
+  {
+    engine_menu = g_menu_item_new (label, "indicator.engine");
+    g_menu_item_set_attribute (engine_menu, G_MENU_ATTRIBUTE_TARGET,
+                               "s", engine_id);
+  }
+
+  return engine_menu;
+}
+
 /* com.canonical.dbusmenu tree materialized from a GMenuModel. */
 typedef struct _NimfxDbusMenuNode NimfxDbusMenuNode;
 

@@ -316,6 +316,176 @@ check_scale (gint scale)
 static void test_scale_1 (void) { check_scale (1); }
 static void test_scale_2 (void) { check_scale (2); }
 
+typedef struct
+{
+  NimfxServiceIC parent_instance;
+  NimfxEngine   *engine;
+} DevicePixelTestIC;
+
+typedef struct
+{
+  NimfxServiceICClass parent_class;
+} DevicePixelTestICClass;
+
+G_DEFINE_TYPE (DevicePixelTestIC, device_pixel_test_ic, NIMFX_TYPE_SERVICE_IC)
+
+static void device_pixel_test_ic_init (G_GNUC_UNUSED DevicePixelTestIC *self) {}
+static void
+device_pixel_test_ic_class_init (DevicePixelTestICClass *klass)
+{
+  klass->parent_class.has_device_pixels = TRUE;
+}
+
+static int xerror_count;
+static int
+spy_xerror_handler (G_GNUC_UNUSED Display *d, G_GNUC_UNUSED XErrorEvent *e)
+{
+  xerror_count++;
+  return 0;
+}
+
+static void
+check_device_pixels_and_guards (gint scale)
+{
+  g_autofree gchar *value = g_strdup_printf ("%d", scale);
+  XWindowAttributes popup;
+
+  g_setenv ("GDK_BACKEND", "x11", TRUE);
+  g_setenv ("GDK_SCALE", value, TRUE);
+  g_setenv ("GSK_RENDERER", "cairo", TRUE);
+  g_setenv ("GTK_A11Y", "none", TRUE);
+  g_setenv ("GTK_IM_MODULE", "gtk-im-context-simple", TRUE);
+
+  Display *display = XOpenDisplay (NULL);
+  XErrorHandler old_handler = XSetErrorHandler (spy_xerror_handler);
+  xerror_count = 0;
+
+  NimfxPopupWindow *window = popup_new ();
+  DevicePixelTestIC *dpic = g_object_new (device_pixel_test_ic_get_type (), NULL);
+  NimfxServiceIC *ic = NIMFX_SERVICE_IC (dpic);
+  NimfxEngine *engine = g_object_new (test_engine_get_type (), "id", "test", "context", ic, NULL);
+  nimfx_service_ic_add_engine (ic, engine);
+  NimfxCandidates *candidates = nimfx_engine_get_candidates (engine);
+
+  calls = g_string_new (NULL);
+  g_assert_true (nimfx_service_start (NIMFX_SERVICE (window)));
+
+  /* Device-pixel coordinates with height 40 at scale 1 and 2. */
+  nimfx_candidates_append (candidates, "漢", NULL);
+  nimfx_candidates_set_page (candidates, 1, 1, 1);
+  nimfx_service_ic_set_cursor_location (ic, &(NimfxRectangle) { 400, 300, 4, 40 });
+  nimfx_popup_show (NIMFX_POPUP (window), ic);
+  g_assert_true (find_popup (display, &popup));
+  g_assert_cmpint (popup.x, ==, 400);
+  g_assert_cmpint (popup.y, ==, 340);
+
+  /* height == 1 at scale 2 clamps cursor.height to MAX(1, 1/scale) -> 300 + 2. */
+  nimfx_service_ic_set_cursor_location (ic, &(NimfxRectangle) { 400, 300, 1, 1 });
+  nimfx_popup_show (NIMFX_POPUP (window), ic);
+  g_assert_true (find_popup (display, &popup));
+  g_assert_cmpint (popup.x, ==, 400);
+  g_assert_cmpint (popup.y, ==, 300 + MAX (1, scale));
+
+  /* (0, 0) and (-5, -5) clamp width/height to MAX(1, ...) without X errors. */
+  place_x11_popup (window->window, ic, 0, 0);
+  place_x11_popup (window->window, ic, -5, -5);
+  XSync (display, False);
+  g_assert_cmpint (xerror_count, ==, 0);
+
+  /* candidates == NULL hides list_box cleanly. */
+  NimfxServiceIC *bare_ic = g_object_new (device_pixel_test_ic_get_type (), NULL);
+  window->ic = bare_ic;
+  update_candidates (window);
+  g_assert_false (gtk_widget_get_visible (window->list_box));
+  window->ic = NULL;
+  g_object_unref (bare_ic);
+
+  /* Tall row height (> ROW_HEIGHT) expands measured list height on every GTK 4 version. */
+  nimfx_popup_show (NIMFX_POPUP (window), ic);
+  GtkWidget *row0 = GTK_WIDGET (gtk_list_box_get_row_at_index (window->list, 0));
+  g_assert_nonnull (row0);
+  gtk_widget_set_size_request (row0, -1, 52);
+  nimfx_popup_show (NIMFX_POPUP (window), ic);
+  gint min_req = 0, nat_req = 0;
+  gtk_widget_get_size_request (GTK_WIDGET (window->list), &min_req, &nat_req);
+  g_assert_cmpint (nat_req, >=, 52);
+  gtk_widget_set_size_request (row0, -1, -1);
+
+  /* on_page_changed rounding, clamping, and ic == NULL guard. */
+  g_string_truncate (calls, 0);
+  window->ic = ic;
+  nimfx_candidates_set_page (candidates, 1, 3, 1);
+  update_candidates (window);
+  gtk_adjustment_set_value (window->pages, 2.6);
+  g_assert_cmpstr (calls->str, ==, "page(3) ");
+  g_string_truncate (calls, 0);
+  nimfx_candidates_set_page (candidates, 2, 3, 1);
+  update_candidates (window);
+  g_autoptr(GtkAdjustment) low = g_object_ref_sink (gtk_adjustment_new (0.2, 0, 4, 1, 1, 1));
+  on_page_changed (low, window);
+  g_assert_cmpstr (calls->str, ==, "page(1) ");
+  g_string_truncate (calls, 0);
+  window->ic = NULL;
+  on_page_changed (window->pages, window);
+  g_assert_cmpstr (calls->str, ==, "");
+
+  g_object_unref (dpic);
+  nimfx_service_stop (NIMFX_SERVICE (window));
+  g_object_unref (window);
+  g_string_free (calls, TRUE);
+  XSetErrorHandler (old_handler);
+  XCloseDisplay (display);
+}
+
+static void test_device_pixels_scale_1 (void) { check_device_pixels_and_guards (1); }
+static void test_device_pixels_scale_2 (void) { check_device_pixels_and_guards (2); }
+
+static gboolean
+allow_closed_display_critical (const gchar           *log_domain,
+                               GLogLevelFlags         log_level,
+                               const gchar           *message,
+                               G_GNUC_UNUSED gpointer user_data)
+{
+  if (g_strcmp0 (log_domain, "Gtk") == 0 &&
+      (log_level & G_LOG_LEVEL_CRITICAL) != 0 &&
+      message != NULL &&
+      (strstr (message, "gtk_settings_get_for_display") != NULL ||
+       strstr (message, "_gtk_settings_get_style_cascade") != NULL))
+    return FALSE;
+  if (g_strcmp0 (log_domain, "GLib-GObject") == 0 &&
+      (log_level & G_LOG_LEVEL_CRITICAL) != 0 &&
+      message != NULL &&
+      (strstr (message, "invalid (NULL) pointer instance") != NULL ||
+       strstr (message, "g_signal_handlers_disconnect_matched") != NULL))
+    return FALSE;
+  if (g_strcmp0 (log_domain, "Gdk") == 0 &&
+      (log_level & G_LOG_LEVEL_CRITICAL) != 0 &&
+      message != NULL &&
+      (strstr (message, "gdk_x11_device_get_id") != NULL ||
+       strstr (message, "gdk_display_get_default_seat") != NULL))
+    return FALSE;
+  return TRUE;
+}
+
+static void
+test_stop_after_display_closed_subprocess (void)
+{
+  g_setenv ("GDK_BACKEND", "x11", TRUE);
+  g_setenv ("GSK_RENDERER", "cairo", TRUE);
+  g_setenv ("GTK_A11Y", "none", TRUE);
+  g_setenv ("GTK_IM_MODULE", "gtk-im-context-simple", TRUE);
+
+  NimfxPopupWindow *window = popup_new ();
+  g_assert_true (nimfx_service_start (NIMFX_SERVICE (window)));
+  GdkDisplay *disp = gdk_display_get_default ();
+  g_assert_nonnull (disp);
+  gdk_display_close (disp);
+  g_test_log_set_fatal_handler (allow_closed_display_critical, NULL);
+  nimfx_service_stop (NIMFX_SERVICE (window));
+  g_test_log_set_fatal_handler (NULL, NULL);
+  g_object_unref (window);
+}
+
 static void
 test_scale (gconstpointer path)
 {
@@ -344,6 +514,16 @@ main (int argc, char **argv)
   g_test_add_func ("/popup-window/scale-1/subprocess", test_scale_1);
   g_test_add_data_func ("/popup-window/scale-2", "/popup-window/scale-2/subprocess", test_scale);
   g_test_add_func ("/popup-window/scale-2/subprocess", test_scale_2);
+  g_test_add_data_func ("/popup-window/device-pixels-1",
+                        "/popup-window/device-pixels-1/subprocess", test_scale);
+  g_test_add_func ("/popup-window/device-pixels-1/subprocess", test_device_pixels_scale_1);
+  g_test_add_data_func ("/popup-window/device-pixels-2",
+                        "/popup-window/device-pixels-2/subprocess", test_scale);
+  g_test_add_func ("/popup-window/device-pixels-2/subprocess", test_device_pixels_scale_2);
+  g_test_add_data_func ("/popup-window/stop-after-display-closed",
+                        "/popup-window/stop-after-display-closed/subprocess", test_scale);
+  g_test_add_func ("/popup-window/stop-after-display-closed/subprocess",
+                   test_stop_after_display_closed_subprocess);
 #endif
 
   return g_test_run ();

@@ -305,25 +305,14 @@ nimfx_indicator_build_section1 (G_GNUC_UNUSED NimfxIndicator *indicator,
     {
       NimfxMethodInfo **infos = get_method_infos ();
 
-      if (infos != NULL && infos[0] != NULL)
-      {
-        GMenu *submenu1 = g_menu_new ();
-        engine_menu = g_menu_item_new (schema_name, NULL);
-        g_menu_item_set_submenu (engine_menu, G_MENU_MODEL (submenu1));
-        nimfx_indicator_populate_method_submenu (submenu1, engine_ids[i],
-                                                 infos, gnome_is_running ());
-        g_object_unref (submenu1);
-      }
-
+      engine_menu = nimfx_indicator_build_engine_menu_item (schema_name, engine_ids[i],
+                                                            infos, gnome_is_running ());
       nimfx_method_info_freev (infos);
     }
 
     if (engine_menu == NULL)
-    {
-      engine_menu = g_menu_item_new (schema_name, "indicator.engine");
-      g_menu_item_set_attribute (engine_menu, G_MENU_ATTRIBUTE_TARGET,
-                                 "s", engine_ids[i]);
-    }
+      engine_menu = nimfx_indicator_build_engine_menu_item (schema_name, engine_ids[i],
+                                                            NULL, gnome_is_running ());
 
     g_menu_append_item (section1, engine_menu);
 
@@ -744,33 +733,10 @@ typedef struct
 } BusGetRequest;
 
 static void
-on_bus_ready (G_GNUC_UNUSED GObject *source_object,
-              GAsyncResult          *res,
-              gpointer               user_data)
+nimfx_indicator_attach_bus (NimfxIndicator  *indicator,
+                            GDBusConnection *bus)
 {
-  BusGetRequest            *req = user_data;
-  g_autoptr(NimfxIndicator) indicator = req->indicator;
-  guint                     generation = req->generation;
-  g_autoptr(GError)         error = NULL;
-  GDBusConnection          *bus;
-
-  g_free (req);
-  bus = g_bus_get_finish (res, &error);
-
-  if (bus == NULL)
-  {
-    if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-      g_debug (G_STRLOC ": %s: session bus unavailable: %s", G_STRFUNC,
-               error ? error->message : "unknown");
-    return;
-  }
-
-  if (!indicator->active || generation != indicator->bus_generation ||
-      indicator->bus != NULL)
-  {
-    g_object_unref (bus);
-    return;
-  }
+  g_autoptr(GError) error = NULL;
 
   indicator->bus = bus;
   indicator->sni_node_info = g_dbus_node_info_new_for_xml (sni_introspection_xml, NULL);
@@ -817,6 +783,38 @@ on_bus_ready (G_GNUC_UNUSED GObject *source_object,
       indicator,
       NULL);
   }
+}
+
+static void
+on_bus_ready (G_GNUC_UNUSED GObject *source_object,
+              GAsyncResult          *res,
+              gpointer               user_data)
+{
+  BusGetRequest            *req = user_data;
+  g_autoptr(NimfxIndicator) indicator = req->indicator;
+  guint                     generation = req->generation;
+  g_autoptr(GError)         error = NULL;
+  GDBusConnection          *bus;
+
+  g_free (req);
+  bus = g_bus_get_finish (res, &error);
+
+  if (bus == NULL)
+  {
+    if (!g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+      g_debug (G_STRLOC ": %s: session bus unavailable: %s", G_STRFUNC,
+               error ? error->message : "unknown");
+    return;
+  }
+
+  if (!indicator->active || generation != indicator->bus_generation ||
+      indicator->bus != NULL)
+  {
+    g_object_unref (bus);
+    return;
+  }
+
+  nimfx_indicator_attach_bus (indicator, bus);
 }
 
 static void

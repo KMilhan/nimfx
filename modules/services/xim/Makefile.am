@@ -54,7 +54,7 @@ libnimfx_xim_la_CFLAGS = \
 libnimfx_xim_la_LDFLAGS = -avoid-version -module $(NIMFX_XIM_DEPS_LIBS)
 libnimfx_xim_la_LIBADD  = libimdkit.la $(top_builddir)/libnimfx-server/libnimfx-server.la $(top_builddir)/libnimfx/libnimfx.la
 
-check_PROGRAMS = test-xim test-xim-feedback test-xim-imdkit
+check_PROGRAMS = test-xim test-xim-feedback test-xim-imdkit test-xim-method test-xim-pthdr test-xim-service
 TESTS = $(check_PROGRAMS)
 
 test_xim_SOURCES = test-xim.c nimfx-xim.c nimfx-xim-ic.c
@@ -76,6 +76,29 @@ test_xim_imdkit_SOURCES = \
 	$(NULL)
 test_xim_imdkit_CFLAGS  = $(libimdkit_la_CFLAGS) -I$(top_builddir)/libnimfx -I$(srcdir)
 test_xim_imdkit_LDADD   = $(top_builddir)/libnimfx/libnimfx.la $(NIMFX_XIM_DEPS_LIBS)
+
+test_xim_method_SOURCES = \
+	test-xim-method.c \
+	IMdkit/FrameMgr.c \
+	IMdkit/i18nIMProto.c \
+	IMdkit/i18nOffsetCache.c \
+	$(NULL)
+test_xim_method_CFLAGS  = $(libimdkit_la_CFLAGS) -I$(top_builddir)/libnimfx -I$(srcdir)
+test_xim_method_LDADD   = $(top_builddir)/libnimfx/libnimfx.la $(NIMFX_XIM_DEPS_LIBS)
+
+test_xim_pthdr_SOURCES = \
+	test-xim-pthdr.c \
+	IMdkit/FrameMgr.c \
+	IMdkit/i18nIMProto.c \
+	IMdkit/i18nAttr.c \
+	IMdkit/i18nIc.c \
+	$(NULL)
+test_xim_pthdr_CFLAGS   = $(libimdkit_la_CFLAGS) -I$(top_builddir)/libnimfx -I$(srcdir)
+test_xim_pthdr_LDADD    = $(top_builddir)/libnimfx/libnimfx.la $(NIMFX_XIM_DEPS_LIBS)
+
+test_xim_service_SOURCES = test-xim-service.c nimfx-xim-ic.c
+test_xim_service_CFLAGS  = $(test_xim_CFLAGS) -I$(srcdir)
+test_xim_service_LDADD   = $(test_xim_LDADD)
 
 DISTCLEANFILES = Makefile.in
 
