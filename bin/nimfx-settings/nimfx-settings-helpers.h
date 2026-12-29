@@ -210,4 +210,14 @@ nimfx_settings_xkb_label (const gchar *description,
   return dgettext (NIMFX_SETTINGS_XKB_DOMAIN, description);
 }
 
+static inline void
+nimfx_settings_configure_gdk_backend (void)
+{
+  const gchar *display_name    = g_getenv ("DISPLAY");
+  const gchar *wayland_display = g_getenv ("WAYLAND_DISPLAY");
+
+  if (display_name && !wayland_display)
+    g_setenv ("GDK_BACKEND", "x11", FALSE);
+}
+
 #endif /* __NIMFX_SETTINGS_HELPERS_H__ */

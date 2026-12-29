@@ -324,18 +324,34 @@ test_open_file (void)
   close_window (window);
 }
 
+static void
+test_report_cleanup (void)
+{
+  NimfxDoctorReport *report = report_new ();
+  NimfxDoctorResult *result = g_new0 (NimfxDoctorResult, 1);
+
+  *result = (NimfxDoctorResult) {
+    NIMFX_DOCTOR_PROBLEM, g_strdup ("Title"), g_strdup ("Advice"), 0, NULL, g_strdup ("/tmp/f")
+  };
+  g_ptr_array_add (report->results, result);
+  g_free (report->session);
+  g_ptr_array_unref (report->results);
+  g_free (report);
+}
+
 int
 main (int argc, char **argv)
 {
   g_setenv ("GSK_RENDERER", "cairo", TRUE);
-  g_setenv ("GTK_A11Y", "none", TRUE);
+  g_setenv ("GTK_A11Y", "none", FALSE);
   g_setenv ("LC_ALL", "C.UTF-8", TRUE);
 
   g_test_init (&argc, &argv, G_TEST_OPTION_ISOLATE_DIRS, NULL);
+  g_test_add_func ("/settings/status/report_cleanup", test_report_cleanup);
   if (!gtk_init_check ())
   {
     g_test_message ("There is no display");
-    return 77;
+    return g_test_run () == 0 ? 77 : 1;
   }
 
   g_test_add_func ("/settings/status/problems", test_problems);

@@ -469,9 +469,145 @@ test_login_legacy_upgrade (void)
   remove_tree (root);
 }
 
+static gchar *original_path;
+
+static void
+test_export_environment_snippet (void)
+{
+  const gchar *const orig_gen =
+    "/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator";
+  g_autofree gchar *saved_path = g_strdup (g_getenv ("PATH"));
+  g_autofree gchar *tmpdir   = g_dir_make_tmp ("nimfx-export-env-XXXXXX", NULL);
+  g_autofree gchar *gen      = g_build_filename (tmpdir, "gen", NULL);
+  g_autofree gchar *marker   = g_build_filename (tmpdir, "ran", NULL);
+  g_autofree gchar *globfile = g_build_filename (tmpdir, "globmatch.txt", NULL);
+  g_auto(GStrv)     parts    = g_strsplit (NIMFX_EXPORT_ENVIRONMENT, orig_gen, -1);
+  g_autofree gchar *snippet  = g_strjoinv (gen, parts);
+  g_autofree gchar *script   = NULL;
+  g_autofree gchar *out      = NULL;
+  g_autofree gchar *err      = NULL;
+  gint              status   = 0;
+  g_autoptr(GError) error    = NULL;
+
+  g_assert_true (g_file_set_contents (globfile, "x", -1, &error));
+  g_assert_no_error (error);
+  g_assert_true (g_file_set_contents (
+    gen,
+    "#!/bin/sh\n"
+    "printf 'GTK_IM_MODULE=\"nimfx\"\\nSPACED=\"a b\"\\nGLOB=\"*\"\\n'\n",
+    -1, &error));
+  g_assert_no_error (error);
+  g_assert_cmpint (g_chmod (gen, 0755), ==, 0);
+
+  g_setenv ("PATH", original_path, TRUE);
+  /* Case 1: set -a initially OFF stays OFF; values are preserved without splitting or globbing. */
+  script = g_strdup_printf (
+    "set +a; cd '%s'; %s; "
+    "case $- in *a*) echo ALLEXPORT=ON;; *) echo ALLEXPORT=OFF;; esac; "
+    "sh -c 'printf \"%%s|%%s|%%s\\n\" \"$GTK_IM_MODULE\" \"$SPACED\" \"$GLOB\"'",
+    tmpdir, snippet);
+  g_assert_true (g_spawn_sync (NULL, (gchar *[]) { "/bin/sh", "-c", script, NULL },
+                               NULL, 0, NULL, NULL, &out, &err, &status, &error));
+  g_assert_no_error (error);
+  g_assert_true (g_spawn_check_wait_status (status, &error));
+  g_assert_no_error (error);
+  g_assert_cmpstr (err, ==, "");
+  g_assert_cmpstr (out, ==, "ALLEXPORT=OFF\nnimfx|a b|*\n");
+  g_clear_pointer (&out, g_free);
+  g_clear_pointer (&err, g_free);
+  g_clear_pointer (&script, g_free);
+
+  /* Case 2: set -a initially ON stays ON. */
+  script = g_strdup_printf (
+    "set -a; cd '%s'; %s; "
+    "case $- in *a*) echo ALLEXPORT=ON;; *) echo ALLEXPORT=OFF;; esac; "
+    "sh -c 'printf \"%%s|%%s|%%s\\n\" \"$GTK_IM_MODULE\" \"$SPACED\" \"$GLOB\"'",
+    tmpdir, snippet);
+  g_assert_true (g_spawn_sync (NULL, (gchar *[]) { "/bin/sh", "-c", script, NULL },
+                               NULL, 0, NULL, NULL, &out, &err, &status, &error));
+  g_assert_no_error (error);
+  g_assert_true (g_spawn_check_wait_status (status, &error));
+  g_assert_no_error (error);
+  g_assert_cmpstr (out, ==, "ALLEXPORT=ON\nnimfx|a b|*\n");
+  g_clear_pointer (&out, g_free);
+  g_clear_pointer (&err, g_free);
+  g_clear_pointer (&script, g_free);
+
+  /* Case 3: non-executable generator is skipped cleanly. */
+  g_autofree gchar *noexec_body = g_strdup_printf ("#!/bin/sh\ntouch '%s'\n", marker);
+  g_assert_true (g_file_set_contents (gen, noexec_body, -1, &error));
+  g_assert_no_error (error);
+  g_assert_cmpint (g_chmod (gen, 0644), ==, 0);
+  g_assert_true (g_spawn_sync (NULL, (gchar *[]) { "/bin/sh", "-c", snippet, NULL },
+                               NULL, 0, NULL, NULL, &out, &err, &status, &error));
+  g_assert_no_error (error);
+  g_assert_true (g_spawn_check_wait_status (status, &error));
+  g_assert_no_error (error);
+  g_assert_cmpstr (err, ==, "");
+  g_assert_false (g_file_test (marker, G_FILE_TEST_EXISTS));
+  g_setenv ("PATH", saved_path, TRUE);
+  g_clear_pointer (&out, g_free);
+  g_clear_pointer (&err, g_free);
+
+  /* Case 4: missing generator exits 0 with empty stderr. */
+  g_assert_cmpint (g_unlink (gen), ==, 0);
+  g_assert_true (g_spawn_sync (NULL, (gchar *[]) { "/bin/sh", "-c", snippet, NULL },
+                               NULL, 0, NULL, NULL, &out, &err, &status, &error));
+  g_assert_no_error (error);
+  g_assert_true (g_spawn_check_wait_status (status, &error));
+  g_assert_no_error (error);
+  g_assert_cmpstr (err, ==, "");
+
+  remove_tree (tmpdir);
+}
+
+static void
+test_login_legacy_dedup_rollback_and_xim (void)
+{
+  g_autofree gchar *root    = make_system_root ();
+  const gchar      *home    = g_get_home_dir ();
+  const gchar      *legacy  =
+    "export $(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)\n";
+  g_autofree gchar *duped   = g_strconcat ("export FOO=1\n", legacy, "export BAR=2\n", legacy, NULL);
+  g_autofree gchar *single  = g_strconcat ("export FOO=1\n", legacy, NULL);
+  g_autofree gchar *program = g_build_filename (root, "bin", "im-config", NULL);
+
+  /* Duplicate legacy lines are upgraded and deduplicated to one EXPORT_LINE. */
+  write_file (home, ".xprofile", duped);
+  g_assert_true (nimfx_login_select (root));
+  assert_file (home, ".xprofile", "export FOO=1\n" EXPORT_LINE "export BAR=2\n");
+
+  /* Rollback on failure restores the legacy line byte-for-byte. */
+  nimfx_login_deselect (root);
+  write_file (home, ".xprofile", single);
+  disk_is_full = TRUE;
+  g_assert_false (nimfx_login_select (root));
+  disk_is_full = FALSE;
+  assert_file (home, ".xprofile", single);
+
+  /* Concurrent edit during a failing im-config call is preserved. */
+  write_file (root, "usr/share/im-config/data/23_nimfx.conf", "");
+  write_file (root, "bin/im-config",
+              "#!/bin/sh\n"
+              "echo 'export EDITED=1' > \"$HOME/.xprofile\"\n"
+              "exit 1\n");
+  g_assert_cmpint (g_chmod (program, 0755), ==, 0);
+  g_assert_false (nimfx_login_select (root));
+  assert_file (home, ".xprofile", "export EDITED=1\n");
+
+  /* openSUSE .xim containing only the legacy line is removed on deselect. */
+  write_file (root, "usr/etc/X11/xinit/xinitrc.common", "");
+  write_file (home, ".xim", legacy);
+  nimfx_login_deselect (root);
+  assert_file (home, ".xim", NULL);
+
+  remove_tree (root);
+}
+
 int
 main (int argc, char **argv)
 {
+  original_path = g_strdup (g_getenv ("PATH"));
   g_test_init (&argc, &argv, G_TEST_OPTION_ISOLATE_DIRS, NULL);
 
   g_test_add_func ("/login/common", test_login_common);
@@ -485,6 +621,10 @@ main (int argc, char **argv)
   g_test_add_func ("/login/full_disk", test_login_full_disk);
   g_test_add_func ("/login/not_installed", test_login_not_installed);
   g_test_add_func ("/login/legacy_upgrade", test_login_legacy_upgrade);
+  g_test_add_func ("/login/export_environment_snippet", test_export_environment_snippet);
+  g_test_add_func ("/login/legacy_dedup_rollback_and_xim", test_login_legacy_dedup_rollback_and_xim);
 
-  return g_test_run ();
+  gint status = g_test_run ();
+  g_free (original_path);
+  return status;
 }

@@ -1476,11 +1476,7 @@ on_activate (GApplication *app, G_GNUC_UNUSED gpointer user_data)
 int
 main (int argc, char **argv)
 {
-  const gchar *display_name = g_getenv ("DISPLAY");
-  const gchar *wayland_display = g_getenv ("WAYLAND_DISPLAY");
-
-  if (display_name && !wayland_display)
-    g_setenv ("GDK_BACKEND", "x11", FALSE);
+  nimfx_settings_configure_gdk_backend ();
 
   /* Ensure GLib can find compiled schemas even when XDG_DATA_DIRS is misconfigured,
    * without overriding /usr/local or user schema directories when org.nimfx is already found. */

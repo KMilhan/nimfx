@@ -230,8 +230,41 @@ test_hotkeys (void)
   g_signal_emit_by_name (find_button (window, "Remove"), "clicked");
   expect_hotkeys (window, settings, "<Super> k");
 
+  /* Mouse buttons, lock keys, and release mask must not pollute stored hotkeys. */
+  record_hotkey (window, GDK_KEY_space,
+                 (GdkModifierType) (GDK_CONTROL_MASK | GDK_BUTTON1_MASK | GDK_BUTTON3_MASK |
+                                    GDK_LOCK_MASK | NIMFX_MOD2_MASK | NIMFX_RELEASE_MASK),
+                 "Ctrl+Space", "_OK");
+  expect_hotkeys (window, settings, "<Super> k, <Control> space");
+
+  /* Canonical duplicates (<Mod4> k vs <Super> k, <Lock> vs none) are rejected. */
+  const gchar *legacy_hotkeys[] = { "<Mod4> k", "<Control> <Lock> space", NULL };
+  g_settings_set_strv (settings, "hotkeys", legacy_hotkeys);
+  record_hotkey (window, GDK_KEY_k, GDK_SUPER_MASK, "Super+K", "_OK");
+  record_hotkey (window, GDK_KEY_space, GDK_CONTROL_MASK, "Ctrl+Space", "_OK");
+  expect_hotkeys (window, settings, "<Mod4> k, <Control> <Lock> space");
+
   gtk_window_destroy (GTK_WINDOW (window));
   g_object_unref (window);
+}
+
+static void
+test_hotkey_strings_equal (void)
+{
+  g_assert_true (hotkey_strings_equal ("<Mod4> k", "<Super> k"));
+  g_assert_true (hotkey_strings_equal ("<Hyper> k", "<Mod4> k"));
+  g_assert_true (hotkey_strings_equal ("<Meta> j", "<Mod1> j"));
+  g_assert_true (hotkey_strings_equal ("<Control> <Lock> space", "<Control> space"));
+  g_assert_true (hotkey_strings_equal ("<Control> <Mod2> space", "<Control> space"));
+  g_assert_true (hotkey_strings_equal (NULL, NULL));
+  g_assert_false (hotkey_strings_equal ("<Super> k", "<Super> j"));
+  g_assert_false (hotkey_strings_equal ("<Control> k", "<Shift> k"));
+  g_assert_false (hotkey_strings_equal (NULL, "Hangul"));
+
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*NotAKey1*");
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*NotAKey2*");
+  g_assert_false (hotkey_strings_equal ("NotAKey1", "NotAKey2"));
+  g_test_assert_expected_messages ();
 }
 
 static void
@@ -265,8 +298,26 @@ test_language_shortcuts (void)
   g_auto(GStrv) saved = g_settings_get_strv (japanese, "shortcuts-to-lang");
   g_assert_cmpstr (saved[2], ==, "<Shift> Shift_R");
   g_assert_cmpstr (gtk_label_get_text (to_sys), ==, "None");
+  GtkWidget *dialog_weak = dialog;
+  g_object_add_weak_pointer (G_OBJECT (dialog), (gpointer *) &dialog_weak);
   gtk_window_destroy (GTK_WINDOW (dialog));
   g_clear_object (&dialog);
+  while (g_main_context_iteration (NULL, FALSE))
+    ;
+  g_assert_null (dialog_weak);
+
+  /* Invalid and empty shortcut entries are skipped without shifting labels. */
+  const gchar *mixed[] = { "", "<Control> space", "NotAValidKey", NULL };
+  const gchar *all_bad[] = { "", "NotAValidKey", NULL };
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*NotAValidKey*");
+  g_settings_set_strv (japanese, "shortcuts-to-lang", mixed);
+  g_test_assert_expected_messages ();
+  g_assert_cmpstr (gtk_label_get_text (to_lang), ==, "Ctrl+Space");
+  g_settings_reset (japanese, "shortcuts-to-lang");
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*NotAValidKey*");
+  g_settings_set_strv (japanese, "shortcuts-to-sys", all_bad);
+  g_test_assert_expected_messages ();
+  g_assert_cmpstr (gtk_label_get_text (to_sys), ==, "None");
 
   g_settings_set_strv (japanese, "shortcuts-to-sys", back);
   g_assert_cmpstr (gtk_label_get_text (to_sys), ==, "Shift+Space");
@@ -377,25 +428,82 @@ test_xkb_options (void)
   g_object_unref (window);
 }
 
+static void
+test_language_shortcuts_without_general_schema (void)
+{
+  if (g_test_subprocess ())
+  {
+    GtkWidget            *window   = g_object_ref_sink (gtk_window_new ());
+    GtkGrid              *grid     = GTK_GRID (build_language_shortcuts ());
+    g_autoptr(GSettings)  japanese = g_settings_new ("org.nimfx.engines.japanese");
+    const gchar          *keys[]   = { "Zenkaku_Hankaku", NULL };
+    GtkLabel             *to_lang  = GTK_LABEL (gtk_grid_get_child_at (grid, 1, 1));
+    GtkWidget            *note     = gtk_grid_get_child_at (grid, 0, 2);
+
+    gtk_window_set_child (GTK_WINDOW (window), GTK_WIDGET (grid));
+    g_assert_null (g_object_get_data (G_OBJECT (grid), "general"));
+    g_assert_cmpstr (gtk_label_get_text (to_lang), ==, "半角/全角");
+    g_assert_false (gtk_widget_get_visible (note));
+
+    g_settings_set_strv (japanese, "shortcuts-to-lang", keys);
+    g_assert_cmpstr (gtk_label_get_text (to_lang), ==, "半角/全角");
+    g_assert_false (gtk_widget_get_visible (note));
+
+    gtk_window_destroy (GTK_WINDOW (window));
+    g_object_unref (window);
+    return;
+  }
+
+  g_setenv ("NIMFX_TEST_NO_GENERAL_SCHEMA", "1", TRUE);
+  g_test_trap_subprocess (NULL, 0, 0);
+  g_unsetenv ("NIMFX_TEST_NO_GENERAL_SCHEMA");
+  g_test_trap_assert_passed ();
+}
+
 int
 main (int argc, char **argv)
 {
   g_autofree gchar *source = NULL;
   g_autofree gchar *file   = NULL;
+  g_autofree gchar *empty  = NULL;
   gchar            *compiled;
+  gboolean          no_general;
   gint              status;
 
   g_setenv ("GSK_RENDERER", "cairo", TRUE);
-  g_setenv ("GTK_A11Y", "none", TRUE);
+  g_setenv ("GTK_A11Y", "none", FALSE);
   /* The drop-down lists have a text field, which would load an installed input method. */
   g_setenv ("GTK_IM_MODULE", "gtk-im-context-simple", TRUE);
   g_setenv ("LC_ALL", "C.UTF-8", TRUE);
   g_setenv ("XDG_CURRENT_DESKTOP", "GNOME", TRUE);
 
+  no_general = g_getenv ("NIMFX_TEST_NO_GENERAL_SCHEMA") != NULL;
+  if (no_general)
+  {
+    empty = g_dir_make_tmp ("nimfx-empty-data-XXXXXX", NULL);
+    g_setenv ("XDG_DATA_DIRS", empty, TRUE);
+    g_setenv ("XDG_DATA_HOME", empty, TRUE);
+  }
+
   g_test_init (&argc, &argv, G_TEST_OPTION_ISOLATE_DIRS, NULL);
   source = g_dir_make_tmp ("nimfx-test-XXXXXX", NULL);
   file   = g_build_filename (source, "test.gschema.xml", NULL);
-  g_assert_true (g_file_set_contents (file, schemas, -1, NULL));
+  if (no_general)
+  {
+    const gchar *only_japanese =
+      "<schemalist>"
+      "<schema id='org.nimfx.engines.japanese' path='/org/nimfx/engines/japanese/'>"
+      "<key type='s' name='hidden-schema-name'><default>'Japanese'</default></key>"
+      "<key type='as' name='shortcuts-to-lang'><default>['Zenkaku_Hankaku']</default></key>"
+      "<key type='as' name='shortcuts-to-sys'><default>[]</default></key>"
+      "<key type='b' name='active-engine'><default>true</default></key></schema>"
+      "</schemalist>";
+    g_assert_true (g_file_set_contents (file, only_japanese, -1, NULL));
+  }
+  else
+  {
+    g_assert_true (g_file_set_contents (file, schemas, -1, NULL));
+  }
   compiled = nimfx_test_use_schemas (source);
   g_unlink (file);
   g_rmdir (source);
@@ -404,17 +512,23 @@ main (int argc, char **argv)
   {
     g_test_message ("There is no display");
     nimfx_test_remove_schemas (compiled);
+    if (empty)
+      g_rmdir (empty);
     return 77;
   }
 
   g_test_add_func ("/settings/window/default_engine", test_default_engine);
   g_test_add_func ("/settings/window/unknown_value", test_unknown_value);
   g_test_add_func ("/settings/window/language_shortcuts", test_language_shortcuts);
+  g_test_add_func ("/settings/window/language_shortcuts_no_general", test_language_shortcuts_without_general_schema);
   g_test_add_func ("/settings/window/xkb_options", test_xkb_options);
   g_test_add_func ("/settings/window/hotkeys", test_hotkeys);
+  g_test_add_func ("/settings/window/hotkey_strings_equal", test_hotkey_strings_equal);
 
   status = g_test_run ();
   nimfx_test_remove_schemas (compiled);
+  if (empty)
+    g_rmdir (empty);
 
   return status;
 }

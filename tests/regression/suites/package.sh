@@ -169,3 +169,44 @@ elif grep -iE 'qt5|qtbase5' <<< "$requires"; then
 else
     pass 'the package does not depend on Qt5'
 fi
+
+apparmor_profile=$(find_file /apparmor\.d/abstractions/nimfx)
+if [[ -z $apparmor_profile ]]; then
+    fail 'the AppArmor abstraction is not packaged'
+elif command -v apparmor_parser > /dev/null; then
+    tmp_profile=$session/apparmor-check.profile
+    printf 'profile nimfx-check {\n  #include "%s"\n}\n' "$apparmor_profile" > "$tmp_profile"
+    if apparmor_parser --preprocess --skip-kernel-load -Q "$tmp_profile" > /dev/null 2> "$results/apparmor.log"; then
+        pass 'the packaged AppArmor abstraction parses cleanly'
+    else
+        fail "AppArmor abstraction parse failed: $(tr '\n' ' ' < "$results/apparmor.log")"
+    fi
+else
+    pass 'the AppArmor abstraction is packaged'
+fi
+
+if [[ $format == rpm ]]; then
+    imsettings_conf=$(find_file /xinput\.d/nimfx\.conf)
+    if [[ -z $imsettings_conf ]]; then
+        fail 'nimfx.conf is missing from the rpm package'
+    elif grep -q '@bindir@' "$imsettings_conf"; then
+        fail 'nimfx.conf contains unsubstituted @bindir@'
+    elif ! grep -qx 'XIM_ARGS="--no-daemon"' "$imsettings_conf"; then
+        fail 'nimfx.conf omits XIM_ARGS="--no-daemon"'
+    else
+        xim_prog=$(sed -n 's/^XIM_PROGRAM=//p' "$imsettings_conf" | tr -d '"')
+        pref_prog=$(sed -n 's/^PREFERENCE_PROGRAM=//p' "$imsettings_conf" | tr -d '"')
+        if [[ -x $xim_prog && -x $pref_prog && $pref_prog == */nimfx-settings-wrapper ]]; then
+            pass 'nimfx.conf references executable nimfx and nimfx-settings-wrapper'
+        else
+            fail "nimfx.conf points to invalid programs: XIM_PROGRAM=$xim_prog PREFERENCE_PROGRAM=$pref_prog"
+        fi
+    fi
+
+    devel_requires=$(rpm -q --requires nimfx-devel)
+    if grep -q 'gtk4-devel' <<< "$devel_requires"; then
+        fail 'nimfx-devel depends on gtk4-devel'
+    else
+        pass 'nimfx-devel does not depend on gtk4-devel'
+    fi
+fi

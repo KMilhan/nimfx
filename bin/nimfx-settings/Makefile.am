@@ -44,7 +44,7 @@ check_PROGRAMS = \
 	test-nimfx-settings-status \
 	test-nimfx-settings-window
 TESTS = $(check_PROGRAMS)
-AM_TESTS_ENVIRONMENT = @AM_TESTS_ENVIRONMENT@ NIMFX_SETTINGS_WRAPPER='$(srcdir)/nimfx-settings-wrapper'; export NIMFX_SETTINGS_WRAPPER;
+AM_TESTS_ENVIRONMENT = @AM_TESTS_ENVIRONMENT@ NIMFX_SETTINGS_WRAPPER='$(srcdir)/nimfx-settings-wrapper'; export NIMFX_SETTINGS_WRAPPER; NIMFX_SETTINGS_BIN='$(builddir)/nimfx-settings'; export NIMFX_SETTINGS_BIN;
 
 test_nimfx_settings_SOURCES = test-nimfx-settings.c nimfx-settings-helpers.h
 test_nimfx_settings_CFLAGS = $(nimfx_settings_CFLAGS)

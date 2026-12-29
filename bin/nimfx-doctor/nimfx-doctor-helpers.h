@@ -23,6 +23,14 @@
 #include <gio/gio.h>
 #include <glib/gstdio.h>
 
+typedef enum
+{
+  NIMFX_DOCTOR_SERVER_IS_GONE,
+  NIMFX_DOCTOR_SERVER_IS_SILENT,
+  NIMFX_DOCTOR_SERVER_ANSWERS
+} NimfxDoctorServerState;
+
+NimfxDoctorServerState nimfx_doctor_ask_server (gchar **version);
 gchar *nimfx_doctor_shortcut_conflicts (GSettings *general);
 
 static inline gboolean

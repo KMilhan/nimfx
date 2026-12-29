@@ -19,8 +19,11 @@
 
 #include "config.h"
 #include "nimfx-doctor-checks.h"
+#include "nimfx-doctor-helpers.h"
 #include "nimfx-login.h"
 #include "nimfx-protocol-private.h"
+#include <errno.h>
+#include <fcntl.h>
 #include <gio/gio.h>
 #include <glib/gstdio.h>
 #include <gio/gunixsocketaddress.h>
@@ -1525,6 +1528,86 @@ test_summary (void)
 }
 
 static void
+test_server_long_socket_path (void)
+{
+  if (g_test_subprocess ())
+  {
+    g_autofree gchar *long_dir = g_strdup_printf ("/tmp/nimfx-long-%0105d", 0);
+    g_autofree gchar *version  = NULL;
+    gint              fd_before;
+    gint              fd_after;
+
+    g_setenv ("XDG_RUNTIME_DIR", long_dir, TRUE);
+    fd_before = open ("/dev/null", O_RDONLY | O_CLOEXEC);
+    g_assert_cmpint (fd_before, >=, 0);
+    close (fd_before);
+
+    errno = EAGAIN;
+    g_assert_cmpint (nimfx_doctor_ask_server (&version), ==, NIMFX_DOCTOR_SERVER_IS_GONE);
+    g_assert_null (version);
+
+    fd_after = open ("/dev/null", O_RDONLY | O_CLOEXEC);
+    g_assert_cmpint (fd_after, ==, fd_before);
+    close (fd_after);
+    return;
+  }
+
+  g_autofree gchar *programs = g_strdup (g_getenv ("PATH"));
+  g_setenv ("PATH", test.old_path, TRUE);
+  g_test_trap_subprocess (NULL, 0, 0);
+  g_setenv ("PATH", programs, TRUE);
+  g_test_trap_assert_passed ();
+}
+
+static gpointer
+start_server_when_failed (G_GNUC_UNUSED gpointer data)
+{
+  g_autofree gchar *failed = get_path ("home/failed");
+  g_autofree gchar *ready  = get_path ("home/ready");
+
+  while (!g_file_test (failed, G_FILE_TEST_EXISTS))
+    g_usleep (1000);
+  start_server (ANSWER, PACKAGE_VERSION);
+  g_file_set_contents (ready, "", 0, NULL);
+  return NULL;
+}
+
+static void
+test_server_nonzero_exit_skips_wait (void)
+{
+  g_autofree gchar *failed  = get_path ("home/failed");
+  g_autofree gchar *ready   = get_path ("home/ready");
+  g_autofree gchar *command = NULL;
+  GThread          *starter;
+  gint64            start;
+
+  set_up ("XFCE", "x11");
+  stop_server ();
+  command = g_strdup_printf (
+    ": > '%s'\n"
+    "while [ ! -e '%s' ]; do :; done\n"
+    "exit 1", failed, ready);
+  write_program ("nimfx", command);
+  starter = g_thread_new ("starter", start_server_when_failed, NULL);
+  run_doctor (NIMFX_DOCTOR_ALL_CHANGES);
+  g_thread_join (starter);
+  assert_result ("[problem] Nimfx does not start.\n"
+                 "    This command shows the reason:\n"
+                 "    nimfx --no-daemon");
+  assert_problems (1, 0);
+
+  /* Plain exit 1 without a socket must not wait for START_TIMEOUT (5s). */
+  stop_server ();
+  write_program ("nimfx", "exit 1");
+  start = g_get_monotonic_time ();
+  run_doctor (NIMFX_DOCTOR_ALL_CHANGES);
+  g_assert_cmpint (g_get_monotonic_time () - start, <, 2 * G_TIME_SPAN_SECOND);
+  assert_result ("[problem] Nimfx does not start.\n"
+                 "    This command shows the reason:\n"
+                 "    nimfx --no-daemon");
+}
+
+static void
 test_text_console (void)
 {
   set_up ("", "tty");
@@ -1603,6 +1686,8 @@ main (int argc, char **argv)
 
   g_test_add_func ("/doctor/ready", test_ready);
   g_test_add_func ("/doctor/server/not_running", test_server_not_running);
+  g_test_add_func ("/doctor/server/long_socket_path", test_server_long_socket_path);
+  g_test_add_func ("/doctor/server/nonzero_exit_skips_wait", test_server_nonzero_exit_skips_wait);
   g_test_add_func ("/doctor/server/is_started", test_server_is_started);
   g_test_add_func ("/doctor/server/silent", test_server_silent);
   g_test_add_func ("/doctor/server/full", test_server_full);

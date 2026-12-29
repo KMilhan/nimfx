@@ -645,6 +645,83 @@ test_key_label (void)
 
     g_assert_cmpstr (label, ==, keys[i].label);
   }
+
+  g_autofree gchar *null_label = nimfx_settings_key_label (NULL, "fallback");
+  g_assert_cmpstr (null_label, ==, "fallback");
+
+  NimfxKey zero = { NIMFX_CONTROL_MASK, 0 };
+  g_autofree gchar *zero_label = nimfx_settings_key_label (&zero, "raw");
+  g_assert_cmpstr (zero_label, ==, "raw");
+
+  NimfxKey locked_hangul = { NIMFX_LOCK_MASK | NIMFX_MOD2_MASK, GDK_KEY_Hangul };
+  g_autofree gchar *hangul_label = nimfx_settings_key_label (&locked_hangul, "raw");
+  g_assert_cmpstr (hangul_label, ==, "Hangul");
+
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*NotAValidKey*");
+  g_autofree gchar *invalid_label = nimfx_settings_get_key_label ("NotAValidKey");
+  g_test_assert_expected_messages ();
+  g_assert_cmpstr (invalid_label, ==, "NotAValidKey");
+}
+
+static void
+test_headless_help (void)
+{
+  const gchar      *bin        = g_getenv ("NIMFX_SETTINGS_BIN");
+  g_autofree gchar *stdout_buf = NULL;
+  g_autofree gchar *stderr_buf = NULL;
+  gint              status     = 0;
+  g_autoptr(GError) error      = NULL;
+  gchar           **envp;
+
+  if (bin == NULL)
+    bin = "./nimfx-settings";
+  if (!g_file_test (bin, G_FILE_TEST_IS_EXECUTABLE))
+  {
+    g_test_skip ("nimfx-settings binary not found");
+    return;
+  }
+
+  envp = g_get_environ ();
+  envp = g_environ_unsetenv (envp, "DISPLAY");
+  envp = g_environ_unsetenv (envp, "WAYLAND_DISPLAY");
+  envp = g_environ_unsetenv (envp, "DBUS_SESSION_BUS_ADDRESS");
+
+  gchar *argv[] = { (gchar *) bin, (gchar *) "--help", NULL };
+  g_assert_true (g_spawn_sync (NULL, argv, envp, G_SPAWN_DEFAULT, NULL, NULL,
+                               &stdout_buf, &stderr_buf, &status, &error));
+  g_strfreev (envp);
+  g_assert_no_error (error);
+  g_assert_true (WIFEXITED (status));
+  g_assert_cmpint (WEXITSTATUS (status), ==, 0);
+  g_assert_nonnull (strstr (stdout_buf, "Usage:"));
+  g_assert_null (strstr (stderr_buf, "cannot open display"));
+  g_assert_null (strstr (stderr_buf, "Gtk-WARNING"));
+}
+
+static void
+test_gdk_backend_env (void)
+{
+  if (g_test_subprocess ())
+  {
+    g_setenv ("DISPLAY", ":0", TRUE);
+    g_unsetenv ("WAYLAND_DISPLAY");
+    g_unsetenv ("GDK_BACKEND");
+    nimfx_settings_configure_gdk_backend ();
+    g_assert_cmpstr (g_getenv ("GDK_BACKEND"), ==, "x11");
+
+    g_setenv ("GDK_BACKEND", "wayland", TRUE);
+    nimfx_settings_configure_gdk_backend ();
+    g_assert_cmpstr (g_getenv ("GDK_BACKEND"), ==, "wayland");
+
+    g_setenv ("WAYLAND_DISPLAY", "wayland-0", TRUE);
+    g_unsetenv ("GDK_BACKEND");
+    nimfx_settings_configure_gdk_backend ();
+    g_assert_null (g_getenv ("GDK_BACKEND"));
+    return;
+  }
+
+  g_test_trap_subprocess (NULL, 0, 0);
+  g_test_trap_assert_passed ();
 }
 
 int
@@ -664,6 +741,8 @@ main (int argc, char **argv)
   g_test_add_func ("/nimfx-settings/xkb-join-options", test_xkb_join_options);
   g_test_add_func ("/nimfx-settings/xkb-label", test_xkb_label);
   g_test_add_func ("/nimfx-settings/key-label", test_key_label);
+  g_test_add_func ("/nimfx-settings/headless-help", test_headless_help);
+  g_test_add_func ("/nimfx-settings/gdk-backend-env", test_gdk_backend_env);
 
   return g_test_run ();
 }

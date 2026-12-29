@@ -252,16 +252,14 @@ describe_session (const Session *session)
 
 /* The server */
 
-typedef enum
-{
-  SERVER_IS_GONE,
-  SERVER_IS_SILENT,
-  SERVER_ANSWERS
-} ServerState;
+typedef NimfxDoctorServerState ServerState;
+#define SERVER_IS_GONE   NIMFX_DOCTOR_SERVER_IS_GONE
+#define SERVER_IS_SILENT NIMFX_DOCTOR_SERVER_IS_SILENT
+#define SERVER_ANSWERS   NIMFX_DOCTOR_SERVER_ANSWERS
 
 /* A server from before the greeting closes the connection. Its version stays NULL. */
-static ServerState
-ask_server (gchar **version)
+NimfxDoctorServerState
+nimfx_doctor_ask_server (gchar **version)
 {
   g_autofree gchar  *path    = nimfx_get_socket_path ();
   struct sockaddr_un address = { .sun_family = AF_UNIX };
@@ -318,6 +316,12 @@ ask_server (gchar **version)
     if (message != NULL || channel->broken)
       return SERVER_ANSWERS;
   }
+}
+
+static ServerState
+ask_server (gchar **version)
+{
+  return nimfx_doctor_ask_server (version);
 }
 
 static ServerState

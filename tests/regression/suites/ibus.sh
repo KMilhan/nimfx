@@ -120,3 +120,15 @@ if wait_for 5 ends_with 하 && wait_for 5 logged 'preedit '; then
 else
     fail "a reset loses the syllable: $(since_mark | tr '\n' ',')"
 fi
+
+# A second nimfx-ibus instance must fail cleanly with status 1 when the name is taken.
+ibus_bin=$(sed -n 's|.*<exec>\(.*\)</exec>.*|\1|p' /usr/share/ibus/component/nimfx.xml 2>/dev/null || true)
+if [[ -x $ibus_bin ]]; then
+    dup_status=0
+    timeout 5 "$ibus_bin" --ibus > "$results/ibus-dup.log" 2>&1 || dup_status=$?
+    if [[ $dup_status -eq 1 ]]; then
+        pass 'a duplicate nimfx-ibus exits cleanly with status 1'
+    else
+        fail "duplicate nimfx-ibus exited with status $dup_status"
+    fi
+fi
