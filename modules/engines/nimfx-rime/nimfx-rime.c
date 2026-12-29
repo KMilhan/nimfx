@@ -250,6 +250,10 @@ nimfx_rime_filter_event (NimfxEngine      *engine,
                                                 NIMFX_MOD4_MASK    | NIMFX_SUPER_MASK |
                                                 NIMFX_HYPER_MASK   | NIMFX_META_MASK)) != 0;
 
+  /* librime < 1.8 does not ignore Super/Mod4 in Speller::ProcessKeyEvent. */
+  if (event->key.state & (NIMFX_MOD4_MASK | NIMFX_SUPER_MASK | NIMFX_HYPER_MASK))
+    return NIMFX_EVENT_NOT_HANDLED;
+
   if (!ensure_session (rime))
   {
     g_debug ("Rime is not ready yet");
