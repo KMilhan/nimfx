@@ -112,6 +112,7 @@ public:
                                                       gchar     *key,
                                                       gpointer   user_data);
 private:
+  bool acceptsInput       (QObject *object) const;
   void updatePasswordMode ();
 
   NimfxIM                     *m_im;
@@ -544,16 +545,37 @@ NimfxInputContext::updatePasswordMode ()
   nimfx_im_set_password_mode (m_im, password_mode);
 }
 
+bool
+NimfxInputContext::acceptsInput (QObject *object) const
+{
+  if (!object || !inputMethodAccepted ())
+    return false;
+
+#if QT_VERSION >= QT_VERSION_CHECK (6, 2, 0)
+  /* Qt 6.4 reports Qt::ImEnabled as true for read-only QLineEdits, while
+   * Qt::ImReadOnly still reports the read-only state accurately. */
+  QInputMethodQueryEvent query (Qt::ImReadOnly);
+  QCoreApplication::sendEvent (object, &query);
+  return !query.value (Qt::ImReadOnly).toBool ();
+#else
+  return true;
+#endif
+}
+
 void
 NimfxInputContext::update (Qt::InputMethodQueries queries)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
+#if QT_VERSION >= QT_VERSION_CHECK (6, 2, 0)
+  if (queries & (Qt::ImEnabled | Qt::ImReadOnly))
+#else
   if (queries & Qt::ImEnabled)
+#endif
   {
     QObject *focus_object = QGuiApplication::focusObject ();
 
-    if (inputMethodAccepted ())
+    if (acceptsInput (focus_object))
     {
       if (!m_has_focus || m_focus_object.data () != focus_object)
         setFocusObject (focus_object);
@@ -608,7 +630,7 @@ NimfxInputContext::filterEvent (const QEvent *event)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  if (G_UNLIKELY (!m_im || !m_focus_object || !inputMethodAccepted ()))
+  if (G_UNLIKELY (!m_im || !acceptsInput (m_focus_object.data ())))
     return false;
 
 #undef KeyPress
@@ -710,7 +732,7 @@ NimfxInputContext::setFocusObject (QObject *object)
   const quint64     generation = ++m_focus_generation;
   QObject          *prev_focus = m_focus_object.data ();
   QPointer<QObject> guarded_object (object);
-  const bool        accepted   = object && inputMethodAccepted ();
+  const bool        accepted   = acceptsInput (object);
   QPointer<QObject> next_focus (accepted ? object : nullptr);
 
   /* Keep m_focus_object pointing to the previous object during focus_out so
@@ -728,7 +750,7 @@ NimfxInputContext::setFocusObject (QObject *object)
     if (m_focus_generation != generation)
       return;
 
-    if (next_focus && !inputMethodAccepted ())
+    if (next_focus && !acceptsInput (next_focus.data ()))
       next_focus = nullptr;
   }
 
@@ -741,7 +763,7 @@ NimfxInputContext::setFocusObject (QObject *object)
     if (m_focus_generation != generation)
       return;
 
-    if (next_focus && !inputMethodAccepted ())
+    if (next_focus && !acceptsInput (next_focus.data ()))
     {
       next_focus = nullptr;
       m_focus_object = nullptr;
