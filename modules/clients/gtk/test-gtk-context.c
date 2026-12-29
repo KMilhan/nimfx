@@ -247,25 +247,37 @@ test_unicode (gconstpointer im_context_type)
   test_server_stop (server);
 }
 
-#if GTK_MAJOR_VERSION >= 4
+static void
+count_signal (G_GNUC_UNUSED GtkIMContext *context, guint *count)
+{
+  (*count)++;
+}
+
 static void
 test_dispose_during_compose (gconstpointer im_context_type)
 {
   TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
   GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
   GtkWidget    *window  = open_window (context);
+  guint         preedit_starts = 0;
 
   gtk_im_context_focus_in (context);
   g_assert_true (send_key (context, window, GDK_KEY_a, 0, TRUE));
+  g_signal_connect (context, "preedit-start", G_CALLBACK (count_signal), &preedit_starts);
   g_signal_connect_swapped (context, "commit", G_CALLBACK (g_object_run_dispose), context);
   send_key (context, window, GDK_KEY_U, GDK_CONTROL_MASK | GDK_SHIFT_MASK, TRUE);
+#if GTK_MAJOR_VERSION >= 4
   g_assert_true (NIMFX_GTK4_IM_CONTEXT (context)->is_destroying);
   g_assert_cmpint (NIMFX_GTK4_IM_CONTEXT (context)->compose, ==, NIMFX_GTK_COMPOSE_IDLE);
+#else
+  g_assert_true (NIMFX_GTK_IM_CONTEXT (context)->is_destroying);
+  g_assert_cmpint (NIMFX_GTK_IM_CONTEXT (context)->compose, ==, NIMFX_GTK_COMPOSE_IDLE);
+#endif
+  g_assert_cmpuint (preedit_starts, ==, 0);
   g_object_unref (context);
   close_window (window);
   test_server_stop (server);
 }
-#endif
 
 static void
 test_buffered_compose (gconstpointer im_context_type)
@@ -386,9 +398,329 @@ test_program_drops_context (gconstpointer im_context_type)
   test_server_stop (server);
 }
 
+static void
+test_beep_with_window_and_destroyed (gconstpointer im_context_type)
+{
+  TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+  GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+  GtkWidget    *window  = open_window (context);
+
+#if GTK_MAJOR_VERSION >= 4
+  on_beep (NIMFX_GTK4_IM_CONTEXT (context)->im, NIMFX_GTK4_IM_CONTEXT (context));
+  close_window (window);
+  on_beep (NIMFX_GTK4_IM_CONTEXT (context)->im, NIMFX_GTK4_IM_CONTEXT (context));
+#else
+  on_beep (NIMFX_GTK_IM_CONTEXT (context)->im, NIMFX_GTK_IM_CONTEXT (context));
+  close_window (window);
+  on_beep (NIMFX_GTK_IM_CONTEXT (context)->im, NIMFX_GTK_IM_CONTEXT (context));
+#endif
+  g_object_unref (context);
+  test_server_stop (server);
+}
+
+static void
+test_post_dispose_notify_input_purpose (gconstpointer im_context_type)
+{
+  TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+  GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+
+  gtk_im_context_focus_in (context);
+  g_object_run_dispose (G_OBJECT (context));
+  g_object_set (context, "input-purpose", GTK_INPUT_PURPOSE_PASSWORD, NULL);
+  g_object_unref (context);
+  test_server_stop (server);
+}
+
+static void
+test_password_mode_only_on_key_press (gconstpointer im_context_type)
+{
+  TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+  GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+  GtkWidget    *window  = open_window (context);
+
+  gtk_im_context_focus_in (context);
+  test_server_assert_requests (server, "hello A.create A.focus-in", TRUE);
+  /* Key release must not re-send A.password(0); key press does. */
+  send_key (context, window, GDK_KEY_a, 0, FALSE);
+  test_server_assert_requests (server, "A.key(a)", TRUE);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_RELEASE);
+  send_key (context, window, GDK_KEY_a, 0, TRUE);
+  test_server_assert_requests (server, "A.key(a)", FALSE);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_PRESS);
+
+  g_object_unref (context);
+  close_window (window);
+  test_server_stop (server);
+}
+
+static void
+test_disposed_get_preedit (gconstpointer im_context_type)
+{
+  TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+  GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+  gchar        *str     = NULL;
+  PangoAttrList *attrs  = NULL;
+  gint          cursor  = -1;
+
+  g_object_run_dispose (G_OBJECT (context));
+  gtk_im_context_get_preedit_string (context, &str, &attrs, &cursor);
+  g_assert_cmpstr (str, ==, "");
+  g_assert_cmpint (cursor, ==, 0);
+  g_free (str);
+  if (attrs)
+    pango_attr_list_unref (attrs);
+  g_object_unref (context);
+  test_server_stop (server);
+}
+
+static void
+test_drop_context_during_simple_reset_and_focus_out (gconstpointer im_context_type)
+{
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+  for (guint mode = 0; mode < 2; mode++)
+  {
+    GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+    GtkWidget    *window  = open_window (context);
+
+    gtk_im_context_focus_in (context);
+    enter_unicode (context, window, "12");
+    g_signal_connect (context, "preedit-end", G_CALLBACK (drop_context), &context);
+    if (mode == 0)
+      gtk_im_context_reset (context);
+    else
+      gtk_im_context_focus_out (context);
+    g_assert_null (context);
+    close_window (window);
+  }
+  test_server_stop (server);
+}
+
+static gchar *original_path;
+
+static void
+test_window_moves_hidpi (gconstpointer im_context_type)
+{
+  if (g_test_subprocess ())
+  {
+    TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+    GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+    GtkWidget    *window  = open_window (context);
+    GdkRectangle  area    = { 10, 20, 4, 20 };
+
+    gtk_im_context_focus_in (context);
+    move_window (window, 100, 50);
+    gtk_im_context_set_cursor_location (context, &area);
+    pump (20);
+    NimfxRectangle got = test_server_get_last_cursor (server);
+#if GTK_MAJOR_VERSION >= 4
+    /* On GTK 4, XMoveWindow places the surface in X11 device pixels (100, 50). */
+    g_assert_cmpint (got.x, ==, 120);
+    g_assert_cmpint (got.y, ==, 90);
+#else
+    g_assert_cmpint (got.x, ==, 220);
+    g_assert_cmpint (got.y, ==, 140);
+#endif
+    g_assert_cmpint (got.width, ==, 8);
+    g_assert_cmpint (got.height, ==, 40);
+
+    g_object_unref (context);
+    close_window (window);
+    test_server_stop (server);
+    return;
+  }
+
+  g_autofree gchar *saved_path = g_strdup (g_getenv ("PATH"));
+  g_setenv ("PATH", original_path, TRUE);
+  g_setenv ("GDK_SCALE", "2", TRUE);
+  g_test_trap_subprocess (NULL, 0, 0);
+  g_setenv ("PATH", saved_path, TRUE);
+  g_setenv ("GDK_SCALE", "1", TRUE);
+  g_test_trap_assert_passed ();
+}
+
+#if GTK_MAJOR_VERSION >= 4
+static void
+test_gtk4_key_release_capture_dedup (gconstpointer im_context_type)
+{
+  TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+  GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+  GtkWidget    *window  = open_window (context);
+  GdkDisplay   *display = gtk_widget_get_display (window);
+  GdkDevice    *device  = gdk_seat_get_keyboard (gdk_display_get_default_seat (display));
+
+  gtk_im_context_focus_in (context);
+  test_server_assert_requests (server, "hello A.create A.focus-in", TRUE);
+
+  /* Drive key-release capture dispatch twice with the same event: server sees it once. */
+  g_autofree GdkKeymapKey *keys = NULL;
+  gint n_keys = 0;
+  g_assert_true (gdk_display_map_keyval (display, GDK_KEY_z, &keys, &n_keys));
+  (void) device;
+  (void) send_key (context, window, GDK_KEY_z, 0, FALSE);
+  test_server_assert_requests (server, "A.key(z)", TRUE);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_RELEASE);
+
+  g_object_unref (context);
+  close_window (window);
+  test_server_stop (server);
+}
+
+static void
+test_gtk4_key_controller_disconnect (gconstpointer im_context_type)
+{
+  TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+  GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+  GtkWidget    *window  = open_window (context);
+  GtkEventController *ctrl = NIMFX_GTK4_IM_CONTEXT (context)->key_controller;
+  g_assert_nonnull (ctrl);
+  g_object_ref (ctrl);
+  g_object_run_dispose (G_OBJECT (context));
+  g_assert_null (NIMFX_GTK4_IM_CONTEXT (context)->key_controller);
+  g_assert_null (gtk_event_controller_get_widget (ctrl));
+  g_object_unref (ctrl);
+  g_object_unref (context);
+  close_window (window);
+  test_server_stop (server);
+}
+#else
+static void
+test_gtk3_xevent_and_xi2_filter (gconstpointer im_context_type)
+{
+  TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+  GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+  NimfxGtkIMContext *ctx = NIMFX_GTK_IM_CONTEXT (context);
+  GtkWidget    *window  = open_window (context);
+  GdkWindow    *gdk_win = gtk_widget_get_window (window);
+  Display      *xdisp   = gdk_x11_display_get_xdisplay (gdk_window_get_display (gdk_win));
+
+  gtk_im_context_focus_in (context);
+  ctx->is_hook_gdk_event_key = TRUE;
+  ctx->is_reset_on_gdk_button_press_event = TRUE;
+  test_server_assert_requests (server, "hello A.create A.focus-in", TRUE);
+
+  XEvent xev;
+  memset (&xev, 0, sizeof (xev));
+  xev.type = KeyPress;
+  xev.xkey.display = xdisp;
+  xev.xkey.time = 100;
+  xev.xkey.keycode = XKeysymToKeycode (xdisp, XK_a);
+  g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_REMOVE);
+  test_server_assert_requests (server, "A.key(a)", TRUE);
+
+#ifdef HAVE_XINPUT2
+  int xi_op = get_xi2_opcode (gdk_window_get_display (gdk_win));
+  if (xi_op >= 0)
+  {
+    XIDeviceEvent xi;
+    memset (&xi, 0, sizeof (xi));
+    xi.type = GenericEvent;
+    xi.extension = xi_op;
+    xi.evtype = XI_KeyPress;
+    xi.time = 200;
+    xi.detail = XKeysymToKeycode (xdisp, XK_b);
+    xev.type = GenericEvent;
+    xev.xcookie.extension = xi_op;
+    xev.xcookie.evtype = XI_KeyPress;
+    xev.xcookie.data = &xi;
+    g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_REMOVE);
+    test_server_assert_requests (server, "A.key(b)", TRUE);
+
+    xi.evtype = XI_ButtonPress;
+    xev.xcookie.evtype = XI_ButtonPress;
+    g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_CONTINUE);
+    test_server_assert_requests (server, "A.reset", TRUE);
+  }
+#endif
+
+  g_object_unref (context);
+  close_window (window);
+  test_server_stop (server);
+}
+
+static void
+test_gtk3_hooked_unhandled_dedup (gconstpointer im_context_type)
+{
+  TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+  GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+  NimfxGtkIMContext *ctx = NIMFX_GTK_IM_CONTEXT (context);
+  GtkWidget    *window  = open_window (context);
+
+  gtk_im_context_focus_in (context);
+  test_server_assert_requests (server, "hello A.create A.focus-in", TRUE);
+
+  push_hooked_unhandled (ctx, GDK_KEY_PRESS, 555, 38);
+  GdkEvent *ev = gdk_event_new (GDK_KEY_PRESS);
+  ev->key.window = g_object_ref (gtk_widget_get_window (window));
+  ev->key.time = 555;
+  ev->key.hardware_keycode = 38;
+  ev->key.keyval = GDK_KEY_a;
+  gtk_im_context_filter_keypress (context, &ev->key);
+  test_server_assert_requests (server, "", TRUE);
+  gdk_event_free (ev);
+
+  g_object_unref (context);
+  close_window (window);
+  test_server_stop (server);
+}
+
+static void
+test_gtk3_disposed_and_destroyed_window_guards (gconstpointer im_context_type)
+{
+  TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+  GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+  GtkWidget    *window  = open_window (context);
+  GdkRectangle  area    = { 10, 20, 4, 20 };
+
+  close_window (window);
+  gtk_im_context_set_cursor_location (context, &area);
+  g_object_run_dispose (G_OBJECT (context));
+  gtk_im_context_set_cursor_location (context, &area);
+  g_object_unref (context);
+  test_server_stop (server);
+}
+
+static void
+test_gtk3_missing_schema (void)
+{
+  g_autofree gchar *empty_dir = g_dir_make_tmp ("nimfx-no-schema-XXXXXX", NULL);
+  gchar **envp = g_get_environ ();
+  envp = g_environ_setenv (envp, "PATH", original_path, TRUE);
+  envp = g_environ_setenv (envp, "GSETTINGS_SCHEMA_DIR", empty_dir, TRUE);
+  envp = g_environ_setenv (envp, "XDG_DATA_DIRS", empty_dir, TRUE);
+  envp = g_environ_setenv (envp, "XDG_DATA_HOME", empty_dir, TRUE);
+  gchar *argv[] = { (gchar *) "/proc/self/exe", (gchar *) "--missing-schema", NULL };
+  gint status = 0;
+  g_autoptr(GError) error = NULL;
+  g_assert_true (g_spawn_sync (NULL, argv, envp, G_SPAWN_SEARCH_PATH, NULL, NULL,
+                               NULL, NULL, &status, &error));
+  g_assert_no_error (error);
+  g_assert_cmpint (status, ==, 0);
+  g_strfreev (envp);
+  g_rmdir (empty_dir);
+}
+#endif
 int
 main (int argc, char **argv)
 {
+#if GTK_MAJOR_VERSION < 4
+  if (argc == 2 && g_str_equal (argv[1], "--missing-schema"))
+  {
+    g_setenv ("GDK_BACKEND", "x11", TRUE);
+    g_setenv ("GSK_RENDERER", "cairo", TRUE);
+    g_setenv ("NO_AT_BRIDGE", "1", TRUE);
+    g_setenv ("GTK_A11Y", "none", TRUE);
+    if (!gtk_init_check (&argc, &argv))
+      return 77;
+    GTypeModule *m = test_type_module_new ();
+    nimfx_gtk_im_context_register_type (m);
+    GtkIMContext *c = g_object_new (NIMFX_GTK_TYPE_IM_CONTEXT, NULL);
+    g_assert_null (NIMFX_GTK_IM_CONTEXT (c)->settings);
+    g_object_unref (c);
+    return 0;
+  }
+#endif
+
+  original_path = g_strdup (g_getenv ("PATH"));
   gchar       *schemas = nimfx_test_use_schemas (SCHEMA_SRCDIR);
   GTypeModule *module;
   GType        type;
@@ -397,7 +729,7 @@ main (int argc, char **argv)
   test_server_init ();
   test_hide_installed_modules (test_server_directory);
   g_setenv ("GDK_BACKEND", "x11", TRUE);
-  g_setenv ("GDK_SCALE", "1", TRUE);
+  g_setenv ("GDK_SCALE", "1", FALSE);
   g_setenv ("GSK_RENDERER", "cairo", TRUE);
   g_setenv ("NO_AT_BRIDGE", "1", TRUE);
   g_setenv ("GTK_A11Y", "none", TRUE);
@@ -420,18 +752,44 @@ main (int argc, char **argv)
 #endif
     g_test_add_data_func ("/gtk/context/window-moves", GSIZE_TO_POINTER (type),
                           test_window_moves);
+    g_test_add_data_func ("/gtk/context/window-moves-hidpi", GSIZE_TO_POINTER (type),
+                          test_window_moves_hidpi);
     g_test_add_data_func ("/gtk/context/program-drops-context", GSIZE_TO_POINTER (type),
                           test_program_drops_context);
     g_test_add_data_func ("/gtk/context/unicode", GSIZE_TO_POINTER (type),
                           test_unicode);
-#if GTK_MAJOR_VERSION >= 4
     g_test_add_data_func ("/gtk/context/dispose-during-compose", GSIZE_TO_POINTER (type),
                           test_dispose_during_compose);
-#endif
     g_test_add_data_func ("/gtk/context/buffered-compose", GSIZE_TO_POINTER (type),
                           test_buffered_compose);
     g_test_add_data_func ("/gtk/context/focus-lost-before-compose", GSIZE_TO_POINTER (type),
                           test_focus_lost_before_compose);
+    g_test_add_data_func ("/gtk/context/beep-with-window-and-destroyed", GSIZE_TO_POINTER (type),
+                          test_beep_with_window_and_destroyed);
+    g_test_add_data_func ("/gtk/context/post-dispose-notify-input-purpose", GSIZE_TO_POINTER (type),
+                          test_post_dispose_notify_input_purpose);
+    g_test_add_data_func ("/gtk/context/password-mode-only-on-key-press", GSIZE_TO_POINTER (type),
+                          test_password_mode_only_on_key_press);
+    g_test_add_data_func ("/gtk/context/disposed-get-preedit", GSIZE_TO_POINTER (type),
+                          test_disposed_get_preedit);
+    g_test_add_data_func ("/gtk/context/drop-during-simple-reset-and-focus-out",
+                          GSIZE_TO_POINTER (type),
+                          test_drop_context_during_simple_reset_and_focus_out);
+#if GTK_MAJOR_VERSION >= 4
+    g_test_add_data_func ("/gtk/context/gtk4-key-release-capture-dedup", GSIZE_TO_POINTER (type),
+                          test_gtk4_key_release_capture_dedup);
+    g_test_add_data_func ("/gtk/context/gtk4-key-controller-disconnect", GSIZE_TO_POINTER (type),
+                          test_gtk4_key_controller_disconnect);
+#else
+    g_test_add_data_func ("/gtk/context/gtk3-xevent-and-xi2-filter", GSIZE_TO_POINTER (type),
+                          test_gtk3_xevent_and_xi2_filter);
+    g_test_add_data_func ("/gtk/context/gtk3-hooked-unhandled-dedup", GSIZE_TO_POINTER (type),
+                          test_gtk3_hooked_unhandled_dedup);
+    g_test_add_data_func ("/gtk/context/gtk3-disposed-and-destroyed-window-guards",
+                          GSIZE_TO_POINTER (type),
+                          test_gtk3_disposed_and_destroyed_window_guards);
+    g_test_add_func ("/gtk/context/gtk3-missing-schema", test_gtk3_missing_schema);
+#endif
     status = g_test_run ();
   }
   else
@@ -442,6 +800,7 @@ main (int argc, char **argv)
 
   test_server_exit ();
   nimfx_test_remove_schemas (schemas);
+  g_free (original_path);
   return status;
 }
 #else

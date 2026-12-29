@@ -163,6 +163,29 @@ test_sexp_malformed (void)
 }
 
 static void
+test_sexp_dotted_tail (void)
+{
+  /* A dotted list tail is spliced into the parent list. */
+  NimfxMozcSexp *sexp = nimfx_mozc_sexp_parse ("((a . 1) . ((b . 2)))");
+  g_assert_nonnull (sexp);
+  g_assert_cmpuint (nimfx_mozc_sexp_length (sexp), ==, 2);
+  g_assert_cmpint (nimfx_mozc_sexp_get_int (sexp, "a", 0), ==, 1);
+  g_assert_cmpint (nimfx_mozc_sexp_get_int (sexp, "b", 0), ==, 2);
+  nimfx_mozc_sexp_free (sexp);
+
+  /* A dotted atom tail appends the atom to the list. */
+  sexp = nimfx_mozc_sexp_parse ("(a . b)");
+  g_assert_nonnull (sexp);
+  g_assert_cmpuint (nimfx_mozc_sexp_length (sexp), ==, 2);
+  nimfx_mozc_sexp_free (sexp);
+
+  /* Malformed dotted tails are rejected. */
+  g_assert_null (nimfx_mozc_sexp_parse ("(a . b c)"));
+  g_assert_null (nimfx_mozc_sexp_parse ("(. a)"));
+  g_assert_null (nimfx_mozc_sexp_parse ("(a . )"));
+}
+
+static void
 test_sexp_numbers (void)
 {
   static const struct
@@ -221,11 +244,33 @@ test_key_tokens (void)
   assert_tokens (0xff26, 0, "katakana");
   assert_tokens (0xff27, 0, "hiragana");
   assert_tokens (0xff27, NIMFX_SHIFT_MASK, "katakana");
+  assert_tokens (0xff27, NIMFX_CONTROL_MASK, "ctrl hiragana");
+  assert_tokens (0xff27, NIMFX_MOD1_MASK, "alt hiragana");
+  assert_tokens (0xff27, NIMFX_CONTROL_MASK | NIMFX_SHIFT_MASK, "ctrl katakana");
   assert_tokens (0xff30, 0, "eisu");
+  assert_tokens (0xff30, NIMFX_SHIFT_MASK, "shift eisu");
   assert_tokens (NIMFX_KEY_KP_0, 0, "numpad0");
+  assert_tokens (NIMFX_KEY_KP_1, 0, "numpad1");
+  assert_tokens (NIMFX_KEY_KP_2, 0, "numpad2");
+  assert_tokens (NIMFX_KEY_KP_3, 0, "numpad3");
+  assert_tokens (NIMFX_KEY_KP_4, 0, "numpad4");
+  assert_tokens (NIMFX_KEY_KP_5, 0, "numpad5");
+  assert_tokens (NIMFX_KEY_KP_6, 0, "numpad6");
+  assert_tokens (NIMFX_KEY_KP_7, 0, "numpad7");
+  assert_tokens (NIMFX_KEY_KP_8, 0, "numpad8");
   assert_tokens (NIMFX_KEY_KP_9, 0, "numpad9");
   assert_tokens (NIMFX_KEY_KP_Add, 0, "add");
+  assert_tokens (NIMFX_KEY_KP_Subtract, 0, "subtract");
+  assert_tokens (NIMFX_KEY_KP_Multiply, 0, "multiply");
+  assert_tokens (NIMFX_KEY_KP_Divide, 0, "divide");
+  assert_tokens (NIMFX_KEY_KP_Decimal, 0, "decimal");
+  assert_tokens (0xffbd, 0, "equals");
   assert_tokens (NIMFX_KEY_KP_Left, 0, "left");
+  assert_tokens (NIMFX_KEY_KP_Right, 0, "right");
+  assert_tokens (NIMFX_KEY_KP_Up, 0, "up");
+  assert_tokens (NIMFX_KEY_KP_Down, 0, "down");
+  assert_tokens (NIMFX_KEY_KP_Page_Up, 0, "pageup");
+  assert_tokens (NIMFX_KEY_KP_Page_Down, 0, "pagedown");
   assert_tokens (0xff95, 0, "home");
   assert_tokens (0xff9c, 0, "end");
 
@@ -379,13 +424,16 @@ test_helper_failures (void)
     const gchar         *warning;
     NimfxMozcHelperError code;
   } cases[] = {
-    { "exit",        "*process exited*",   NIMFX_MOZC_HELPER_ERROR_LOST   },
+    { "exit",               "*process exited*",   NIMFX_MOZC_HELPER_ERROR_LOST   },
     /* mozc_server inherits the pipe of the helper, so that the end of the helper
      * does not close it. */
-    { "orphan",      "*process exited*",   NIMFX_MOZC_HELPER_ERROR_LOST   },
-    { "garbage",     "*malformed reply*",  NIMFX_MOZC_HELPER_ERROR_FAILED },
-    { "error",       "*unexpected reply*", NIMFX_MOZC_HELPER_ERROR_FAILED },
-    { "wrong-event", "*unexpected reply*", NIMFX_MOZC_HELPER_ERROR_FAILED }
+    { "orphan",             "*process exited*",   NIMFX_MOZC_HELPER_ERROR_LOST   },
+    { "garbage",            "*malformed reply*",  NIMFX_MOZC_HELPER_ERROR_FAILED },
+    { "error",              "*unexpected reply*", NIMFX_MOZC_HELPER_ERROR_FAILED },
+    { "wrong-event",        "*unexpected reply*", NIMFX_MOZC_HELPER_ERROR_FAILED },
+    { "oversized",          "*too large*",        NIMFX_MOZC_HELPER_ERROR_FAILED },
+    { "embedded-nul",       "*malformed reply*",  NIMFX_MOZC_HELPER_ERROR_FAILED },
+    { "multi-line-garbage", "*malformed reply*",  NIMFX_MOZC_HELPER_ERROR_FAILED }
   };
 
   for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
@@ -493,6 +541,71 @@ test_helper_repeated_exits_back_off (void)
   /* Now in backoff: immediately refused without spawning another helper. */
   assert_key_is_refused (session, NIMFX_MOZC_HELPER_ERROR_FAILED);
 
+  nimfx_mozc_session_free (session);
+  nimfx_mozc_helper_free (helper);
+}
+
+static void
+test_helper_exit_counter_resets_after_work (void)
+{
+  set_mode ("exit");
+  NimfxMozcHelper  *helper  = nimfx_mozc_helper_new (FAKE_HELPER, KEY_MS, START_MS, LONG);
+  NimfxMozcSession *session = nimfx_mozc_session_new (helper);
+
+  /* First quick exit returns LOST (count = 1). */
+  expect_warning ("*process exited*");
+  assert_key_fails (session, NIMFX_MOZC_HELPER_ERROR_LOST);
+  g_test_assert_expected_messages ();
+
+  /* Answering a key resets consecutive_exits to 0. */
+  set_mode ("exit-later");
+  assert_key_works (session, "a");
+  expect_warning ("*process exited*");
+  for (gint i = 0; i < 5000 && nimfx_mozc_session_is_open (session); i++)
+    g_usleep (1000);
+  g_test_assert_expected_messages ();
+
+  /* Next quick exit must return LOST again (not FAILED backoff). */
+  set_mode ("exit");
+  expect_warning ("*process exited*");
+  assert_key_fails (session, NIMFX_MOZC_HELPER_ERROR_LOST);
+  g_test_assert_expected_messages ();
+
+  nimfx_mozc_session_free (session);
+  nimfx_mozc_helper_free (helper);
+}
+
+static void
+test_helper_write_errors (void)
+{
+  /* Case 1: close-stdin-after-key triggers write error without leaking. */
+  set_mode ("close-stdin-after-key");
+  NimfxMozcHelper  *helper  = nimfx_mozc_helper_new (FAKE_HELPER, KEY_MS, START_MS, LONG);
+  NimfxMozcSession *session = nimfx_mozc_session_new (helper);
+  assert_key_works (session, "a");
+  expect_warning ("*nimfx-mozc:*");
+  assert_key_fails (session, NIMFX_MOZC_HELPER_ERROR_LOST);
+  g_test_assert_expected_messages ();
+  nimfx_mozc_session_free (session);
+  nimfx_mozc_helper_free (helper);
+
+  /* Case 2: stall-stdin with 1 MiB payload fails non-blockingly. */
+  set_mode ("stall-stdin");
+  helper  = nimfx_mozc_helper_new (FAKE_HELPER, KEY_MS, START_MS, LONG);
+  session = nimfx_mozc_session_new (helper);
+  gchar *big = g_malloc (1024 * 1024 + 1);
+  memset (big, 'x', 1024 * 1024);
+  big[1024 * 1024] = '\0';
+  Reply reply = { 0 };
+  gint64 start = g_get_monotonic_time ();
+  expect_warning ("*nimfx-mozc:*");
+  g_assert_true (nimfx_mozc_session_send_key (session, big, on_reply, &reply, NULL));
+  wait_for (&reply.arrived);
+  g_test_assert_expected_messages ();
+  g_assert_cmpint (g_get_monotonic_time () - start, <, 2 * G_TIME_SPAN_SECOND);
+  g_assert_error (reply.error, NIMFX_MOZC_HELPER_ERROR, NIMFX_MOZC_HELPER_ERROR_FAILED);
+  reply_clear (&reply);
+  g_free (big);
   nimfx_mozc_session_free (session);
   nimfx_mozc_helper_free (helper);
 }
@@ -929,6 +1042,158 @@ test_engine_deletes_sessions (Fixture                    *fixture,
   g_assert_cmpuint (n_deleted, ==, 3);
 }
 
+static void
+test_engine_clamps_cursor (Fixture                    *fixture,
+                           G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *program = fixture->one;
+  g_assert_true (nimfx_test_ic_press (program, 'a', 0));
+  g_assert_cmpstr (program->preedit, ==, "ab");
+  g_assert_cmpint (program->cursor_pos, ==, 2);
+}
+
+static void
+test_engine_max_candidate_index (Fixture                    *fixture,
+                                 G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *program = fixture->one;
+  g_assert_true (nimfx_test_ic_press (program, 'a', 0));
+  NimfxCandidates *c = get_candidates (program);
+  g_assert_cmpuint (nimfx_candidates_get_length (c), ==, 1);
+  g_assert_cmpuint (nimfx_candidates_get_page (c), ==,
+                    nimfx_candidates_get_n_pages (c));
+}
+
+typedef struct
+{
+  NimfxServiceIC parent_instance;
+} DisposingIC;
+
+typedef struct
+{
+  NimfxServiceICClass parent_class;
+} DisposingICClass;
+
+G_DEFINE_TYPE (DisposingIC, disposing_ic, NIMFX_TYPE_SERVICE_IC)
+
+static void disposing_ic_commit (NimfxServiceIC *ic, G_GNUC_UNUSED const gchar *t)
+{
+  g_object_run_dispose (G_OBJECT (ic));
+}
+static void disposing_ic_init (G_GNUC_UNUSED DisposingIC *self) {}
+static void disposing_ic_class_init (DisposingICClass *klass)
+{
+  klass->parent_class.emit_commit = disposing_ic_commit;
+}
+
+static void
+noop_event_handled (G_GNUC_UNUSED NimfxServiceIC *ic,
+                    G_GNUC_UNUSED gboolean        handled,
+                    G_GNUC_UNUSED gpointer        user_data)
+{
+}
+
+static void
+test_engine_disposed_in_reply (Fixture                    *fixture,
+                               G_GNUC_UNUSED gconstpointer mode)
+{
+  (void) fixture;
+  NimfxServiceIC *ic = g_object_new (disposing_ic_get_type (), NULL);
+  NimfxEngine *eng = g_object_new (module_get_type (), "id", "nimfx-mozc", "context", ic, NULL);
+  nimfx_service_ic_add_engine (ic, eng);
+  NimfxEvent ev = { .key = { NIMFX_EVENT_KEY_PRESS, 0, 'a', 0 } };
+  nimfx_service_ic_filter_event (ic, &ev, noop_event_handled, NULL);
+  for (gint i = 0; i < 200; i++)
+    g_main_context_iteration (NULL, FALSE);
+  g_object_unref (ic);
+}
+
+static void
+test_engine_candidates_wide_and_invalid_shortcuts (Fixture                    *fixture,
+                                                   G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *program = fixture->one;
+  NimfxServiceIC *ic = NIMFX_SERVICE_IC (program);
+  g_assert_true (nimfx_test_ic_press (program, 'a', 0));
+  NimfxCandidates *c = get_candidates (program);
+  g_assert_cmpuint (nimfx_candidates_get_length (c), ==, 3);
+  /* Invalid/wide shortcuts (alpha, "ab") are skipped; valid "1" works. */
+  nimfx_service_ic_select_candidate (ic, 0);
+  nimfx_service_ic_select_candidate (ic, 1);
+  nimfx_service_ic_select_candidate (ic, 2);
+}
+
+static void
+test_engine_burst_paging (Fixture                    *fixture,
+                          G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *program = fixture->one;
+  NimfxServiceIC *ic = NIMFX_SERVICE_IC (program);
+  NimfxCandidates *c = get_candidates (program);
+  nimfx_test_ic_type (program, "a ");
+  g_assert_cmpuint (nimfx_candidates_get_n_pages (c), ==, 10);
+  nimfx_service_ic_go_to_page (ic, 4);
+  nimfx_service_ic_go_to_page (ic, 7);
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_space, 0));
+  g_assert_cmpuint (nimfx_candidates_get_page (c), ==, 7);
+  nimfx_test_ic_reset (program);
+}
+
+static void
+test_engine_stuck_page (Fixture                    *fixture,
+                        G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *program = fixture->one;
+  NimfxServiceIC *ic = NIMFX_SERVICE_IC (program);
+  NimfxCandidates *c = get_candidates (program);
+  nimfx_test_ic_type (program, "a ");
+  nimfx_service_ic_go_to_page (ic, 3);
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_space, 0));
+  g_assert_cmpuint (nimfx_candidates_get_page (c), ==, 1);
+  nimfx_test_ic_reset (program);
+}
+
+static void
+test_engine_stale_page_isolation (Fixture                    *fixture,
+                                  G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *program = fixture->one;
+  NimfxServiceIC *ic = NIMFX_SERVICE_IC (program);
+  nimfx_test_ic_type (program, "a ");
+  nimfx_service_ic_go_to_page (ic, 3);
+  nimfx_test_ic_reset (program);
+  nimfx_test_ic_type (program, "b ");
+  g_assert_cmpuint (nimfx_candidates_get_page (get_candidates (program)), ==, 1);
+  nimfx_test_ic_reset (program);
+}
+
+static void
+test_engine_no_respawn_on_candidate_actions (Fixture                    *fixture,
+                                             G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *program = fixture->one;
+  NimfxServiceIC *ic = NIMFX_SERVICE_IC (program);
+  expect_warning ("*process exited*");
+  nimfx_test_ic_type (program, "a ");
+  g_assert_cmpuint (nimfx_candidates_get_length (get_candidates (program)), >, 0);
+  /* Wait for the helper exit EOF / timer (TIMER_MS = 50ms) to report lost process. */
+  for (gint i = 0; i < 500; i++)
+  {
+    g_main_context_iteration (NULL, FALSE);
+    g_usleep (1000);
+  }
+  g_test_assert_expected_messages ();
+  nimfx_service_ic_select_candidate (ic, 0);
+  nimfx_service_ic_go_to_page (ic, 2);
+  g_autofree gchar *log = NULL;
+  g_assert_true (g_file_get_contents (fixture->log, &log, NULL, NULL));
+  g_auto(GStrv) lines = g_strsplit (log, "\n", -1);
+  guint creates = 0;
+  for (guint i = 0; lines[i]; i++)
+    creates += g_str_has_prefix (lines[i], "CreateSession");
+  g_assert_cmpuint (creates, ==, 1);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -939,6 +1204,7 @@ main (int argc, char **argv)
   g_test_add_func ("/mozc/protocol/candidate-window", test_candidate_window);
   g_test_add_func ("/mozc/sexp/forms", test_sexp_forms);
   g_test_add_func ("/mozc/sexp/malformed", test_sexp_malformed);
+  g_test_add_func ("/mozc/sexp/dotted-tail", test_sexp_dotted_tail);
   g_test_add_func ("/mozc/sexp/numbers", test_sexp_numbers);
   g_test_add_func ("/mozc/key/tokens", test_key_tokens);
   g_test_add_func ("/mozc/helper/sessions", test_helper_sessions);
@@ -946,6 +1212,9 @@ main (int argc, char **argv)
   g_test_add_func ("/mozc/helper/cancel-after-exit", test_helper_cancel_after_exit);
   g_test_add_func ("/mozc/helper/restarts-after-exit", test_helper_restarts_after_exit);
   g_test_add_func ("/mozc/helper/repeated-exits-back-off", test_helper_repeated_exits_back_off);
+  g_test_add_func ("/mozc/helper/exit-counter-resets-after-work",
+                   test_helper_exit_counter_resets_after_work);
+  g_test_add_func ("/mozc/helper/write-errors", test_helper_write_errors);
   g_test_add_func ("/mozc/helper/exits-while-idle", test_helper_exits_while_idle);
   g_test_add_func ("/mozc/helper/hangs", test_helper_hangs);
   g_test_add_func ("/mozc/helper/key-deadline", test_helper_key_deadline);
@@ -965,6 +1234,16 @@ main (int argc, char **argv)
   ADD_ENGINE_TEST ("key-deadline", "slow-session=0.80", test_engine_key_deadline);
   ADD_ENGINE_TEST ("loses-the-helper", "", test_engine_loses_the_helper);
   ADD_ENGINE_TEST ("deletes-sessions", "", test_engine_deletes_sessions);
+  ADD_ENGINE_TEST ("clamps-cursor", "cursor-oob", test_engine_clamps_cursor);
+  ADD_ENGINE_TEST ("max-candidate-index", "max-index", test_engine_max_candidate_index);
+  ADD_ENGINE_TEST ("disposed-in-reply", "", test_engine_disposed_in_reply);
+  ADD_ENGINE_TEST ("wide-and-invalid-shortcuts", "wide-bad-shortcuts",
+                   test_engine_candidates_wide_and_invalid_shortcuts);
+  ADD_ENGINE_TEST ("burst-paging", "many-candidates", test_engine_burst_paging);
+  ADD_ENGINE_TEST ("stuck-page", "stuck-page", test_engine_stuck_page);
+  ADD_ENGINE_TEST ("stale-page-isolation", "", test_engine_stale_page_isolation);
+  ADD_ENGINE_TEST ("no-respawn-on-candidate-actions", "orphan-after-candidates",
+                   test_engine_no_respawn_on_candidate_actions);
 
   return g_test_run ();
 }

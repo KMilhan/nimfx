@@ -429,6 +429,28 @@ env_nonempty (const gchar *name)
   return value != NULL && *value != '\0';
 }
 
+static gboolean
+is_wayland_environment (void)
+{
+  return g_strcmp0 (g_getenv ("XDG_SESSION_TYPE"), "wayland") == 0 ||
+         env_nonempty ("WAYLAND_DISPLAY") ||
+         env_nonempty ("NIMFX_WAYLAND_SOCKET") ||
+         env_nonempty ("WAYLAND_SOCKET");
+}
+
+static void
+init_rime_traits (RimeTraits  *traits,
+                  const gchar *user_data_dir)
+{
+  traits->shared_data_dir        = SHARED_DATA_DIR;
+  traits->user_data_dir          = user_data_dir;
+  traits->distribution_name      = _("Rime");
+  traits->distribution_code_name = "nimfx-rime";
+  traits->distribution_version   = RIME_API_AVAILABLE (shared.api, get_version) ?
+    shared.api->get_version () : "unknown";
+  traits->app_name               = "rime.nimfx";
+}
+
 static void
 nimfx_rime_load (GSettings *settings)
 {
@@ -442,23 +464,14 @@ nimfx_rime_load (GSettings *settings)
   shared.settings      = g_object_ref (settings);
   shared.engines       = g_ptr_array_new ();
   shared.is_simplified = g_settings_get_boolean (settings, SIMPLIFICATION);
-  shared.is_wayland    = g_strcmp0 (g_getenv ("XDG_SESSION_TYPE"), "wayland") == 0 ||
-                         env_nonempty ("WAYLAND_DISPLAY") ||
-                         env_nonempty ("NIMFX_WAYLAND_SOCKET") ||
-                         env_nonempty ("WAYLAND_SOCKET");
+  shared.is_wayland    = is_wayland_environment ();
   g_signal_connect (settings, "changed::" SIMPLIFICATION,
                     G_CALLBACK (on_simplification_changed), NULL);
 
   g_mkdir_with_parents (user_data_dir, 0700);
 
   RIME_STRUCT (RimeTraits, traits);
-  traits.shared_data_dir        = SHARED_DATA_DIR;
-  traits.user_data_dir          = user_data_dir;
-  traits.distribution_name      = _("Rime");
-  traits.distribution_code_name = "nimfx-rime";
-  traits.distribution_version   = RIME_API_AVAILABLE (shared.api, get_version) ?
-    shared.api->get_version () : "unknown";
-  traits.app_name               = "rime.nimfx";
+  init_rime_traits (&traits, user_data_dir);
 
   /* Before 1.13, librime aborts when a process calls setup () twice. */
   if (!has_setup && RIME_API_AVAILABLE (shared.api, setup))

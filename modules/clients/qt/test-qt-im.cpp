@@ -295,6 +295,24 @@ test_mouse_reset_dedup_and_unfocused (void)
   QCoreApplication::sendEvent (&program.window, &click2);
   expect_requests (program.server, "A.reset");
 
+  /* Release clears dedup timestamp so a new press with the same timestamp resets again. */
+  QMouseEvent release (QEvent::MouseButtonRelease, QPointF (5, 5), QPointF (105, 55),
+                       Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QCoreApplication::sendEvent (&program.field, &release);
+  QCoreApplication::sendEvent (&program.field, &click1);
+  expect_requests (program.server, "A.reset");
+
+  /* timestamp == 0 always resets. */
+  QMouseEvent zero1 (QEvent::MouseButtonPress, QPointF (5, 5), QPointF (105, 55),
+                     Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  zero1.setTimestamp (0);
+  QMouseEvent zero2 (QEvent::MouseButtonPress, QPointF (5, 5), QPointF (105, 55),
+                     Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  zero2.setTimestamp (0);
+  QCoreApplication::sendEvent (&program.field, &zero1);
+  QCoreApplication::sendEvent (&program.field, &zero2);
+  expect_requests (program.server, "A.reset A.reset");
+
   /* Clicks while no input field has focus must not send IPC resets. */
   program.field.clearFocus ();
   expect_requests (program.server, "A.reset A.focus-out");
@@ -303,6 +321,111 @@ test_mouse_reset_dedup_and_unfocused (void)
   unfocused.setTimestamp (5555);
   QCoreApplication::sendEvent (&program.window, &unfocused);
   expect_requests (program.server, "");
+}
+
+static void
+test_mouse_reset_setting_toggle (void)
+{
+  Program program;
+  g_autoptr(GSettings) settings = g_settings_new (NIMFX_QT_SCHEMA_ID);
+
+  expect_requests (program.server, "hello A.create A.focus-in");
+  g_settings_set_boolean (settings, "reset-on-mouse-button-press", FALSE);
+  QMouseEvent click (QEvent::MouseButtonPress, QPointF (5, 5), QPointF (105, 55),
+                     Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  click.setTimestamp (777);
+  QCoreApplication::sendEvent (&program.field, &click);
+  expect_requests (program.server, "");
+
+  g_settings_set_boolean (settings, "reset-on-mouse-button-press", TRUE);
+  click.setTimestamp (778);
+  QCoreApplication::sendEvent (&program.field, &click);
+  expect_requests (program.server, "A.reset");
+  g_settings_reset (settings, "reset-on-mouse-button-press");
+}
+
+static void
+test_im_enabled_and_reentrant_focus_reject (void)
+{
+  Program program;
+  QLineEdit other (&program.window);
+  other.show ();
+  other.setReadOnly (true);
+
+  expect_requests (program.server, "hello A.create A.focus-in");
+  other.setFocus ();
+  expect_requests (program.server, "A.reset A.focus-out");
+  g_assert_false (press ('x'));
+}
+
+#if QT_VERSION >= QT_VERSION_CHECK (6, 2, 0)
+/* Mimics Qt 6.4 QLineEdit, which reports Qt::ImEnabled = true even when read-only. */
+class Qt64LikeEditor : public QWidget
+{
+public:
+  bool read_only = false;
+
+  explicit Qt64LikeEditor (QWidget *parent = nullptr) : QWidget (parent)
+  {
+    setAttribute (Qt::WA_InputMethodEnabled, true);
+    setFocusPolicy (Qt::StrongFocus);
+  }
+
+  QVariant inputMethodQuery (Qt::InputMethodQuery query) const override
+  {
+    if (query == Qt::ImEnabled)
+      return true;
+    if (query == Qt::ImReadOnly)
+      return read_only;
+    return QWidget::inputMethodQuery (query);
+  }
+};
+#endif
+
+static void
+test_qt6_im_readonly_when_im_enabled_true (void)
+{
+  Program program;
+
+  /* Focusing an already read-only QLineEdit stays unfocused on every Qt version. */
+  QLineEdit ro (&program.window);
+  ro.setReadOnly (true);
+  ro.show ();
+  expect_requests (program.server, "hello A.create A.focus-in");
+  ro.setFocus ();
+  expect_requests (program.server, "A.reset A.focus-out");
+
+#if QT_VERSION >= QT_VERSION_CHECK (6, 2, 0)
+  Qt64LikeEditor ed (&program.window);
+  ed.show ();
+  ed.setFocus ();
+  expect_requests (program.server, "A.focus-in");
+  ed.read_only = true;
+  QGuiApplication::inputMethod ()->update (Qt::ImReadOnly);
+  expect_requests (program.server, "A.focus-out");
+  ed.read_only = false;
+  QGuiApplication::inputMethod ()->update (Qt::ImReadOnly);
+  expect_requests (program.server, "A.focus-in");
+#endif
+}
+
+static void
+test_cursor_location_hidpi (void)
+{
+  Program program;
+  program.window.move (100, 50);
+  QGuiApplication::inputMethod ()->update (Qt::ImCursorRectangle);
+  QCoreApplication::processEvents ();
+
+  const QRect rect = program.field.inputMethodQuery (Qt::ImCursorRectangle).toRect ();
+  const QPoint point = program.window.windowHandle ()->mapToGlobal (rect.topLeft ());
+  const QRect native = QHighDpi::toNativePixels (QRect (point, rect.size ()),
+                                                 program.window.windowHandle ());
+  const NimfxRectangle got = test_server_get_last_cursor (program.server);
+  g_assert_cmpint (got.x, ==, native.x ());
+  g_assert_cmpint (got.y, ==, native.y ());
+  g_assert_cmpint (got.width, ==, native.width ());
+  g_assert_cmpint (got.height, ==, native.height ());
 }
 
 /* The popup of the server must follow the window. */
@@ -339,6 +462,7 @@ test_unknown_cursor_location (void)
 struct TestCase
 {
   const char *platform;
+  const char *scale_factor;
   void      (*run) (void);
 };
 
@@ -361,6 +485,10 @@ run_in_subprocess (gconstpointer data)
   }
 
   g_setenv ("QT_QPA_PLATFORM", test_case->platform, TRUE);
+  if (test_case->scale_factor)
+    g_setenv ("QT_SCALE_FACTOR", test_case->scale_factor, TRUE);
+  else
+    g_unsetenv ("QT_SCALE_FACTOR");
   g_setenv ("PATH", original_path, TRUE);
   g_test_trap_subprocess (nullptr, 0, G_TEST_SUBPROCESS_INHERIT_STDERR);
   g_test_trap_assert_passed ();
@@ -384,23 +512,31 @@ main (int argc, char **argv)
 
   g_test_init (&argc, &argv, nullptr);
 
-  static const TestCase typing      = { "offscreen", test_typing };
-  static const TestCase repeat      = { "offscreen", test_auto_repeat };
-  static const TestCase focus       = { "offscreen", test_focus_moves_twice };
-  static const TestCase surrounding = { "offscreen", test_surrounding_text };
-  static const TestCase readonly_im = { "offscreen", test_readonly_im_enabled };
-  static const TestCase mouse_dedup = { "offscreen", test_mouse_reset_dedup_and_unfocused };
-  static const TestCase unknown     = { "offscreen", test_unknown_cursor_location };
-  static const TestCase cursor      = { "xcb",       test_cursor_location };
+  static const TestCase typing       = { "offscreen", nullptr, test_typing };
+  static const TestCase repeat       = { "offscreen", nullptr, test_auto_repeat };
+  static const TestCase focus        = { "offscreen", nullptr, test_focus_moves_twice };
+  static const TestCase surrounding  = { "offscreen", nullptr, test_surrounding_text };
+  static const TestCase readonly_im  = { "offscreen", nullptr, test_readonly_im_enabled };
+  static const TestCase mouse_dedup  = { "offscreen", nullptr, test_mouse_reset_dedup_and_unfocused };
+  static const TestCase mouse_toggle = { "offscreen", nullptr, test_mouse_reset_setting_toggle };
+  static const TestCase im_reject    = { "offscreen", nullptr, test_im_enabled_and_reentrant_focus_reject };
+  static const TestCase qt6_ro       = { "offscreen", nullptr, test_qt6_im_readonly_when_im_enabled_true };
+  static const TestCase unknown      = { "offscreen", nullptr, test_unknown_cursor_location };
+  static const TestCase cursor       = { "xcb",       nullptr, test_cursor_location };
+  static const TestCase cursor_hidpi = { "xcb",       "2",     test_cursor_location_hidpi };
 
-  g_test_add_data_func ("/qt/im/typing",                  &typing,      run_in_subprocess);
-  g_test_add_data_func ("/qt/im/auto-repeat",             &repeat,      run_in_subprocess);
-  g_test_add_data_func ("/qt/im/focus-moves-twice",       &focus,       run_in_subprocess);
-  g_test_add_data_func ("/qt/im/surrounding-text",        &surrounding, run_in_subprocess);
-  g_test_add_data_func ("/qt/im/readonly-im-enabled",     &readonly_im, run_in_subprocess);
-  g_test_add_data_func ("/qt/im/mouse-reset-dedup",       &mouse_dedup, run_in_subprocess);
-  g_test_add_data_func ("/qt/im/unknown-cursor-location", &unknown,     run_in_subprocess);
-  g_test_add_data_func ("/qt/im/cursor-location",         &cursor,      run_in_subprocess);
+  g_test_add_data_func ("/qt/im/typing",                  &typing,       run_in_subprocess);
+  g_test_add_data_func ("/qt/im/auto-repeat",             &repeat,       run_in_subprocess);
+  g_test_add_data_func ("/qt/im/focus-moves-twice",       &focus,        run_in_subprocess);
+  g_test_add_data_func ("/qt/im/surrounding-text",        &surrounding,  run_in_subprocess);
+  g_test_add_data_func ("/qt/im/readonly-im-enabled",     &readonly_im,  run_in_subprocess);
+  g_test_add_data_func ("/qt/im/mouse-reset-dedup",       &mouse_dedup,  run_in_subprocess);
+  g_test_add_data_func ("/qt/im/mouse-reset-toggle",      &mouse_toggle, run_in_subprocess);
+  g_test_add_data_func ("/qt/im/im-enabled-focus-reject", &im_reject,    run_in_subprocess);
+  g_test_add_data_func ("/qt/im/qt6-im-readonly",         &qt6_ro,       run_in_subprocess);
+  g_test_add_data_func ("/qt/im/unknown-cursor-location", &unknown,      run_in_subprocess);
+  g_test_add_data_func ("/qt/im/cursor-location",         &cursor,       run_in_subprocess);
+  g_test_add_data_func ("/qt/im/cursor-location-hidpi",   &cursor_hidpi, run_in_subprocess);
 
   const gint status = g_test_run ();
 

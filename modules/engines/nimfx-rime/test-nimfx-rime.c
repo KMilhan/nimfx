@@ -344,6 +344,235 @@ test_notifications_from_threads (void)
   run_main_loop ();
 }
 
+static RimeApi *orig_rime_api;
+static char    *saved_preview;
+
+static Bool
+get_context_no_preview (RimeSessionId session_id, RimeContext *context)
+{
+  Bool ok = orig_rime_api->get_context (session_id, context);
+  if (ok)
+  {
+    saved_preview = context->commit_text_preview;
+    context->commit_text_preview = NULL;
+  }
+  return ok;
+}
+
+static Bool
+free_context_restore_preview (RimeContext *context)
+{
+  context->commit_text_preview = saved_preview;
+  saved_preview = NULL;
+  return orig_rime_api->free_context (context);
+}
+
+static void
+test_preedit_without_preview (void)
+{
+  NimfxTestIC *program = program_new ();
+  RimeApi mock_api = *shared.api;
+  orig_rime_api = shared.api;
+  mock_api.get_context = get_context_no_preview;
+  mock_api.free_context = free_context_restore_preview;
+  shared.api = &mock_api;
+
+  nimfx_test_ic_type (program, "ni");
+  g_assert_cmpstr (program->preedit, ==, "ni");
+  g_assert_cmpint (program->cursor_pos, ==, 2);
+
+  shared.api = orig_rime_api;
+  orig_rime_api = NULL;
+  nimfx_test_ic_reset (program);
+  nimfx_test_ic_free (program);
+}
+
+static void
+test_translate_modifiers (void)
+{
+  NimfxEvent ev = { .key = { NIMFX_EVENT_KEY_PRESS, NIMFX_MOD4_MASK | NIMFX_META_MASK, 'a', 0 } };
+  int mask = translate_modifiers (&ev);
+  g_assert_true ((mask & NIMFX_SUPER_MASK) != 0);
+  g_assert_true ((mask & NIMFX_MOD1_MASK) != 0);
+  g_assert_false ((mask & NIMFX_RELEASE_MASK) != 0);
+
+  ev.key.type = NIMFX_EVENT_KEY_RELEASE;
+  ev.key.state = NIMFX_HYPER_MASK | NIMFX_SHIFT_MASK;
+  mask = translate_modifiers (&ev);
+  g_assert_true ((mask & NIMFX_SUPER_MASK) != 0);
+  g_assert_true ((mask & NIMFX_SHIFT_MASK) != 0);
+  g_assert_true ((mask & NIMFX_RELEASE_MASK) != 0);
+}
+
+static void
+record_handled (G_GNUC_UNUSED NimfxServiceIC *ic,
+                gboolean                      handled,
+                gpointer                      user_data)
+{
+  *(gboolean *) user_data = handled;
+}
+
+static void
+test_key_release_forwarding (void)
+{
+  NimfxTestIC *program = program_new ();
+  NimfxServiceIC *ic = NIMFX_SERVICE_IC (program);
+  NimfxEvent rel = { .key = { NIMFX_EVENT_KEY_RELEASE, 0, 'n', 0 } };
+  gboolean handled = TRUE;
+
+  /* Without an active session, release is ignored without creating a session. */
+  nimfx_service_ic_filter_event (ic, &rel, record_handled, &handled);
+  g_assert_false (handled);
+  g_assert_cmpuint (get_session (program), ==, 0);
+
+  nimfx_test_ic_type (program, "ni");
+  g_assert_cmpuint (get_session (program), !=, 0);
+  nimfx_service_ic_filter_event (ic, &rel, record_handled, &handled);
+  nimfx_test_ic_reset (program);
+  nimfx_test_ic_free (program);
+}
+
+static void
+test_modifier_and_media_keys (void)
+{
+  const guint32 keys[] = {
+    NIMFX_KEY_Shift_L, NIMFX_KEY_Shift_R,
+    NIMFX_KEY_Control_L, NIMFX_KEY_Control_R,
+    NIMFX_KEY_Caps_Lock, NIMFX_KEY_Shift_Lock,
+    NIMFX_KEY_Meta_L, NIMFX_KEY_Meta_R,
+    NIMFX_KEY_Alt_L, NIMFX_KEY_Alt_R,
+    NIMFX_KEY_Super_L, NIMFX_KEY_Super_R,
+    NIMFX_KEY_ISO_Level3_Shift, NIMFX_KEY_Scroll_Lock,
+    NIMFX_KEY_Print, 0xff7f, 0xffed, 0xffee, 0x1008ff13
+  };
+  for (guint i = 0; i < G_N_ELEMENTS (keys); i++)
+    g_assert_true (is_modifier_or_media_key (keys[i]));
+  g_assert_false (is_modifier_or_media_key ('a'));
+}
+
+static int mock_process_key_calls;
+static Bool
+mock_process_key_ignore_escape (RimeSessionId id, int keycode, int mask)
+{
+  mock_process_key_calls++;
+  if (keycode == NIMFX_KEY_Escape)
+    return False;
+  return orig_rime_api->process_key (id, keycode, mask);
+}
+
+static void
+test_escape_fallback_reset (void)
+{
+  NimfxTestIC *program = program_new ();
+  nimfx_test_ic_type (program, "ni");
+  g_assert_cmpstr (program->preedit, ==, "你");
+
+  RimeApi mock_api = *shared.api;
+  orig_rime_api = shared.api;
+  mock_api.process_key = mock_process_key_ignore_escape;
+  shared.api = &mock_api;
+  mock_process_key_calls = 0;
+
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Escape, 0));
+  g_assert_cmpstr (program->preedit, ==, "");
+  g_assert_cmpint (mock_process_key_calls, >=, 2);
+
+  shared.api = orig_rime_api;
+  orig_rime_api = NULL;
+  nimfx_test_ic_free (program);
+}
+
+static void
+test_go_to_page_api_and_empty_break (void)
+{
+  NimfxTestIC *program = program_new ();
+  NimfxServiceIC *ic = NIMFX_SERVICE_IC (program);
+  NimfxCandidates *c = get_candidates (program);
+
+  /* Runtime fallback when change_page == NULL uses Page_Down / Page_Up. */
+  nimfx_test_ic_type (program, "shi");
+  g_assert_cmpuint (nimfx_candidates_get_page (c), ==, 1);
+
+  RimeApi mock_api = *shared.api;
+  orig_rime_api = shared.api;
+#ifdef HAVE_RIME_CHANGE_PAGE
+  mock_api.change_page = NULL;
+#endif
+  shared.api = &mock_api;
+  nimfx_service_ic_go_to_page (ic, 2);
+  g_assert_cmpuint (nimfx_candidates_get_page (c), ==, 2);
+  nimfx_service_ic_go_to_page (ic, 1);
+  g_assert_cmpuint (nimfx_candidates_get_page (c), ==, 1);
+  shared.api = orig_rime_api;
+  orig_rime_api = NULL;
+
+  /* Empty candidate list breaks paging loop cleanly. */
+  nimfx_test_ic_reset (program);
+  nimfx_service_ic_go_to_page (ic, 5);
+  g_assert_cmpuint (nimfx_candidates_get_length (c), ==, 0);
+  nimfx_test_ic_free (program);
+}
+
+static void
+test_wayland_env_detection (void)
+{
+  if (g_test_subprocess ())
+  {
+    g_unsetenv ("XDG_SESSION_TYPE");
+    g_unsetenv ("WAYLAND_DISPLAY");
+    g_unsetenv ("NIMFX_WAYLAND_SOCKET");
+    g_unsetenv ("WAYLAND_SOCKET");
+    g_assert_false (is_wayland_environment ());
+
+    g_setenv ("XDG_SESSION_TYPE", "wayland", TRUE);
+    g_assert_true (is_wayland_environment ());
+    g_unsetenv ("XDG_SESSION_TYPE");
+
+    g_setenv ("WAYLAND_DISPLAY", "wayland-0", TRUE);
+    g_assert_true (is_wayland_environment ());
+    g_unsetenv ("WAYLAND_DISPLAY");
+
+    g_setenv ("NIMFX_WAYLAND_SOCKET", "9", TRUE);
+    g_assert_true (is_wayland_environment ());
+    g_unsetenv ("NIMFX_WAYLAND_SOCKET");
+
+    g_setenv ("WAYLAND_SOCKET", "10", TRUE);
+    g_assert_true (is_wayland_environment ());
+    g_unsetenv ("WAYLAND_SOCKET");
+
+    g_setenv ("WAYLAND_DISPLAY", "", TRUE);
+    g_assert_false (is_wayland_environment ());
+    return;
+  }
+
+  g_test_trap_subprocess (NULL, 0, 0);
+  g_test_trap_assert_passed ();
+}
+
+static void
+test_deploy_failure_warning (void)
+{
+  RIME_STRUCT (RimeTraits, traits);
+  init_rime_traits (&traits, "/tmp/rime-test");
+  g_assert_cmpstr (traits.app_name, ==, "rime.nimfx");
+  g_assert_cmpstr (traits.distribution_code_name, ==, "nimfx-rime");
+
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*rime.nimfx.WARNING*");
+  on_notification (NULL, 0, "deploy", "failure");
+  g_test_assert_expected_messages ();
+}
+
+static void
+test_super_hyper_passthrough (void)
+{
+  NimfxTestIC *program = program_new ();
+  g_assert_false (nimfx_test_ic_press (program, 'a', NIMFX_MOD4_MASK));
+  g_assert_false (nimfx_test_ic_press (program, 'a', NIMFX_SUPER_MASK));
+  g_assert_false (nimfx_test_ic_press (program, 'a', NIMFX_HYPER_MASK));
+  g_assert_cmpstr (program->preedit, ==, "");
+  nimfx_test_ic_free (program);
+}
+
 #ifdef HAVE_RIME_SET_LOG_HANDLER
 static void
 quiet_rime_log_handler (G_GNUC_UNUSED void        *user_data,
@@ -400,6 +629,15 @@ main (int argc, char **argv)
   g_test_add_func ("/rime/unused-keys", test_unused_keys);
   g_test_add_func ("/rime/simplification", test_simplification);
   g_test_add_func ("/rime/notifications-from-threads", test_notifications_from_threads);
+  g_test_add_func ("/rime/preedit-without-preview", test_preedit_without_preview);
+  g_test_add_func ("/rime/translate-modifiers", test_translate_modifiers);
+  g_test_add_func ("/rime/key-release-forwarding", test_key_release_forwarding);
+  g_test_add_func ("/rime/modifier-and-media-keys", test_modifier_and_media_keys);
+  g_test_add_func ("/rime/escape-fallback-reset", test_escape_fallback_reset);
+  g_test_add_func ("/rime/go-to-page-api-and-empty-break", test_go_to_page_api_and_empty_break);
+  g_test_add_func ("/rime/wayland-env-detection", test_wayland_env_detection);
+  g_test_add_func ("/rime/deploy-failure-warning", test_deploy_failure_warning);
+  g_test_add_func ("/rime/super-hyper-passthrough", test_super_hyper_passthrough);
 
   int status = g_test_run ();
 

@@ -233,6 +233,21 @@ test_widgets (void)
   g_object_unref (terminal);
 }
 
+static void
+test_sudo_walk_bounds_and_unreadable (void)
+{
+  g_autoptr(GHashTable) visited = g_hash_table_new (g_direct_hash, g_direct_equal);
+
+  /* Depth at limit returns FALSE without reading /proc. */
+  g_assert_false (nimfx_gtk_terminal_sudo_waits_walk (getpid (), getpgrp (), visited,
+                                                      NIMFX_GTK_TERMINAL_MAX_DEPTH));
+  /* Already-visited pid terminates cycles cleanly. */
+  g_hash_table_add (visited, GINT_TO_POINTER (12345));
+  g_assert_false (nimfx_gtk_terminal_sudo_waits_walk (12345, getpgrp (), visited, 0));
+  /* Nonexistent pid has unreadable children and returns FALSE. */
+  g_assert_false (nimfx_gtk_terminal_sudo_waits_walk (999999999, getpgrp (), visited, 0));
+}
+
 int
 main (int argc, char **argv)
 {
@@ -240,5 +255,7 @@ main (int argc, char **argv)
   g_test_add_func ("/gtk/terminal/states", test_terminal_states);
   g_test_add_func ("/gtk/terminal/sudo-with-stars", test_sudo_with_stars);
   g_test_add_func ("/gtk/terminal/widgets", test_widgets);
+  g_test_add_func ("/gtk/terminal/sudo-walk-bounds-and-unreadable",
+                   test_sudo_walk_bounds_and_unreadable);
   return g_test_run ();
 }

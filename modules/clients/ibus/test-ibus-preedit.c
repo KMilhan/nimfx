@@ -20,6 +20,8 @@
 #define main nimfx_ibus_main
 #include "nimfx-ibus.c"
 #undef main
+#include <sys/socket.h>
+#include <unistd.h>
 #include "nimfx-test-server.h"
 
 static void
@@ -233,6 +235,278 @@ test_ibus_surrounding_text (void)
   test_server_stop (server);
 }
 
+typedef struct
+{
+  GMutex     mutex;
+  GPtrArray *names;
+} SignalRecorder;
+
+static SignalRecorder *
+signal_recorder_new (void)
+{
+  SignalRecorder *rec = g_new0 (SignalRecorder, 1);
+  g_mutex_init (&rec->mutex);
+  rec->names = g_ptr_array_new_with_free_func (g_free);
+  return rec;
+}
+
+static void
+signal_recorder_clear (SignalRecorder *rec)
+{
+  g_mutex_lock (&rec->mutex);
+  g_ptr_array_set_size (rec->names, 0);
+  g_mutex_unlock (&rec->mutex);
+}
+
+static void
+signal_recorder_free (SignalRecorder *rec)
+{
+  g_ptr_array_unref (rec->names);
+  g_mutex_clear (&rec->mutex);
+  g_free (rec);
+}
+
+static GDBusMessage *
+record_dbus_signal (G_GNUC_UNUSED GDBusConnection *connection,
+                    GDBusMessage                  *message,
+                    gboolean                       incoming,
+                    gpointer                       user_data)
+{
+  SignalRecorder *rec = user_data;
+  if (!incoming && g_dbus_message_get_message_type (message) == G_DBUS_MESSAGE_TYPE_SIGNAL)
+  {
+    const gchar *member = g_dbus_message_get_member (message);
+    if (member)
+    {
+      g_mutex_lock (&rec->mutex);
+      g_ptr_array_add (rec->names, g_strdup (member));
+      g_mutex_unlock (&rec->mutex);
+    }
+  }
+  return message;
+}
+
+typedef struct
+{
+  GDBusConnection *conn;
+  gboolean         done;
+} ConnSlot;
+
+static void
+on_peer_conn_ready (G_GNUC_UNUSED GObject *source,
+                    GAsyncResult          *res,
+                    gpointer               user_data)
+{
+  ConnSlot *slot = user_data;
+  g_autoptr(GError) error = NULL;
+  slot->conn = g_dbus_connection_new_finish (res, &error);
+  g_assert_no_error (error);
+  slot->done = TRUE;
+}
+
+static void
+create_peer_connections (GDBusConnection **server_out,
+                         GDBusConnection **client_out)
+{
+  int fds[2];
+  g_autoptr(GError) error = NULL;
+  g_assert_cmpint (socketpair (AF_UNIX, SOCK_STREAM, 0, fds), ==, 0);
+  g_autoptr(GSocket) s0 = g_socket_new_from_fd (fds[0], &error);
+  g_assert_no_error (error);
+  g_autoptr(GSocket) s1 = g_socket_new_from_fd (fds[1], &error);
+  g_assert_no_error (error);
+  g_autoptr(GSocketConnection) c0 = g_socket_connection_factory_create_connection (s0);
+  g_autoptr(GSocketConnection) c1 = g_socket_connection_factory_create_connection (s1);
+
+  ConnSlot srv_slot = { 0 };
+  ConnSlot cli_slot = { 0 };
+
+  g_dbus_connection_new (G_IO_STREAM (c0),
+                         "0123456789abcdef0123456789abcdef",
+                         G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_SERVER |
+                         G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_ALLOW_ANONYMOUS,
+                         NULL, NULL, on_peer_conn_ready, &srv_slot);
+  g_dbus_connection_new (G_IO_STREAM (c1),
+                         NULL,
+                         G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT,
+                         NULL, NULL, on_peer_conn_ready, &cli_slot);
+
+  gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
+  while (!srv_slot.done || !cli_slot.done)
+  {
+    g_assert_cmpint (g_get_monotonic_time (), <, deadline);
+    g_main_context_iteration (NULL, TRUE);
+  }
+
+  *server_out = srv_slot.conn;
+  *client_out = cli_slot.conn;
+}
+
+static IBusEngine *
+create_peer_engine (GDBusConnection **server_out,
+                    GDBusConnection **client_out,
+                    SignalRecorder  **recorder_out,
+                    guint            *filter_id_out)
+{
+  create_peer_connections (server_out, client_out);
+  *recorder_out = signal_recorder_new ();
+  *filter_id_out = g_dbus_connection_add_filter (*server_out, record_dbus_signal,
+                                                 *recorder_out, NULL);
+
+  return g_object_ref_sink (g_object_new (nimfx_ibus_engine_get_type (), "engine-name", "nimfx",
+                                          "object-path", "/org/freedesktop/IBus/Engine/1",
+                                          "connection", *server_out, NULL));
+}
+
+static void
+close_peer_engine (IBusEngine *engine, GDBusConnection *srv, GDBusConnection *cli,
+                   SignalRecorder *recorder, guint filter_id)
+{
+  ibus_object_destroy (IBUS_OBJECT (engine));
+  g_object_unref (engine);
+  g_dbus_connection_flush_sync (srv, NULL, NULL);
+  g_dbus_connection_close_sync (cli, NULL, NULL);
+  g_dbus_connection_close_sync (srv, NULL, NULL);
+  g_dbus_connection_remove_filter (srv, filter_id);
+  while (g_main_context_iteration (NULL, FALSE))
+    ;
+  g_object_unref (cli);
+  g_object_unref (srv);
+  signal_recorder_free (recorder);
+}
+
+static guint
+count_signal_named (SignalRecorder *recorder, const gchar *name)
+{
+  guint n = 0;
+  g_mutex_lock (&recorder->mutex);
+  for (guint i = 0; i < recorder->names->len; i++)
+    if (g_str_equal (g_ptr_array_index (recorder->names, i), name))
+      n++;
+  g_mutex_unlock (&recorder->mutex);
+  return n;
+}
+
+static void
+test_ibus_preedit_commit_and_focus_out (void)
+{
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+  GDBusConnection *srv = NULL, *cli = NULL;
+  SignalRecorder *signals = NULL;
+  guint filter_id = 0;
+  IBusEngine *engine = create_peer_engine (&srv, &cli, &signals, &filter_id);
+  NimfxIBusEngine *self = (NimfxIBusEngine *) engine;
+
+  engine->client_capabilities = IBUS_CAP_PREEDIT_TEXT;
+  IBUS_ENGINE_GET_CLASS (engine)->focus_in (engine);
+  g_assert_true (IBUS_ENGINE_GET_CLASS (engine)->process_key_event (engine, 'a', 30, 0));
+  g_assert_true (self->preedit_visible);
+  g_dbus_connection_flush_sync (srv, NULL, NULL);
+  g_assert_cmpuint (count_signal_named (signals, "UpdatePreeditText"), >=, 1);
+
+  /* focus_out suppresses duplicate late CommitText while preedit_visible is TRUE. */
+  signal_recorder_clear (signals);
+  IBUS_ENGINE_GET_CLASS (engine)->focus_out (engine);
+  g_dbus_connection_flush_sync (srv, NULL, NULL);
+  g_assert_false (self->preedit_visible);
+  g_assert_cmpuint (count_signal_named (signals, "CommitText"), ==, 0);
+
+  close_peer_engine (engine, srv, cli, signals, filter_id);
+  test_server_stop (server);
+}
+
+static void
+test_ibus_disable_preserves_commit (void)
+{
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+  GDBusConnection *srv = NULL, *cli = NULL;
+  SignalRecorder *signals = NULL;
+  guint filter_id = 0;
+  IBusEngine *engine = create_peer_engine (&srv, &cli, &signals, &filter_id);
+  NimfxIBusEngine *self = (NimfxIBusEngine *) engine;
+
+  engine->client_capabilities = IBUS_CAP_PREEDIT_TEXT;
+  IBUS_ENGINE_GET_CLASS (engine)->focus_in (engine);
+  g_assert_true (IBUS_ENGINE_GET_CLASS (engine)->process_key_event (engine, 'a', 30, 0));
+  g_assert_true (self->preedit_visible);
+
+  signal_recorder_clear (signals);
+  IBUS_ENGINE_GET_CLASS (engine)->disable (engine);
+  g_dbus_connection_flush_sync (srv, NULL, NULL);
+  g_assert_false (self->preedit_visible);
+  g_assert_cmpuint (count_signal_named (signals, "CommitText"), ==, 1);
+
+  close_peer_engine (engine, srv, cli, signals, filter_id);
+  test_server_stop (server);
+}
+
+static void
+test_ibus_delete_surrounding_validation (void)
+{
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+  GDBusConnection *srv = NULL, *cli = NULL;
+  SignalRecorder *signals = NULL;
+  guint filter_id = 0;
+  IBusEngine *engine = create_peer_engine (&srv, &cli, &signals, &filter_id);
+  NimfxIBusEngine *self = (NimfxIBusEngine *) engine;
+
+  engine->client_capabilities = 0;
+  g_assert_false (delete_surrounding (self->im, -1, 1, engine));
+  engine->client_capabilities = IBUS_CAP_SURROUNDING_TEXT;
+  g_assert_false (delete_surrounding (self->im, -1, 0, engine));
+  g_assert_false (delete_surrounding (self->im, -1, -2, engine));
+  g_assert_true (delete_surrounding (self->im, -2, 1, engine));
+
+  close_peer_engine (engine, srv, cli, signals, filter_id);
+  test_server_stop (server);
+}
+
+static void
+test_ibus_process_key_event_translation (void)
+{
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+  GDBusConnection *srv = NULL, *cli = NULL;
+  SignalRecorder *signals = NULL;
+  guint filter_id = 0;
+  IBusEngine *engine = create_peer_engine (&srv, &cli, &signals, &filter_id);
+
+  IBUS_ENGINE_GET_CLASS (engine)->focus_in (engine);
+  IBUS_ENGINE_GET_CLASS (engine)->process_key_event (
+    engine, 'a', 30, IBUS_SHIFT_MASK | IBUS_RELEASE_MASK);
+  NimfxEventKey k = test_server_get_last_key (server);
+  g_assert_cmpint (k.type, ==, NIMFX_EVENT_KEY_RELEASE);
+  g_assert_cmpuint (k.hardware_keycode, ==, 38);
+  g_assert_cmpuint (k.keyval, ==, 'a');
+  g_assert_true ((k.state & NIMFX_SHIFT_MASK) != 0);
+  g_assert_false ((k.state & IBUS_RELEASE_MASK) != 0);
+
+  /* Overflowing keycode clamps to 0. */
+  IBUS_ENGINE_GET_CLASS (engine)->process_key_event (engine, 'b', G_MAXUINT, 0);
+  k = test_server_get_last_key (server);
+  g_assert_cmpuint (k.hardware_keycode, ==, 0);
+
+  close_peer_engine (engine, srv, cli, signals, filter_id);
+  test_server_stop (server);
+}
+
+static void
+test_ibus_factory_lifecycle (void)
+{
+  GDBusConnection *srv = NULL;
+  GDBusConnection *cli = NULL;
+
+  create_peer_connections (&srv, &cli);
+
+  IBusFactory *factory = g_object_ref_sink (ibus_factory_new (srv));
+  ibus_factory_add_engine (factory, "nimfx", nimfx_ibus_engine_get_type ());
+  ibus_object_destroy (IBUS_OBJECT (factory));
+  g_object_unref (factory);
+  g_dbus_connection_close_sync (cli, NULL, NULL);
+  g_dbus_connection_close_sync (srv, NULL, NULL);
+  g_object_unref (cli);
+  g_object_unref (srv);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -245,6 +519,14 @@ main (int argc, char **argv)
   g_test_add_func ("/ibus/dispose/disconnects-signals",
                    test_ibus_clear_im_disconnects_signals);
   g_test_add_func ("/ibus/surrounding-text", test_ibus_surrounding_text);
+  g_test_add_func ("/ibus/preedit-commit-and-focus-out",
+                   test_ibus_preedit_commit_and_focus_out);
+  g_test_add_func ("/ibus/disable-preserves-commit", test_ibus_disable_preserves_commit);
+  g_test_add_func ("/ibus/delete-surrounding-validation",
+                   test_ibus_delete_surrounding_validation);
+  g_test_add_func ("/ibus/process-key-event-translation",
+                   test_ibus_process_key_event_translation);
+  g_test_add_func ("/ibus/factory-lifecycle", test_ibus_factory_lifecycle);
 
   gint status = g_test_run ();
   test_server_exit ();

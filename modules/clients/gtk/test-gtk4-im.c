@@ -238,6 +238,54 @@ test_password_purpose (void)
   test_server_stop (server);
 }
 
+static void
+test_beep_headless (void)
+{
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+  Field      *field  = field_new ();
+
+  on_beep (NIMFX_GTK4_IM_CONTEXT (field->context)->im, NIMFX_GTK4_IM_CONTEXT (field->context));
+  g_object_run_dispose (G_OBJECT (field->context));
+  on_beep (NULL, NIMFX_GTK4_IM_CONTEXT (field->context));
+
+  field_free (field);
+  test_server_stop (server);
+}
+
+static void
+test_password_purpose_dispose_and_drop (void)
+{
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+  Field      *field  = field_new ();
+
+  gtk_im_context_focus_in (field->context);
+  g_object_run_dispose (G_OBJECT (field->context));
+  g_object_set (field->context, "input-purpose", GTK_INPUT_PURPOSE_PASSWORD, NULL);
+  field_free (field);
+  test_server_stop (server);
+}
+
+static void
+test_compose_preedit_null_str (void)
+{
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+  Field      *field  = field_new ();
+  NimfxGtk4IMContext *ctx = NIMFX_GTK4_IM_CONTEXT (field->context);
+
+  ctx->compose = NIMFX_GTK_COMPOSE_ACTIVE;
+  gtk_im_context_get_preedit_string (field->context, NULL, NULL, NULL);
+  ctx->compose = NIMFX_GTK_COMPOSE_IDLE;
+
+  field_free (field);
+  test_server_stop (server);
+}
+
+static void
+test_io_module_unload_noop (void)
+{
+  g_io_module_unload (NULL);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -262,6 +310,11 @@ main (int argc, char **argv)
   g_test_add_func ("/gtk4/im/null-event-and-no-surface-cursor",
                    test_null_event_and_no_surface_cursor);
   g_test_add_func ("/gtk4/im/password-purpose", test_password_purpose);
+  g_test_add_func ("/gtk4/im/beep-headless", test_beep_headless);
+  g_test_add_func ("/gtk4/im/password-purpose-dispose-and-drop",
+                   test_password_purpose_dispose_and_drop);
+  g_test_add_func ("/gtk4/im/compose-preedit-null-str", test_compose_preedit_null_str);
+  g_test_add_func ("/gtk4/im/io-module-unload-noop", test_io_module_unload_noop);
   gint status = g_test_run ();
 
   test_server_exit ();

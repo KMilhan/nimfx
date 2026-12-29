@@ -173,17 +173,33 @@ test_editing_keys (void)
   nimfx_test_ic_assert_log (program, "commit(하) preedit(,0) end");
 
   /* Pure modifier and lock keys must not flush or split an active syllable. */
+  const guint modifiers[] = {
+    NIMFX_KEY_Shift_L, NIMFX_KEY_Shift_R,
+    NIMFX_KEY_Control_L, NIMFX_KEY_Control_R,
+    NIMFX_KEY_Caps_Lock, NIMFX_KEY_Shift_Lock,
+    NIMFX_KEY_Meta_L, NIMFX_KEY_Meta_R,
+    NIMFX_KEY_Alt_L, NIMFX_KEY_Alt_R,
+    NIMFX_KEY_Super_L, NIMFX_KEY_Super_R,
+    NIMFX_KEY_ISO_Level3_Shift, NIMFX_KEY_Scroll_Lock,
+    0xff7f, 0xffed, 0xffee
+  };
   nimfx_test_ic_type (program, "gk");
   g_string_truncate (program->log, 0);
-  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Shift_L, 0));
-  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Control_L, 0));
-  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Alt_L, 0));
-  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Caps_Lock, 0));
-  g_assert_false (nimfx_test_ic_press (program, 0xff7f, 0));
+  for (guint i = 0; i < G_N_ELEMENTS (modifiers); i++)
+    g_assert_false (nimfx_test_ic_press (program, modifiers[i], 0));
   nimfx_test_ic_assert_log (program, "");
   nimfx_test_ic_type (program, "s");
   g_assert_cmpstr (program->preedit, ==, "한");
   nimfx_test_ic_reset (program);
+
+  /* Single modifier as hanja-key asks for surrounding on press only, never release. */
+  const gchar *ctrl_r[] = { "Control_R", NULL };
+  g_settings_set_strv (settings, "hanja-keys", ctrl_r);
+  NimfxEvent press_cr   = { .key = { NIMFX_EVENT_KEY_PRESS, 0, NIMFX_KEY_Control_R, 0 } };
+  NimfxEvent release_cr = { .key = { NIMFX_EVENT_KEY_RELEASE, 0, NIMFX_KEY_Control_R, 0 } };
+  g_assert_true (nimfx_service_ic_needs_surrounding (NIMFX_SERVICE_IC (program), &press_cr));
+  g_assert_false (nimfx_service_ic_needs_surrounding (NIMFX_SERVICE_IC (program), &release_cr));
+  g_settings_reset (settings, "hanja-keys");
 
   /* A modifier-based Hanja shortcut works on active preedit without flushing it. */
   const gchar *ctrl_h[] = { "<Control> h", NULL };
@@ -220,6 +236,30 @@ test_double_consonant_rule (void)
   g_assert_cmpstr (program->preedit, ==, "ㄱ");
   nimfx_test_ic_type (program, "k");
   g_assert_cmpstr (program->preedit, ==, "가");
+  nimfx_test_ic_reset (program);
+
+  /* Jongseong double consonants and remaining standalone initials split when FALSE. */
+  const struct {
+    const gchar *keys;
+    const gchar *commit;
+    const gchar *preedit;
+  } splits[] = {
+    { "rkrr", "각", "ㄱ" },
+    { "rktt", "갓", "ㅅ" },
+    { "rkfr", "",   "갉" },
+    { "ee",   "ㄷ", "ㄷ" },
+    { "qq",   "ㅂ", "ㅂ" },
+    { "tt",   "ㅅ", "ㅅ" },
+    { "ww",   "ㅈ", "ㅈ" },
+  };
+  for (guint i = 0; i < G_N_ELEMENTS (splits); i++)
+  {
+    g_string_truncate (program->text, 0);
+    nimfx_test_ic_type (program, splits[i].keys);
+    g_assert_cmpstr (program->text->str, ==, splits[i].commit);
+    g_assert_cmpstr (program->preedit, ==, splits[i].preedit);
+    nimfx_test_ic_reset (program);
+  }
   g_settings_reset (settings, "double-consonant-rule");
 
   nimfx_test_ic_free (program);
@@ -238,8 +278,28 @@ test_layout_changes (void)
   nimfx_test_ic_type (program, "k");
   g_assert_cmpstr (program->text->str, ==, "하");
   g_assert_cmpstr (program->preedit, ==, "ㄱ");
+  /* Non-layout setting changes keep the active preedit intact. */
+  nimfx_engine_set_method (nimfx_service_ic_get_engine (NIMFX_SERVICE_IC (program)), "2");
+  nimfx_test_ic_type (program, "gk");
+  g_assert_cmpstr (program->preedit, ==, "하");
+  g_settings_set_boolean (settings, "double-consonant-rule", FALSE);
+  nimfx_test_ic_type (program, "s");
+  g_assert_cmpstr (program->preedit, ==, "한");
+  g_settings_reset (settings, "double-consonant-rule");
+  nimfx_test_ic_reset (program);
   g_settings_reset (settings, "get-method-infos");
 
+  nimfx_test_ic_free (program);
+}
+
+static void
+test_unknown_layout_fallback (void)
+{
+  NimfxTestIC *program = program_new ();
+  nimfx_engine_set_method (nimfx_service_ic_get_engine (NIMFX_SERVICE_IC (program)), "nonexistent-layout");
+  nimfx_test_ic_type (program, "gks");
+  g_assert_cmpstr (program->preedit, ==, "한");
+  nimfx_test_ic_reset (program);
   nimfx_test_ic_free (program);
 }
 
@@ -421,6 +481,7 @@ main (int argc, char **argv)
   g_test_add_func ("/libhangul/editing-keys", test_editing_keys);
   g_test_add_func ("/libhangul/double-consonant-rule", test_double_consonant_rule);
   g_test_add_func ("/libhangul/layout-changes", test_layout_changes);
+  g_test_add_func ("/libhangul/unknown-layout-fallback", test_unknown_layout_fallback);
   g_test_add_func ("/libhangul/hanja/composition", test_hanja_replaces_the_composition);
   g_test_add_func ("/libhangul/hanja/previous-character",
                    test_hanja_replaces_the_previous_character);
