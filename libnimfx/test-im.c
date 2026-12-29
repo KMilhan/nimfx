@@ -5,6 +5,8 @@
 
 #include "nimfx-test-server.h"
 
+static gchar *original_path;
+
 /* Longer than any call takes on a busy machine, and well below the time that a program
  * waits for a server that hangs */
 #define PROMPT_TIME (G_TIME_SPAN_SECOND / 2)
@@ -806,9 +808,227 @@ test_threads (void)
   test_server_stop (server);
 }
 
+typedef struct
+{
+  GMutex   mutex;
+  GCond    cond;
+  gboolean started;
+  gboolean finished;
+  NimfxIM *im;
+  GThread *thread;
+} ResetThreadData;
+
+static gpointer
+reset_from_other_thread (gpointer user_data)
+{
+  ResetThreadData *data = user_data;
+
+  g_mutex_lock (&data->mutex);
+  data->started = TRUE;
+  g_cond_signal (&data->cond);
+  g_mutex_unlock (&data->mutex);
+
+  nimfx_im_reset (data->im);
+  g_atomic_int_set (&data->finished, TRUE);
+  return NULL;
+}
+
+static void
+on_commit_block_other_thread (NimfxIM                    *im,
+                              G_GNUC_UNUSED const gchar  *text,
+                              gpointer                    user_data)
+{
+  ResetThreadData *data = user_data;
+
+  data->im = im;
+  data->thread = g_thread_new ("reset-thread", reset_from_other_thread, data);
+  g_mutex_lock (&data->mutex);
+  while (!data->started)
+    g_cond_wait (&data->cond, &data->mutex);
+  g_mutex_unlock (&data->mutex);
+
+  g_usleep (20 * G_TIME_SPAN_MILLISECOND);
+  /* Another thread must block on lock_context instead of being suppressed. */
+  g_assert_false (g_atomic_int_get (&data->finished));
+}
+
+typedef struct
+{
+  gint     depth;
+  gboolean reset_after_inner;
+} NestedCommitData;
+
+static void
+on_commit_nested (NimfxIM                    *im,
+                  G_GNUC_UNUSED const gchar  *text,
+                  gpointer                    user_data)
+{
+  NestedCommitData *data = user_data;
+
+  if (data->depth == 0)
+  {
+    data->depth++;
+    g_signal_emit_by_name (im, "commit", "inner");
+    data->depth--;
+    /* Restoring previous committing_thread keeps outer-commit suppression active. */
+    nimfx_im_reset (im);
+    data->reset_after_inner = TRUE;
+  }
+}
+
+static void
+test_reset_during_commit_threads_and_nesting (void)
+{
+  TestServer      *server  = test_server_start (TEST_SERVER_NORMAL);
+  Program         *program = program_with_focus (server);
+  ResetThreadData  tdata   = { 0 };
+  NestedCommitData ndata   = { 0 };
+  gulong           hid;
+
+  g_mutex_init (&tdata.mutex);
+  g_cond_init (&tdata.cond);
+  hid = g_signal_connect (program->im, "commit",
+                          G_CALLBACK (on_commit_block_other_thread), &tdata);
+  g_assert_true (press (program, 'a'));
+  g_assert_true (press (program, ' '));
+  g_signal_handler_disconnect (program->im, hid);
+
+  gint64 deadline = g_get_monotonic_time () + 2 * G_TIME_SPAN_SECOND;
+  while (!g_atomic_int_get (&tdata.finished) && g_get_monotonic_time () < deadline)
+    g_usleep (1000);
+  g_assert_true (g_atomic_int_get (&tdata.finished));
+  if (tdata.thread)
+    g_thread_join (tdata.thread);
+  test_server_assert_requests (server, "A.key(a) A.key( ) A.reset", FALSE);
+  g_cond_clear (&tdata.cond);
+  g_mutex_clear (&tdata.mutex);
+
+  hid = g_signal_connect (program->im, "commit", G_CALLBACK (on_commit_nested), &ndata);
+  g_assert_true (press (program, 'b'));
+  g_assert_true (press (program, ' '));
+  g_signal_handler_disconnect (program->im, hid);
+  g_assert_true (ndata.reset_after_inner);
+  test_server_assert_requests (server, "A.key(b) A.key( )", FALSE);
+
+  program_free (program);
+  test_server_stop (server);
+}
+
+static void
+test_crash_during_greeting_does_not_refuse_stale_socket (void)
+{
+  struct sockaddr_un address  = { AF_UNIX, "" };
+  gint               listener = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+
+  g_assert_cmpint (listener, >=, 0);
+  g_strlcpy (address.sun_path, test_server_path, sizeof address.sun_path);
+  g_assert_cmpint (bind (listener, (struct sockaddr *) &address, sizeof address), ==, 0);
+  g_assert_cmpint (listen (listener, 1), ==, 0);
+  g_assert_cmpint (g_chmod (test_server_path, 0600), ==, 0);
+
+  Program *program = program_new ();
+  nimfx_im_focus_in (program->im);
+  gint accepted = accept (listener, NULL, NULL);
+  g_assert_cmpint (accepted, >=, 0);
+  close (accepted);
+  close (listener);
+
+  /* Must not log "log out and log in again" when listener closed during GREETING. */
+  g_assert_false (press (program, 'a'));
+  g_assert_cmpint (g_unlink (test_server_path), ==, 0);
+
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+  gint64      deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
+  gboolean    typed = FALSE;
+  while (!typed && g_get_monotonic_time () < deadline)
+  {
+    run_main_loop ();
+    typed = press (program, 'a');
+    if (!typed)
+      g_usleep (5000);
+  }
+  g_assert_true (typed);
+
+  program_free (program);
+  test_server_stop (server);
+}
+
+static void
+test_no_spawn_in_foreign_runtime_dir (void)
+{
+  const gchar *foreign_mode = g_getenv ("NIMFX_TEST_RUNTIME_MODE");
+
+  if (g_test_subprocess ())
+  {
+    g_autofree gchar *base    = g_dir_make_tmp ("nimfx-spawn-XXXXXX", NULL);
+    g_autofree gchar *bin     = g_build_filename (base, "bin", NULL);
+    g_autofree gchar *marker  = g_build_filename (base, "spawned", NULL);
+    g_autofree gchar *fake    = g_build_filename (bin, "nimfx", NULL);
+    g_autofree gchar *script  = g_strdup_printf ("#!/bin/sh\n: > '%s'\n", marker);
+    g_autofree gchar *foreign = NULL;
+    g_autofree gchar *own     = g_build_filename (base, "own-rt", NULL);
+    gboolean          is_foreign = g_strcmp0 (foreign_mode, "foreign") == 0;
+
+    g_assert_cmpint (g_mkdir (bin, 0700), ==, 0);
+    g_assert_true (g_file_set_contents (fake, script, -1, NULL));
+    g_assert_cmpint (g_chmod (fake, 0755), ==, 0);
+    g_setenv ("PATH", bin, TRUE);
+
+    if (is_foreign)
+    {
+      if (geteuid () == 0)
+      {
+        foreign = g_build_filename (base, "foreign", NULL);
+        g_assert_cmpint (g_mkdir (foreign, 0755), ==, 0);
+        g_assert_cmpint (chown (foreign, 65534, 65534), ==, 0);
+      }
+      else
+      {
+        foreign = g_strdup ("/tmp");
+      }
+      g_setenv ("XDG_RUNTIME_DIR", foreign, TRUE);
+    }
+    else
+    {
+      g_assert_cmpint (g_mkdir (own, 0700), ==, 0);
+      g_setenv ("XDG_RUNTIME_DIR", own, TRUE);
+    }
+
+    NimfxIM *im = nimfx_im_new ();
+    g_usleep (100 * G_TIME_SPAN_MILLISECOND);
+    if (is_foreign)
+      g_assert_false (g_file_test (marker, G_FILE_TEST_EXISTS));
+    else
+      g_assert_true (g_file_test (marker, G_FILE_TEST_EXISTS));
+    g_object_unref (im);
+
+    g_unlink (marker);
+    g_unlink (fake);
+    g_rmdir (bin);
+    g_rmdir (own);
+    if (foreign && geteuid () == 0)
+      g_rmdir (foreign);
+    g_rmdir (base);
+    return;
+  }
+
+  g_autofree gchar *saved_path = g_strdup (g_getenv ("PATH"));
+  g_setenv ("PATH", original_path, TRUE);
+  g_setenv ("NIMFX_TEST_RUNTIME_MODE", "foreign", TRUE);
+  g_test_trap_subprocess (NULL, 0, 0);
+  g_test_trap_assert_passed ();
+
+  g_setenv ("NIMFX_TEST_RUNTIME_MODE", "own", TRUE);
+  g_test_trap_subprocess (NULL, 0, 0);
+  g_setenv ("PATH", saved_path, TRUE);
+  g_test_trap_assert_passed ();
+  g_unsetenv ("NIMFX_TEST_RUNTIME_MODE");
+}
+
 int
 main (int argc, char **argv)
 {
+  original_path = g_strdup (g_getenv ("PATH"));
   test_server_init ();
   g_test_init (&argc, &argv, NULL);
   g_test_add_func ("/im/one-answer-for-each-key", test_one_answer_for_each_key);
@@ -834,8 +1054,15 @@ main (int argc, char **argv)
   g_test_add_data_func ("/im/other-reader-event", GINT_TO_POINTER (FALSE), test_other_reader);
   g_test_add_data_func ("/im/other-reader-restart", GINT_TO_POINTER (TRUE), test_other_reader);
   g_test_add_func ("/im/threads", test_threads);
+  g_test_add_func ("/im/reset-during-commit-threads-and-nesting",
+                   test_reset_during_commit_threads_and_nesting);
+  g_test_add_func ("/im/crash-during-greeting",
+                   test_crash_during_greeting_does_not_refuse_stale_socket);
+  g_test_add_func ("/im/no-spawn-in-foreign-runtime-dir",
+                   test_no_spawn_in_foreign_runtime_dir);
   gint status = g_test_run ();
 
   test_server_exit ();
+  g_free (original_path);
   return status;
 }

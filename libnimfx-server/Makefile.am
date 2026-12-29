@@ -68,13 +68,28 @@ SYMBOLS_LOG_COMPILER = $(top_srcdir)/tests/check-symbols.sh
 
 noinst_HEADERS = nimfx-test-ic.h
 
-check_PROGRAMS = test-server
+check_PROGRAMS = test-server test-server-start
 TESTS = $(check_PROGRAMS) libnimfx-server.symbols
 test_server_SOURCES = test-server.c nimfx-test-ic.h
 test_server_CFLAGS  = \
 	$(libnimfx_server_private_la_CFLAGS) \
 	-DSCHEMA_SRCDIR=\"$(abs_srcdir)\"
 test_server_LDADD   = libnimfx-server-private.la
+test_server_start_SOURCES = \
+	test-server-start.c \
+	$(libnimfx_server_private_la_SOURCES)
+test_server_start_CFLAGS = \
+	$(EXTRA_CFLAGS) \
+	-fvisibility=hidden \
+	-I$(top_srcdir)/libnimfx \
+	-I$(top_srcdir)/libnimfx-server \
+	-DNIMFX_COMPILATION \
+	-DG_LOG_DOMAIN=\"nimfx\" \
+	-DNIMFX_MODULE_DIR=\"/nonexistent\" \
+	-DNIMFX_SERVICE_MODULE_DIR=\"/nonexistent\" \
+	-DSCHEMA_SRCDIR=\"$(abs_srcdir)\" \
+	$(LIBNIMFX_SERVER_DEPS_CFLAGS)
+test_server_start_LDADD = $(top_builddir)/libnimfx/libnimfx.la $(LIBNIMFX_SERVER_DEPS_LIBS)
 
 install-data-hook:
 	rm -f $(DESTDIR)$(libdir)/libnimfx-server.la

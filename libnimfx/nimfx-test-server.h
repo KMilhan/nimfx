@@ -35,8 +35,10 @@ typedef struct
   gint          stop;
   gint          behavior;
   GMutex        mutex;
-  GString      *log;        /* The requests. "A" is the context that came first. */
-  NimfxChannel *channel;
+  GString        *log;        /* The requests. "A" is the context that came first. */
+  NimfxRectangle  last_cursor;
+  NimfxEventKey   last_key;
+  NimfxChannel   *channel;
   guint16       icids[8];
   GString      *texts[8];
 } TestServer;
@@ -116,6 +118,9 @@ test_server_handle_key (TestServer  *server,
   g_autofree gchar     *given = NULL;
 
   g_assert_false (body->failed);
+  g_mutex_lock (&server->mutex);
+  server->last_key = (NimfxEventKey) { (NimfxEventType) type, state, key, code };
+  g_mutex_unlock (&server->mutex);
   test_server_log (server, type == NIMFX_EVENT_KEY_REPEAT ? "%c.repeat(%c)" : "%c.key(%c)",
                    name, key);
 
@@ -228,9 +233,18 @@ test_server_answer (TestServer   *server,
       test_server_commit (text, reply);
       break;
     case NIMFX_MESSAGE_SET_CURSOR_LOCATION:
-      test_server_log (server, "%c.cursor(%d)", name,
-                       (gint) nimfx_get_uint32 (&message->body));
+    {
+      guint32 x = nimfx_get_uint32 (&message->body);
+      guint32 y = nimfx_get_uint32 (&message->body);
+      guint32 w = nimfx_get_uint32 (&message->body);
+      guint32 h = nimfx_get_uint32 (&message->body);
+
+      g_mutex_lock (&server->mutex);
+      server->last_cursor = (NimfxRectangle) { (gint) x, (gint) y, (gint) w, (gint) h };
+      g_mutex_unlock (&server->mutex);
+      test_server_log (server, "%c.cursor(%d)", name, (gint) x);
       break;
+    }
     case NIMFX_MESSAGE_SET_USE_PREEDIT:
       is_on = nimfx_get_uint32 (&message->body);
       test_server_log (server, "%c.use-preedit(%d)", name, is_on);
@@ -391,6 +405,28 @@ test_server_stop (TestServer *server)
   g_string_free (server->log, TRUE);
   g_mutex_clear (&server->mutex);
   g_free (server);
+}
+
+static inline NimfxRectangle G_GNUC_UNUSED
+test_server_get_last_cursor (TestServer *server)
+{
+  NimfxRectangle rect;
+
+  g_mutex_lock (&server->mutex);
+  rect = server->last_cursor;
+  g_mutex_unlock (&server->mutex);
+  return rect;
+}
+
+static inline NimfxEventKey G_GNUC_UNUSED
+test_server_get_last_key (TestServer *server)
+{
+  NimfxEventKey key;
+
+  g_mutex_lock (&server->mutex);
+  key = server->last_key;
+  g_mutex_unlock (&server->mutex);
+  return key;
 }
 
 /* Waits until the server has got exactly these requests, with or without the

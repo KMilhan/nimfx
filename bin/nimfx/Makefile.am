@@ -29,4 +29,10 @@ nimfx_CFLAGS = \
 
 nimfx_LDADD   = $(top_builddir)/libnimfx-server/libnimfx-server.la $(top_builddir)/libnimfx/libnimfx.la $(NIMFX_DEPS_LIBS)
 
+check_PROGRAMS = test-nimfx
+TESTS = $(check_PROGRAMS)
+test_nimfx_SOURCES = test-nimfx.c
+test_nimfx_CFLAGS = $(nimfx_CFLAGS) -I$(srcdir) -DSCHEMA_SRCDIR=\"$(abs_top_srcdir)/libnimfx-server\"
+test_nimfx_LDADD = $(nimfx_LDADD)
+
 DISTCLEANFILES = Makefile.in nimfx-autostart.desktop

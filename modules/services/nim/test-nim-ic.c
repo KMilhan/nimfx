@@ -56,10 +56,39 @@ get_long_text (void)
   return g_string_free (text, FALSE);
 }
 
+/* The program's end of a connection. Neither end waits, so both can be in this
+ * thread. */
+typedef struct
+{
+  NimfxChannel    *channel;
+  NimfxConnection *connection; /* NULL after the server has closed it */
+} Program;
+
+static NimfxServer    *server;
+static gboolean        dispose_ic_in_reset = FALSE;
+static NimfxServiceIC *reset_target_ic = NULL;
+
+static void
+on_closed (NimfxConnection *connection,
+           gpointer         user_data)
+{
+  Program *program = user_data;
+
+  g_assert_true (program->connection == connection);
+  nimfx_connection_free (connection);
+  program->connection = NULL;
+}
+
 static void
 test_engine_reset (NimfxEngine *engine)
 {
   TestEngine *self = (TestEngine *) engine;
+
+  if (dispose_ic_in_reset && reset_target_ic)
+  {
+    dispose_ic_in_reset = FALSE;
+    g_object_run_dispose (G_OBJECT (reset_target_ic));
+  }
 
   if (self->text->len > 0)
     nimfx_engine_commit (engine, self->text->str);
@@ -153,27 +182,6 @@ test_engine_class_init (TestEngineClass *class)
   engine_class->filter_event       = test_engine_filter_event;
   engine_class->needs_surrounding  = test_engine_needs_surrounding;
   engine_class->reset              = test_engine_reset;
-}
-
-/* The program's end of a connection. Neither end waits, so both can be in this
- * thread. */
-typedef struct
-{
-  NimfxChannel    *channel;
-  NimfxConnection *connection; /* NULL after the server has closed it */
-} Program;
-
-static NimfxServer *server;
-
-static void
-on_closed (NimfxConnection *connection,
-           gpointer         user_data)
-{
-  Program *program = user_data;
-
-  g_assert_true (program->connection == connection);
-  nimfx_connection_free (connection);
-  program->connection = NULL;
 }
 
 static Program *
@@ -757,6 +765,152 @@ test_program_ends (void)
   program_free (other);
 }
 
+static void
+drain_replies (Program *program)
+{
+  NimfxMessage *message;
+
+  run_main_loop ();
+  if (program->channel == NULL)
+    return;
+  nimfx_channel_receive (program->channel);
+  while ((message = nimfx_channel_take (program->channel)))
+    nimfx_message_free (message);
+}
+
+static void
+test_max_contexts_per_connection (void)
+{
+  Program *program = program_connect ();
+
+  send_hello (program, NIMFX_PROTOCOL_MIN_VERSION, NIMFX_PROTOCOL_MAX_VERSION);
+  drain_replies (program);
+  g_assert_nonnull (program->connection);
+
+  for (guint16 id = 1; id <= 4096; id++)
+  {
+    send_request (program, NIMFX_MESSAGE_CREATE_CONTEXT, id, 0);
+    if (id % 64 == 0 || id == 4096)
+      drain_replies (program);
+  }
+  g_assert_nonnull (program->connection);
+  g_assert_cmpuint (server->priv->ics->len, ==, 4096);
+
+  /* Re-creating an existing icid does not count against the cap. */
+  send_request (program, NIMFX_MESSAGE_CREATE_CONTEXT, 1, 0);
+  drain_replies (program);
+  g_assert_nonnull (program->connection);
+  g_assert_cmpuint (server->priv->ics->len, ==, 4096);
+
+  /* Destroying one slot allows creating a new icid. */
+  send_request (program, NIMFX_MESSAGE_DESTROY_CONTEXT, 4096, 0);
+  send_request (program, NIMFX_MESSAGE_CREATE_CONTEXT, 4097, 0);
+  drain_replies (program);
+  g_assert_nonnull (program->connection);
+  g_assert_cmpuint (server->priv->ics->len, ==, 4096);
+
+  /* Exceeding 4096 disconnects the client cleanly. */
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*too many input contexts*");
+  send_request (program, NIMFX_MESSAGE_CREATE_CONTEXT, 4098, 0);
+  drain_replies (program);
+  g_test_assert_expected_messages ();
+  g_assert_null (program->connection);
+  program_free (program);
+}
+
+static void
+test_broken_channel_stops_processing_chunk (void)
+{
+  Program *program = program_connect ();
+
+  /* Incompatible HELLO followed immediately by CREATE and FILTER in one chunk. */
+  send_hello (program, 2, 3);
+  send_request (program, NIMFX_MESSAGE_CREATE_CONTEXT, 1, 1);
+  send_key (program, 1, 2, 'a', NULL, 0);
+  assert_received (program, "version 0");
+  g_assert_null (program->connection);
+  program_free (program);
+
+  /* 4097th CREATE_CONTEXT followed by FILTER in the same chunk stops immediately. */
+  program = program_connect ();
+  send_hello (program, NIMFX_PROTOCOL_MIN_VERSION, NIMFX_PROTOCOL_MAX_VERSION);
+  drain_replies (program);
+  for (guint16 id = 1; id <= 4096; id++)
+  {
+    send_request (program, NIMFX_MESSAGE_CREATE_CONTEXT, id, 0);
+    if (id % 64 == 0 || id == 4096)
+      drain_replies (program);
+  }
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*too many input contexts*");
+  send_request (program, NIMFX_MESSAGE_CREATE_CONTEXT, 4097, 0);
+  send_key (program, 1, 99, 'a', NULL, 0);
+  assert_received (program, "");
+  g_test_assert_expected_messages ();
+  g_assert_null (program->connection);
+  program_free (program);
+}
+
+static void
+test_set_use_preedit_during_pending_key (void)
+{
+  Program *program = program_new ();
+
+  send_key (program, 1, 1, 'a', NULL, 0);
+  assert_received (program, "1:handled start preedit(a,1)");
+  send_key (program, 1, 2, '!', NULL, 0);
+  assert_received (program, "");
+
+  send_flag (program, NIMFX_MESSAGE_SET_USE_PREEDIT, 1, 3, FALSE);
+  assert_received (program, "3:handled preedit(,0) end");
+  send_flag (program, NIMFX_MESSAGE_SET_USE_PREEDIT, 1, 4, TRUE);
+  assert_received (program, "4:handled start preedit(a,1)");
+
+  nimfx_engine_finish_event (nimfx_service_ic_get_engine (g_ptr_array_index (server->priv->ics, 0)),
+                             TRUE);
+  assert_received (program, "2:handled");
+  program_free (program);
+}
+
+static void
+test_nim_ic_dispose_reentrancy_and_post_dispose (void)
+{
+  Program        *program = program_new ();
+  NimfxServiceIC *ic      = g_object_ref (g_ptr_array_index (server->priv->ics, 0));
+
+  send_key (program, 1, 1, '!', NULL, 0);
+  run_main_loop ();
+  send_request (program, NIMFX_MESSAGE_DESTROY_CONTEXT, 1, 2);
+  assert_received (program, "2:handled, 1:handled");
+
+  /* Post-dispose emissions must safely no-op when connection == NULL. */
+  NIMFX_SERVICE_IC_GET_CLASS (ic)->emit_commit (ic, "after");
+  NIMFX_SERVICE_IC_GET_CLASS (ic)->emit_beep (ic);
+  g_assert_finalize_object (ic);
+  program_free (program);
+
+  /* Disposing the IC reentrantly inside RESET must not UAF. */
+  program = program_new ();
+  ic = g_ptr_array_index (server->priv->ics, 0);
+  reset_target_ic = ic;
+  dispose_ic_in_reset = TRUE;
+  send_request (program, NIMFX_MESSAGE_RESET, 1, 10);
+  run_main_loop ();
+  g_assert_false (dispose_ic_in_reset);
+  g_assert_nonnull (program->connection);
+  reset_target_ic = NULL;
+  program_free (program);
+}
+
+static void
+test_has_device_pixels (void)
+{
+  Program        *program = program_new ();
+  NimfxServiceIC *ic      = g_ptr_array_index (server->priv->ics, 0);
+
+  g_assert_true (NIMFX_SERVICE_IC_GET_CLASS (ic)->has_device_pixels);
+  program_free (program);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -779,6 +933,11 @@ main (int argc, char **argv)
   g_test_add_func ("/nim/program-does-not-read", test_program_does_not_read);
   g_test_add_func ("/nim/program-stops-reading", test_program_stops_reading);
   g_test_add_func ("/nim/program-ends", test_program_ends);
+  g_test_add_func ("/nim/max-contexts", test_max_contexts_per_connection);
+  g_test_add_func ("/nim/broken-channel-stops-chunk", test_broken_channel_stops_processing_chunk);
+  g_test_add_func ("/nim/set-use-preedit-pending", test_set_use_preedit_during_pending_key);
+  g_test_add_func ("/nim/dispose-reentrancy", test_nim_ic_dispose_reentrancy_and_post_dispose);
+  g_test_add_func ("/nim/has-device-pixels", test_has_device_pixels);
   gint status = g_test_run ();
 
   g_assert_finalize_object (server);

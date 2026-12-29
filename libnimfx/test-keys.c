@@ -68,6 +68,36 @@ test_matches (void)
   g_assert_false (nimfx_event_matches (&nosym, (const NimfxKey **) parsed));
   g_assert_false (nimfx_event_matches (&ctrl_zero, (const NimfxKey **) parsed));
   nimfx_key_freev (parsed);
+
+  /* NULL key list, manual keyval 0 entry, and non-letter ASCII under Caps Lock. */
+  g_assert_false (nimfx_event_matches (&nosym, NULL));
+  NimfxKey        zero_key = { NIMFX_CONTROL_MASK, 0 };
+  const NimfxKey *manual[] = { &zero_key, NULL };
+  NimfxEvent      ctrl_a   = { .key = { NIMFX_EVENT_KEY_PRESS, NIMFX_CONTROL_MASK, NIMFX_KEY_a, 0 } };
+  g_assert_false (nimfx_event_matches (&ctrl_zero, manual));
+  g_assert_false (nimfx_event_matches (&ctrl_a, manual));
+  g_assert_false (matches (NIMFX_CONTROL_MASK | NIMFX_LOCK_MASK, '@', "<Control> grave"));
+}
+
+static void
+test_key_newv_invalid_and_compaction (void)
+{
+  NimfxKey **empty = nimfx_key_newv (NULL);
+
+  g_assert_nonnull (empty);
+  g_assert_null (empty[0]);
+  nimfx_key_freev (empty);
+
+  const gchar *mixed[] = { "", "<Control>", "<Control> NotAValidKey", "<Shift> space", NULL };
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*NotAValidKey*");
+  NimfxKey **parsed = nimfx_key_newv (mixed);
+  g_test_assert_expected_messages ();
+
+  g_assert_nonnull (parsed[0]);
+  g_assert_cmpuint (parsed[0]->state, ==, NIMFX_SHIFT_MASK);
+  g_assert_cmpuint (parsed[0]->keyval, ==, NIMFX_KEY_space);
+  g_assert_null (parsed[1]);
+  nimfx_key_freev (parsed);
 }
 
 static void
@@ -76,6 +106,22 @@ test_qwerty_keycodes (void)
   const struct { guint16 code; guint state; guint expected; } cases[] = {
     { 10, 0,                '1'  },
     { 10, NIMFX_SHIFT_MASK, '!'  },
+    { 11, 0,                '2'  },
+    { 11, NIMFX_SHIFT_MASK, '@'  },
+    { 12, 0,                '3'  },
+    { 12, NIMFX_SHIFT_MASK, '#'  },
+    { 13, 0,                '4'  },
+    { 13, NIMFX_SHIFT_MASK, '$'  },
+    { 14, 0,                '5'  },
+    { 14, NIMFX_SHIFT_MASK, '%'  },
+    { 15, 0,                '6'  },
+    { 15, NIMFX_SHIFT_MASK, '^'  },
+    { 16, 0,                '7'  },
+    { 16, NIMFX_SHIFT_MASK, '&'  },
+    { 17, 0,                '8'  },
+    { 17, NIMFX_SHIFT_MASK, '*'  },
+    { 18, 0,                '9'  },
+    { 18, NIMFX_SHIFT_MASK, '('  },
     { 19, 0,                '0'  },
     { 19, NIMFX_SHIFT_MASK, ')'  },
     { 49, 0,                '`'  },
@@ -90,6 +136,9 @@ test_qwerty_keycodes (void)
 
     g_assert_cmpuint (nimfx_event_keycode_to_qwerty_keyval (&event), ==, cases[i].expected);
   }
+
+  NimfxEvent unmapped = { .key = { NIMFX_EVENT_KEY_PRESS, 0, 'x', 99 } };
+  g_assert_cmpuint (nimfx_event_keycode_to_qwerty_keyval (&unmapped), ==, 'x');
 }
 
 /* The user records the shortcut in one toolkit and uses it in all. */
@@ -148,6 +197,7 @@ main (int argc, char **argv)
 {
   g_test_init (&argc, &argv, NULL);
   g_test_add_func ("/keys/matches", test_matches);
+  g_test_add_func ("/keys/invalid-and-compaction", test_key_newv_invalid_and_compaction);
   g_test_add_func ("/keys/qwerty-keycodes", test_qwerty_keycodes);
   g_test_add_func ("/keys/super-key", test_super_key);
   g_test_add_func ("/keys/text", test_text);

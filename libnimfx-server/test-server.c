@@ -1044,7 +1044,366 @@ test_shortcut_release_swallowed_after_modifier_up (Fixture                    *f
   handled = TRUE;
   nimfx_service_ic_filter_event (ic, &ev, record_event_handled, &handled);
   g_assert_false (handled);
+
+  /* hardware_keycode 0 with keyval 0 must never be swallowed. */
+  ev.key.type             = NIMFX_EVENT_KEY_RELEASE;
+  ev.key.state            = 0;
+  ev.key.keyval           = 0;
+  ev.key.hardware_keycode = 0;
+  handled                 = TRUE;
+  nimfx_service_ic_filter_event (ic, &ev, record_event_handled, &handled);
+  g_assert_false (handled);
+
+  /* Virtual keyboard shortcut (hardware_keycode 0, keyval space) swallows release. */
+  ev.key.type             = NIMFX_EVENT_KEY_PRESS;
+  ev.key.state            = NIMFX_SHIFT_MASK;
+  ev.key.keyval           = NIMFX_KEY_space;
+  ev.key.hardware_keycode = 0;
+  handled                 = FALSE;
+  nimfx_service_ic_filter_event (ic, &ev, record_event_handled, &handled);
+  g_assert_true (handled);
+  assert_language (test, KOREAN);
+
+  ev.key.type             = NIMFX_EVENT_KEY_RELEASE;
+  ev.key.state            = 0;
+  ev.key.keyval           = NIMFX_KEY_space;
+  ev.key.hardware_keycode = 0;
+  handled                 = FALSE;
+  nimfx_service_ic_filter_event (ic, &ev, record_event_handled, &handled);
+  g_assert_true (handled);
+
+  handled = TRUE;
+  nimfx_service_ic_filter_event (ic, &ev, record_event_handled, &handled);
+  g_assert_false (handled);
+
   nimfx_test_ic_free (test);
+}
+
+typedef struct
+{
+  NimfxEngine parent_instance;
+  gchar      *marker;
+  gboolean    armed;
+} ReentrantEngine;
+
+typedef struct
+{
+  NimfxEngineClass parent_class;
+} ReentrantEngineClass;
+
+static GType reentrant_engine_get_type (void);
+G_DEFINE_TYPE (ReentrantEngine, reentrant_engine, NIMFX_TYPE_ENGINE)
+
+static void
+reentrant_engine_touch (NimfxEngine *engine)
+{
+  ReentrantEngine *self = (ReentrantEngine *) engine;
+
+  if (!self->armed)
+    return;
+  self->armed = FALSE;
+  nimfx_engine_commit (engine, "bye");
+  /* Safe only while NimfxEngine holds a strong ref across the vfunc call. */
+  g_assert_cmpstr (self->marker, ==, "live");
+  g_assert_nonnull (nimfx_engine_get_id (engine));
+}
+
+static NimfxEventResult
+reentrant_engine_filter_event (NimfxEngine             *engine,
+                               G_GNUC_UNUSED const NimfxEvent *event)
+{
+  reentrant_engine_touch (engine);
+  return NIMFX_EVENT_HANDLED;
+}
+
+static void
+reentrant_engine_reset (NimfxEngine *engine)
+{
+  reentrant_engine_touch (engine);
+}
+
+static void
+reentrant_engine_set_method (NimfxEngine             *engine,
+                             G_GNUC_UNUSED const gchar *method_id)
+{
+  reentrant_engine_touch (engine);
+}
+
+static void
+reentrant_engine_select_candidate (NimfxEngine        *engine,
+                                   G_GNUC_UNUSED guint index)
+{
+  reentrant_engine_touch (engine);
+}
+
+static void
+reentrant_engine_go_to_page (NimfxEngine        *engine,
+                             G_GNUC_UNUSED guint page)
+{
+  reentrant_engine_touch (engine);
+}
+
+static void
+reentrant_engine_init (ReentrantEngine *self)
+{
+  self->marker = g_strdup ("live");
+}
+
+static void
+reentrant_engine_finalize (GObject *object)
+{
+  g_free (((ReentrantEngine *) object)->marker);
+  G_OBJECT_CLASS (reentrant_engine_parent_class)->finalize (object);
+}
+
+static void
+reentrant_engine_class_init (ReentrantEngineClass *class)
+{
+  NimfxEngineClass *engine_class = NIMFX_ENGINE_CLASS (class);
+
+  G_OBJECT_CLASS (class)->finalize = reentrant_engine_finalize;
+  engine_class->filter_event       = reentrant_engine_filter_event;
+  engine_class->reset              = reentrant_engine_reset;
+  engine_class->set_method         = reentrant_engine_set_method;
+  engine_class->select_candidate   = reentrant_engine_select_candidate;
+  engine_class->go_to_page         = reentrant_engine_go_to_page;
+}
+
+static void
+test_engine_retained_across_vfuncs (Fixture                    *f,
+                                    G_GNUC_UNUSED gconstpointer data)
+{
+  nimfx_test_add_language (f->server, "test-re", reentrant_engine_get_type ());
+
+  for (guint mode = 0; mode < 5; mode++)
+  {
+    ShortIC        *short_ic    = g_object_new (short_ic_get_type (), NULL);
+    NimfxServiceIC *ic          = NIMFX_SERVICE_IC (short_ic);
+    gpointer        weak_ic     = ic;
+    gpointer        weak_engine;
+    NimfxEngine    *engine;
+    NimfxEvent      ev          = { .key = { NIMFX_EVENT_KEY_PRESS, 0, 'a', 0 } };
+    gboolean        handled     = FALSE;
+
+    g_object_add_weak_pointer (G_OBJECT (ic), &weak_ic);
+    nimfx_service_ic_focus_in (ic);
+    nimfx_service_ic_change_engine (ic, "test-re", NULL);
+    engine = nimfx_service_ic_get_engine (ic);
+    weak_engine = engine;
+    g_object_add_weak_pointer (G_OBJECT (engine), &weak_engine);
+    ((ReentrantEngine *) engine)->armed = TRUE;
+
+    switch (mode)
+    {
+      case 0: nimfx_service_ic_filter_event (ic, &ev, record_event_handled, &handled); break;
+      case 1: nimfx_service_ic_reset (ic); break;
+      case 2: nimfx_service_ic_change_engine (ic, "test-re", "m1"); break;
+      case 3: nimfx_service_ic_select_candidate (ic, 0); break;
+      case 4: nimfx_service_ic_go_to_page (ic, 2); break;
+    }
+
+    g_assert_null (weak_ic);
+    g_assert_null (weak_engine);
+  }
+}
+
+typedef enum
+{
+  PREEDIT_HOOK_NONE,
+  PREEDIT_HOOK_DISABLE_PREEDIT,
+  PREEDIT_HOOK_CHANGE_ENGINE,
+  PREEDIT_HOOK_DISPOSE_IC
+} PreeditHookMode;
+
+typedef struct
+{
+  NimfxTestIC     parent_instance;
+  PreeditHookMode mode;
+  guint           non_empty_preedits;
+  gboolean        disposed;
+} PreeditStartHookIC;
+
+typedef struct
+{
+  NimfxTestICClass parent_class;
+} PreeditStartHookICClass;
+
+static GType preedit_start_hook_ic_get_type (void);
+G_DEFINE_TYPE (PreeditStartHookIC, preedit_start_hook_ic, nimfx_test_ic_get_type ())
+
+static void
+preedit_hook_start (NimfxServiceIC *ic)
+{
+  PreeditStartHookIC *self = (PreeditStartHookIC *) ic;
+  PreeditHookMode     mode = self->mode;
+
+  self->mode = PREEDIT_HOOK_NONE;
+  if (mode == PREEDIT_HOOK_DISABLE_PREEDIT)
+    nimfx_service_ic_set_use_preedit (ic, FALSE);
+  else if (mode == PREEDIT_HOOK_CHANGE_ENGINE)
+    nimfx_service_ic_change_engine (ic, JAPANESE, NULL);
+  else if (mode == PREEDIT_HOOK_DISPOSE_IC)
+  {
+    self->disposed = TRUE;
+    g_object_run_dispose (G_OBJECT (ic));
+  }
+}
+
+static void
+preedit_hook_changed (NimfxServiceIC    *ic,
+                      const gchar       *preedit_string,
+                      NimfxPreeditAttr **attrs,
+                      gint               cursor_pos)
+{
+  PreeditStartHookIC *self = (PreeditStartHookIC *) ic;
+
+  if (preedit_string && *preedit_string)
+    self->non_empty_preedits++;
+  NIMFX_SERVICE_IC_CLASS (preedit_start_hook_ic_parent_class)->emit_preedit_changed (
+    ic, preedit_string, attrs, cursor_pos);
+}
+
+static void
+preedit_start_hook_ic_init (G_GNUC_UNUSED PreeditStartHookIC *self)
+{
+}
+
+static void
+preedit_start_hook_ic_class_init (PreeditStartHookICClass *class)
+{
+  NimfxServiceICClass *ic_class = NIMFX_SERVICE_IC_CLASS (class);
+
+  ic_class->emit_preedit_start   = preedit_hook_start;
+  ic_class->emit_preedit_changed = preedit_hook_changed;
+}
+
+static void
+test_update_preedit_reentrancy_and_post_dispose_popup (Fixture                    *f,
+                                                       G_GNUC_UNUSED gconstpointer data)
+{
+  PreeditStartHookIC *test;
+  NimfxServiceIC     *ic;
+
+  (void) f;
+
+  test = g_object_new (preedit_start_hook_ic_get_type (), NULL);
+  ic = NIMFX_SERVICE_IC (test);
+  nimfx_service_ic_focus_in (ic);
+  nimfx_service_ic_change_engine (ic, KOREAN, NULL);
+  test->mode = PREEDIT_HOOK_DISABLE_PREEDIT;
+  nimfx_test_ic_type ((NimfxTestIC *) test, "a");
+  g_assert_cmpuint (test->non_empty_preedits, ==, 0);
+  nimfx_test_ic_free ((NimfxTestIC *) test);
+
+  test = g_object_new (preedit_start_hook_ic_get_type (), NULL);
+  ic = NIMFX_SERVICE_IC (test);
+  nimfx_service_ic_focus_in (ic);
+  nimfx_service_ic_change_engine (ic, KOREAN, NULL);
+  test->mode = PREEDIT_HOOK_CHANGE_ENGINE;
+  nimfx_test_ic_type ((NimfxTestIC *) test, "a");
+  g_assert_cmpuint (test->non_empty_preedits, ==, 0);
+  nimfx_test_ic_free ((NimfxTestIC *) test);
+
+  test = g_object_new (preedit_start_hook_ic_get_type (), NULL);
+  ic = NIMFX_SERVICE_IC (test);
+  gpointer weak_ic = ic;
+  g_object_add_weak_pointer (G_OBJECT (ic), &weak_ic);
+  nimfx_service_ic_focus_in (ic);
+  nimfx_service_ic_change_engine (ic, KOREAN, NULL);
+  test->mode = PREEDIT_HOOK_DISPOSE_IC;
+  nimfx_test_ic_type ((NimfxTestIC *) test, "a");
+  g_assert_true (test->disposed);
+  nimfx_service_ic_update_popup (ic);
+  nimfx_service_ic_focus_out (ic);
+  g_object_unref (ic);
+  g_assert_null (weak_ic);
+  while (g_main_context_iteration (NULL, FALSE))
+    ;
+}
+
+typedef struct
+{
+  NimfxTestIC  parent_instance;
+  NimfxServer *server;
+  gboolean     unload_on_commit;
+  gboolean     dispose_on_preedit_end;
+} SelectHookIC;
+
+typedef struct
+{
+  NimfxTestICClass parent_class;
+} SelectHookICClass;
+
+static GType select_hook_ic_get_type (void);
+G_DEFINE_TYPE (SelectHookIC, select_hook_ic, nimfx_test_ic_get_type ())
+
+static void
+select_hook_emit_commit (NimfxServiceIC *ic,
+                         const gchar    *text)
+{
+  SelectHookIC *self = (SelectHookIC *) ic;
+
+  NIMFX_SERVICE_IC_CLASS (select_hook_ic_parent_class)->emit_commit (ic, text);
+  if (self->unload_on_commit)
+  {
+    self->unload_on_commit = FALSE;
+    nimfx_server_unload_language (self->server, 1); /* JAPANESE */
+  }
+}
+
+static void
+select_hook_emit_preedit_end (NimfxServiceIC *ic)
+{
+  SelectHookIC *self = (SelectHookIC *) ic;
+
+  NIMFX_SERVICE_IC_CLASS (select_hook_ic_parent_class)->emit_preedit_end (ic);
+  if (self->dispose_on_preedit_end)
+  {
+    self->dispose_on_preedit_end = FALSE;
+    g_object_run_dispose (G_OBJECT (ic));
+  }
+}
+
+static void
+select_hook_ic_init (G_GNUC_UNUSED SelectHookIC *self)
+{
+}
+
+static void
+select_hook_ic_class_init (SelectHookICClass *class)
+{
+  NimfxServiceICClass *ic_class = NIMFX_SERVICE_IC_CLASS (class);
+
+  ic_class->emit_commit      = select_hook_emit_commit;
+  ic_class->emit_preedit_end = select_hook_emit_preedit_end;
+}
+
+static void
+test_select_engine_reentrancy (Fixture                    *f,
+                               G_GNUC_UNUSED gconstpointer data)
+{
+  SelectHookIC   *test = g_object_new (select_hook_ic_get_type (), NULL);
+  NimfxServiceIC *ic   = NIMFX_SERVICE_IC (test);
+
+  test->server = f->server;
+  nimfx_service_ic_focus_in (ic);
+  nimfx_service_ic_change_engine (ic, KOREAN, NULL);
+  nimfx_test_ic_type ((NimfxTestIC *) test, "a");
+  test->unload_on_commit = TRUE;
+  nimfx_service_ic_change_engine (ic, JAPANESE, NULL);
+  /* Target JAPANESE was unloaded mid-switch; engine must stay KOREAN, not dangling. */
+  assert_language ((NimfxTestIC *) test, KOREAN);
+  nimfx_test_ic_free ((NimfxTestIC *) test);
+
+  test = g_object_new (select_hook_ic_get_type (), NULL);
+  ic = NIMFX_SERVICE_IC (test);
+  test->server = f->server;
+  nimfx_service_ic_focus_in (ic);
+  nimfx_service_ic_change_engine (ic, KOREAN, NULL);
+  nimfx_test_ic_type ((NimfxTestIC *) test, "a");
+  test->dispose_on_preedit_end = TRUE;
+  nimfx_service_ic_change_engine (ic, SYSTEM, NULL);
+  g_assert_finalize_object (test);
 }
 
 typedef struct
@@ -1084,6 +1443,61 @@ static void
 dispose_on_commit_ic_class_init (DisposeOnCommitICClass *class)
 {
   NIMFX_SERVICE_IC_CLASS (class)->emit_commit = dispose_on_commit_emit_commit;
+}
+
+static void
+test_dispose_during_remove_engine (Fixture                    *f,
+                                   G_GNUC_UNUSED gconstpointer data)
+{
+  DisposeOnCommitIC *test = g_object_new (dispose_on_commit_ic_get_type (), NULL);
+  NimfxServiceIC    *ic   = NIMFX_SERVICE_IC (test);
+
+  nimfx_service_ic_focus_in (ic);
+  nimfx_service_ic_change_engine (ic, KOREAN, NULL);
+  nimfx_test_ic_type ((NimfxTestIC *) test, "a");
+  nimfx_server_unload_language (f->server, 2); /* KOREAN */
+  g_assert_true (test->disposed);
+  g_assert_finalize_object (test);
+}
+
+static void
+test_surrounding_text_per_event_snapshot (Fixture                    *f,
+                                          G_GNUC_UNUSED gconstpointer data)
+{
+  NimfxTestIC    *test   = new_program (KOREAN);
+  NimfxServiceIC *ic     = NIMFX_SERVICE_IC (test);
+  NimfxEngine    *engine = nimfx_service_ic_get_engine (ic);
+  gint            cursor = 0;
+
+  (void) f;
+
+  nimfx_service_ic_set_surrounding (ic, "가나다", -1, 2);
+  nimfx_test_ic_send (test, '!', 0);
+  /* Newer surrounding update must not overwrite the in-flight event snapshot. */
+  nimfx_service_ic_set_surrounding (ic, "라마바사", -1, 3);
+  g_assert_cmpstr (nimfx_engine_get_surrounding (engine, &cursor), ==, "가나다");
+  g_assert_cmpint (cursor, ==, 2);
+
+  /* Queue '?' capturing "라마바사", 3, then update to "최신", 1. */
+  nimfx_test_ic_send (test, '?', 0);
+  nimfx_service_ic_set_surrounding (ic, "최신", -1, 1);
+
+  nimfx_engine_finish_event (engine, TRUE);
+  nimfx_test_ic_assert_log (test, "commit(라마바)");
+
+  g_assert_cmpstr (nimfx_engine_get_surrounding (engine, &cursor), ==, "최신");
+  g_assert_cmpint (cursor, ==, 1);
+  nimfx_test_ic_type (test, "?");
+  nimfx_test_ic_assert_log (test, "commit(최)");
+
+  /* Queued snapshots are freed cleanly on reset (checked by LSan). */
+  nimfx_service_ic_set_surrounding (ic, "초기", -1, 1);
+  nimfx_test_ic_send (test, '!', 0);
+  nimfx_service_ic_set_surrounding (ic, "다음", -1, 1);
+  nimfx_test_ic_send (test, '?', 0);
+  nimfx_service_ic_reset (ic);
+
+  nimfx_test_ic_free (test);
 }
 
 static void
@@ -1206,6 +1620,11 @@ main (int argc, char **argv)
   ADD ("/server/surrounding-text", test_surrounding_text);
   ADD ("/server/surrounding-rejects-negative-length", test_negative_length);
   ADD ("/server/shortcut-release-swallowed", test_shortcut_release_swallowed_after_modifier_up);
+  ADD ("/server/engine-retained-across-vfuncs", test_engine_retained_across_vfuncs);
+  ADD ("/server/update-preedit-reentrancy", test_update_preedit_reentrancy_and_post_dispose_popup);
+  ADD ("/server/select-engine-reentrancy", test_select_engine_reentrancy);
+  ADD ("/server/dispose-during-remove-engine", test_dispose_during_remove_engine);
+  ADD ("/server/surrounding-per-event-snapshot", test_surrounding_text_per_event_snapshot);
   ADD ("/server/dispose-during-select-engine", test_dispose_during_select_engine);
   ADD ("/server/aliasing-setters", test_aliasing_setters);
 #undef ADD

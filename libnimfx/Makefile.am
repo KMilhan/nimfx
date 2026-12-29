@@ -87,7 +87,7 @@ SYMBOLS_LOG_COMPILER = $(top_srcdir)/tests/check-symbols.sh
 # The tests of the client modules use these too.
 noinst_HEADERS = nimfx-test-schemas.h nimfx-test-server.h
 
-check_PROGRAMS = test-keys test-protocol test-im
+check_PROGRAMS = test-keys test-protocol test-im test-im-peercred
 TESTS = $(check_PROGRAMS) libnimfx.symbols
 test_keys_SOURCES = test-keys.c
 test_keys_CFLAGS = $(libnimfx_la_CFLAGS)
@@ -98,6 +98,9 @@ test_protocol_LDADD = libnimfx-protocol.la libnimfx.la $(LIBNIMFX_DEPS_LIBS)
 test_im_SOURCES = test-im.c
 test_im_CFLAGS = $(libnimfx_la_CFLAGS)
 test_im_LDADD = libnimfx-protocol.la libnimfx.la $(LIBNIMFX_DEPS_LIBS)
+test_im_peercred_SOURCES = test-im-peercred.c nimfx-utils.c nimfx-types.c nimfx-profile.c nimfx-enum-types.c
+test_im_peercred_CFLAGS = $(libnimfx_la_CFLAGS) -I$(srcdir)
+test_im_peercred_LDADD = libnimfx-protocol.la $(LIBNIMFX_DEPS_LIBS)
 
 install-data-hook:
 	rm -f $(DESTDIR)$(libdir)/libnimfx.la
