@@ -266,6 +266,7 @@ test_language_shortcuts (void)
   g_assert_cmpstr (saved[2], ==, "<Shift> Shift_R");
   g_assert_cmpstr (gtk_label_get_text (to_sys), ==, "None");
   gtk_window_destroy (GTK_WINDOW (dialog));
+  g_clear_object (&dialog);
 
   g_settings_set_strv (japanese, "shortcuts-to-sys", back);
   g_assert_cmpstr (gtk_label_get_text (to_sys), ==, "Shift+Space");
