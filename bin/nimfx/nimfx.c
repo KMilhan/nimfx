@@ -45,7 +45,9 @@ typedef enum
 
 /* The desktop session starts a server, and so do programs that find none. KWin
  * talks about its input method only with a server that it starts itself. It passes
- * the connection to that server in WAYLAND_SOCKET. libwayland unsets the variable.
+ * the connection to that server in WAYLAND_SOCKET. Move it to an internal variable
+ * before any threads exist so GTK initialization in popup services does not steal
+ * the socket or require mutating the environment after threads start.
  *
  * Returns a file descriptor that shows when this compositor ends, or -1. */
 static int
@@ -57,7 +59,56 @@ watch_compositor (void)
   if (socket == NULL || !g_ascii_string_to_unsigned (socket, 10, 0, G_MAXINT, &fd, NULL))
     return -1;
 
-  return fcntl ((int) fd, F_DUPFD_CLOEXEC, 0);
+  int dup_fd = fcntl ((int) fd, F_DUPFD_CLOEXEC, 3);
+
+  if (dup_fd < 0)
+    return -1;
+
+  /* Relocate fds 0-2 above stdio so daemon(0, 0) cannot redirect the socket to /dev/null,
+   * and mark the socket close-on-exec so helper subprocesses never inherit it. */
+  int wl_fd = (int) fd;
+
+  if (wl_fd <= 2)
+  {
+    int orig_fd = wl_fd;
+
+    wl_fd = fcntl (orig_fd, F_DUPFD_CLOEXEC, 3);
+    if (wl_fd < 0)
+    {
+      close (dup_fd);
+      return -1;
+    }
+
+    /* Keep stdio fd occupied by /dev/null so later open() calls (such as
+     * lock.pid under --no-daemon) never land on fd 0-2. */
+    int devnull = open ("/dev/null", O_RDWR | O_CLOEXEC);
+
+    if (devnull >= 0)
+    {
+      if (devnull != orig_fd)
+      {
+        dup2 (devnull, orig_fd);
+        close (devnull);
+      }
+    }
+    else
+    {
+      close (orig_fd);
+    }
+  }
+  else
+  {
+    int flags = fcntl (wl_fd, F_GETFD);
+    if (flags >= 0)
+      fcntl (wl_fd, F_SETFD, flags | FD_CLOEXEC);
+  }
+
+  g_autofree gchar *wl_socket = g_strdup_printf ("%d", wl_fd);
+
+  g_setenv ("NIMFX_WAYLAND_SOCKET", wl_socket, TRUE);
+  g_unsetenv ("WAYLAND_SOCKET");
+
+  return dup_fd;
 }
 
 /* Returns the process that has the lock, or 0 if it must stay. A server that belongs
@@ -87,7 +138,9 @@ static LockResult
 lock_server (gboolean  by_compositor,
              int      *lock_fd)
 {
-  g_autofree gchar *directory = g_build_filename (g_get_user_runtime_dir (), "nimfx", NULL);
+  const gchar      *runtime_dir = g_get_user_runtime_dir ();
+  struct stat       dir_info;
+  g_autofree gchar *directory = g_build_filename (runtime_dir, "nimfx", NULL);
   g_autofree gchar *path      = g_build_filename (directory, "lock.pid", NULL);
   g_autofree gchar *text      = g_strdup_printf ("%ld\n%s", (glong) getpid (),
                                                  by_compositor ? "compositor\n" : "");
@@ -95,17 +148,52 @@ lock_server (gboolean  by_compositor,
   gint64            deadline  = g_get_monotonic_time () + (by_compositor ? HANDOVER_TIMEOUT : 0);
   pid_t             replaced  = 0;
 
+  if (lstat (runtime_dir, &dir_info) == 0 &&
+      (!S_ISDIR (dir_info.st_mode) || dir_info.st_uid != geteuid ()))
+  {
+    g_critical ("Refusing to start in %s owned by another user or not a directory", runtime_dir);
+    return LOCK_FAILED;
+  }
+
   if (g_mkdir_with_parents (directory, 0700) != 0)
   {
     g_critical ("Cannot create %s: %s", directory, g_strerror (errno));
     return LOCK_FAILED;
   }
 
-  int fd = g_open (path, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+  int dir_fd = open (directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+
+  if (dir_fd == -1)
+  {
+    g_critical ("Cannot open directory %s: %s", directory, g_strerror (errno));
+    return LOCK_FAILED;
+  }
+
+  if (fstat (dir_fd, &dir_info) != 0 ||
+      !S_ISDIR (dir_info.st_mode) || dir_info.st_uid != geteuid ())
+  {
+    g_critical ("Refusing to use %s owned by another user", directory);
+    close (dir_fd);
+    return LOCK_FAILED;
+  }
+
+  if (fchmod (dir_fd, 0700) != 0)
+    g_warning ("Cannot chmod %s: %s", directory, g_strerror (errno));
+
+  int fd = openat (dir_fd, "lock.pid", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+  close (dir_fd);
 
   if (fd == -1)
   {
     g_critical ("Cannot open %s: %s", path, g_strerror (errno));
+    return LOCK_FAILED;
+  }
+
+  if (fstat (fd, &dir_info) != 0 ||
+      !S_ISREG (dir_info.st_mode) || dir_info.st_uid != geteuid ())
+  {
+    g_critical ("Refusing to use %s owned by another user or not a regular file", path);
+    close (fd);
     return LOCK_FAILED;
   }
 
@@ -154,11 +242,22 @@ unlink_socket_file (void)
   g_unlink (path);
 }
 
+typedef struct
+{
+  GMainLoop *loop;
+  gboolean   quit_requested;
+  guint      compositor_source;
+} ServerState;
+
 /* g_unix_signal_add wants a GSourceFunc, and g_main_loop_quit returns void. */
 static gboolean
 on_quit_signal (gpointer user_data)
 {
-  g_main_loop_quit (user_data);
+  ServerState *state = user_data;
+
+  state->quit_requested = TRUE;
+  if (g_main_loop_is_running (state->loop))
+    g_main_loop_quit (state->loop);
   return G_SOURCE_CONTINUE;
 }
 
@@ -167,17 +266,24 @@ on_compositor_gone (G_GNUC_UNUSED gint         fd,
                     G_GNUC_UNUSED GIOCondition condition,
                     gpointer                   user_data)
 {
+  ServerState *state = user_data;
+
   g_message ("The compositor that started this server has ended");
-  g_main_loop_quit (user_data);
+  state->compositor_source = 0;
+  state->quit_requested = TRUE;
+  if (g_main_loop_is_running (state->loop))
+    g_main_loop_quit (state->loop);
 
   return G_SOURCE_REMOVE;
 }
+
+static gboolean debug_logging = FALSE;
 
 static void
 nimfx_log_default_handler (const gchar    *log_domain,
                            GLogLevelFlags  log_level,
                            const gchar    *message,
-                           gboolean       *debug)
+                           G_GNUC_UNUSED gpointer user_data)
 {
   int priority;
   const gchar *prefix;
@@ -214,34 +320,48 @@ nimfx_log_default_handler (const gchar    *log_domain,
       break;
   }
 
-  if (priority == LOG_DEBUG && (debug == NULL || *debug == FALSE))
+  if (priority == LOG_DEBUG && !debug_logging)
     return;
 
-  syslog (priority, "%s-%s: %s", log_domain, prefix, message ? message : "(NULL) message");
+  syslog (priority, "%s-%s: %s",
+          log_domain ? log_domain : "nimfx",
+          prefix,
+          message ? message : "(NULL) message");
 }
 
 static int
 run_server (int compositor_fd)
 {
   g_autoptr(GMainLoop) loop   = g_main_loop_new (NULL, FALSE);
-  NimfxServer         *server = g_object_new (NIMFX_TYPE_SERVER, NULL);
+  ServerState          state  = { .loop = loop, .quit_requested = FALSE, .compositor_source = 0 };
+  guint                sigint = g_unix_signal_add (SIGINT,  on_quit_signal, &state);
+  guint                sigterm = g_unix_signal_add (SIGTERM, on_quit_signal, &state);
+  NimfxServer         *server;
   int                  status = EXIT_FAILURE;
+
+  signal (SIGTSTP, SIG_IGN);
+
+  /* The compositor starts another server when it runs again. */
+  if (compositor_fd != -1)
+    state.compositor_source = g_unix_fd_add (compositor_fd, G_IO_HUP | G_IO_ERR,
+                                             on_compositor_gone, &state);
+
+  server = g_object_new (NIMFX_TYPE_SERVER, NULL);
 
   if (nimfx_server_start (server))
   {
-    g_unix_signal_add (SIGINT,  on_quit_signal, loop);
-    g_unix_signal_add (SIGTERM, on_quit_signal, loop);
-    signal (SIGTSTP, SIG_IGN);
-
-    /* The compositor starts another server when it runs again. */
-    if (compositor_fd != -1)
-      g_unix_fd_add (compositor_fd, G_IO_HUP | G_IO_ERR, on_compositor_gone, loop);
-
-    g_main_loop_run (loop);
+    if (!state.quit_requested)
+      g_main_loop_run (loop);
     status = EXIT_SUCCESS;
   }
 
+  /* Remove the socket before closing client connections so clients in GREETING
+   * do not mistake a shutting-down server for an incompatible live server. */
+  unlink_socket_file ();
   g_object_unref (server);
+  g_clear_handle_id (&sigint, g_source_remove);
+  g_clear_handle_id (&sigterm, g_source_remove);
+  g_clear_handle_id (&state.compositor_source, g_source_remove);
 
   return status;
 }
@@ -306,19 +426,26 @@ main (int argc, char **argv)
     return EXIT_SUCCESS;
   }
 
+  debug_logging = is_debug;
+
   if (is_debug)
     g_setenv ("G_MESSAGES_DEBUG", "nimfx", TRUE);
 
   openlog (g_get_prgname (), LOG_PID | LOG_PERROR, LOG_DAEMON);
-  g_log_set_default_handler ((GLogFunc) nimfx_log_default_handler, &is_debug);
+  g_log_set_default_handler (nimfx_log_default_handler, NULL);
+
+  int compositor_fd = watch_compositor ();
 
   if (!no_daemon && daemon (0, 0) != 0)
   {
     g_critical ("Cannot run in the background: %s", g_strerror (errno));
+    if (compositor_fd != -1)
+      close (compositor_fd);
+    g_log_set_default_handler (g_log_default_handler, NULL);
+    closelog ();
     return EXIT_FAILURE;
   }
 
-  int compositor_fd = watch_compositor ();
   int lock          = -1;
 
   switch (lock_server (compositor_fd != -1, &lock))
@@ -326,8 +453,16 @@ main (int argc, char **argv)
     case LOCKED:
       break;
     case ANOTHER_SERVER_RUNS:
+      if (compositor_fd != -1)
+        close (compositor_fd);
+      g_log_set_default_handler (g_log_default_handler, NULL);
+      closelog ();
       return EXIT_SUCCESS;
     default:
+      if (compositor_fd != -1)
+        close (compositor_fd);
+      g_log_set_default_handler (g_log_default_handler, NULL);
+      closelog ();
       return EXIT_FAILURE;
   }
 
@@ -338,7 +473,10 @@ main (int argc, char **argv)
 
   /* The next server creates its socket as soon as it has the lock. */
   unlink_socket_file ();
+  if (compositor_fd != -1)
+    close (compositor_fd);
   close (lock);
+  g_log_set_default_handler (g_log_default_handler, NULL);
   closelog ();
 
   return status;

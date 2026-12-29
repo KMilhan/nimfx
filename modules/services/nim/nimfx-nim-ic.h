@@ -26,9 +26,10 @@ struct _NimfxNimICClass
 struct _NimfxNimIC
 {
   NimfxServiceIC   parent_instance;
-  NimfxConnection *connection; /* It owns this context. */
+  NimfxConnection *connection;   /* It owns this context. */
   guint16          icid;
-  GQueue           replies;    /* The answers that are not sent yet, in order */
+  GQueue           replies;      /* The answers that are not sent yet, in order */
+  GByteArray      *active_reply; /* Reply of a synchronous request running now */
 };
 
 GType       nimfx_nim_ic_get_type       (void) G_GNUC_CONST;

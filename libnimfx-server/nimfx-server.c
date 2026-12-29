@@ -629,16 +629,7 @@ nimfx_server_start (NimfxServer *server)
   g_return_val_if_fail (NIMFX_IS_SERVER (server), FALSE);
 
   load_services (server);
-
-  /* KWin offers input-method-v1 only on this socket. The popups initialize GTK,
-   * which would take the socket before the Wayland service connects. */
-  g_autofree gchar *wayland_socket = g_strdup (g_getenv ("WAYLAND_SOCKET"));
-
-  g_unsetenv ("WAYLAND_SOCKET");
   start_services (server, TRUE);
-  if (wayland_socket)
-    g_setenv ("WAYLAND_SOCKET", wayland_socket, TRUE);
-
   load_languages (server);
   start_services (server, FALSE);
 

@@ -5,11 +5,15 @@
 #include "nimfx-nim-ic.h"
 #include <glib-unix.h>
 
+#define HANDSHAKE_TIMEOUT_SECONDS   10
+#define MAX_CONTEXTS_PER_CONNECTION 4096
+
 struct _NimfxConnection
 {
   NimfxChannel          *channel;
   GSource               *input;
   GSource               *output; /* NULL while the program takes everything at once */
+  guint                  handshake_timeout;
   guint16                version; /* 0 before the greeting */
   GHashTable            *ics;
   NimfxConnectionClosed  closed;
@@ -86,6 +90,10 @@ handle_hello (NimfxConnection *connection,
     g_debug ("A program knows the protocol versions %d to %d only", lowest, highest);
     connection->channel->broken = TRUE;
   }
+  else
+  {
+    g_clear_handle_id (&connection->handshake_timeout, g_source_remove);
+  }
 }
 
 static void
@@ -102,7 +110,16 @@ handle_message (NimfxConnection *connection,
   NimfxNimIC *nic;
 
   if (message->type == NIMFX_MESSAGE_CREATE_CONTEXT)
+  {
+    if (!g_hash_table_contains (connection->ics, icid) &&
+        g_hash_table_size (connection->ics) >= MAX_CONTEXTS_PER_CONNECTION)
+    {
+      g_warning ("A program created too many input contexts");
+      connection->channel->broken = TRUE;
+      return;
+    }
     g_hash_table_insert (connection->ics, icid, nimfx_nim_ic_new (message->icid, connection));
+  }
 
   if ((nic = g_hash_table_lookup (connection->ics, icid)))
   {
@@ -122,6 +139,18 @@ handle_message (NimfxConnection *connection,
 }
 
 static gboolean
+on_handshake_timeout (gpointer user_data)
+{
+  NimfxConnection *connection = user_data;
+
+  connection->handshake_timeout = 0;
+  g_debug ("A program did not complete the handshake in time");
+  connection->closed (connection, connection->user_data);
+
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean
 on_input (G_GNUC_UNUSED gint         fd,
           G_GNUC_UNUSED GIOCondition condition,
           gpointer                   user_data)
@@ -131,7 +160,8 @@ on_input (G_GNUC_UNUSED gint         fd,
 
   nimfx_channel_receive (connection->channel);
 
-  while ((message = nimfx_channel_take (connection->channel)))
+  while (!connection->channel->broken &&
+         (message = nimfx_channel_take (connection->channel)))
   {
     handle_message (connection, message);
     nimfx_message_free (message);
@@ -165,6 +195,8 @@ nimfx_connection_new (gint                  fd,
   connection->input = g_unix_fd_source_new (fd, G_IO_IN | G_IO_HUP | G_IO_ERR);
   g_source_set_callback (connection->input, G_SOURCE_FUNC (on_input), connection, NULL);
   g_source_attach (connection->input, NULL);
+  connection->handshake_timeout = g_timeout_add_seconds (HANDSHAKE_TIMEOUT_SECONDS,
+                                                         on_handshake_timeout, connection);
 
   return connection;
 }
@@ -174,6 +206,7 @@ nimfx_connection_free (NimfxConnection *connection)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
+  g_clear_handle_id (&connection->handshake_timeout, g_source_remove);
   g_hash_table_unref (connection->ics);
 
   g_source_destroy (connection->input);

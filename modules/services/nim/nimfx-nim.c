@@ -1,11 +1,17 @@
 /* -*- Mode: C; indent-tabs-mode: nil; c-basic-offset: 2; tab-width: 2 -*- */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include "nimfx-nim.h"
 #include "nimfx-connection.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <gio/gunixsocketaddress.h>
 #include <glib/gstdio.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 G_DEFINE_DYNAMIC_TYPE (NimfxNim, nimfx_nim, NIMFX_TYPE_SERVICE);
 
@@ -36,9 +42,25 @@ on_new_connection (G_GNUC_UNUSED GSocketService *service,
                    F_DUPFD_CLOEXEC, 0);
 
   if (fd < 0)
+  {
     g_warning ("A program cannot connect: %s", g_strerror (errno));
-  else
-    g_ptr_array_add (nim->connections, nimfx_connection_new (fd, on_connection_closed, nim));
+    return TRUE;
+  }
+
+#ifdef SO_PEERCRED
+  struct ucred cred;
+  socklen_t    cred_len = sizeof cred;
+
+  if (getsockopt (fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) != 0 ||
+      cred_len != sizeof cred || (cred.uid != geteuid () && cred.uid != 0))
+  {
+    g_warning ("Rejected connection with unverified or mismatched peer credentials");
+    close (fd);
+    return TRUE;
+  }
+#endif
+
+  g_ptr_array_add (nim->connections, nimfx_connection_new (fd, on_connection_closed, nim));
 
   return TRUE;
 }

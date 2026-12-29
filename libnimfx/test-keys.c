@@ -47,6 +47,49 @@ test_matches (void)
   /* A locked key or the mouse does not change a shortcut. */
   g_assert_true  (matches (NIMFX_CONTROL_MASK | NIMFX_LOCK_MASK | NIMFX_MOD2_MASK |
                            NIMFX_BUTTON1_MASK, NIMFX_KEY_space, "<Control> space"));
+
+  /* Caps Lock flips ASCII letter case; matching must still recognize shortcuts. */
+  g_assert_true  (matches (NIMFX_CONTROL_MASK | NIMFX_MOD1_MASK | NIMFX_LOCK_MASK,
+                           NIMFX_KEY_J, "<Control> <Mod1> j"));
+  g_assert_true  (matches (NIMFX_SHIFT_MASK | NIMFX_LOCK_MASK,
+                           NIMFX_KEY_j, "<Shift> J"));
+  g_assert_false (matches (NIMFX_CONTROL_MASK | NIMFX_MOD1_MASK,
+                           NIMFX_KEY_J, "<Control> <Mod1> j"));
+
+  /* Invalid shortcut strings must be ignored and never match keyval 0. */
+  const gchar *invalid[] = { "", "<Control> NotAValidKey", NULL };
+  g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*NotAValidKey*");
+  NimfxKey   **parsed    = nimfx_key_newv (invalid);
+  g_test_assert_expected_messages ();
+  NimfxEvent   nosym     = { .key = { NIMFX_EVENT_KEY_PRESS, 0, 0, 0 } };
+  NimfxEvent   ctrl_zero = { .key = { NIMFX_EVENT_KEY_PRESS, NIMFX_CONTROL_MASK, 0, 0 } };
+
+  g_assert_null (parsed[0]);
+  g_assert_false (nimfx_event_matches (&nosym, (const NimfxKey **) parsed));
+  g_assert_false (nimfx_event_matches (&ctrl_zero, (const NimfxKey **) parsed));
+  nimfx_key_freev (parsed);
+}
+
+static void
+test_qwerty_keycodes (void)
+{
+  const struct { guint16 code; guint state; guint expected; } cases[] = {
+    { 10, 0,                '1'  },
+    { 10, NIMFX_SHIFT_MASK, '!'  },
+    { 19, 0,                '0'  },
+    { 19, NIMFX_SHIFT_MASK, ')'  },
+    { 49, 0,                '`'  },
+    { 49, NIMFX_SHIFT_MASK, '~'  },
+    { 51, 0,                '\\' },
+    { 51, NIMFX_SHIFT_MASK, '|'  },
+  };
+
+  for (guint i = 0; i < G_N_ELEMENTS (cases); i++)
+  {
+    NimfxEvent event = { .key = { NIMFX_EVENT_KEY_PRESS, cases[i].state, 0, cases[i].code } };
+
+    g_assert_cmpuint (nimfx_event_keycode_to_qwerty_keyval (&event), ==, cases[i].expected);
+  }
 }
 
 /* The user records the shortcut in one toolkit and uses it in all. */
@@ -105,6 +148,7 @@ main (int argc, char **argv)
 {
   g_test_init (&argc, &argv, NULL);
   g_test_add_func ("/keys/matches", test_matches);
+  g_test_add_func ("/keys/qwerty-keycodes", test_qwerty_keycodes);
   g_test_add_func ("/keys/super-key", test_super_key);
   g_test_add_func ("/keys/text", test_text);
   return g_test_run ();

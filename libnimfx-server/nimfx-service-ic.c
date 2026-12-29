@@ -25,6 +25,8 @@
 #include "nimfx-server-private.h"
 #include "nimfx-service-ic-private.h"
 
+G_DEFINE_AUTOPTR_CLEANUP_FUNC (NimfxEngine, g_object_unref)
+
 /**
  * SECTION:nimfx-service-ic
  * @title: NimfxServiceIC
@@ -40,6 +42,8 @@ typedef struct
   guint64            id;
   gint64             shift_time;
   NimfxEvent         event;
+  gchar             *surrounding_text;
+  gint               surrounding_cursor;
   NimfxEventCallback callback;
   gpointer           user_data;
 } QueuedEvent;
@@ -60,6 +64,9 @@ struct _NimfxServiceICPrivate
   NimfxRectangle  cursor_area;
   gchar          *surrounding_text;
   gint            surrounding_cursor;
+  gboolean        has_active_surrounding;
+  const gchar    *active_surrounding_text; /* Owned by head of events while active */
+  gint            active_surrounding_cursor;
   /* Keys that nobody has answered yet. If is_pending, the engine works on the
    * first one. */
   GQueue          events;
@@ -67,6 +74,7 @@ struct _NimfxServiceICPrivate
   guint64         last_event_id;
   guint           popup_source;
   gboolean        popup_shown;
+  gboolean        disposed;
 };
 
 G_DEFINE_ABSTRACT_TYPE_WITH_PRIVATE (NimfxServiceIC, nimfx_service_ic, G_TYPE_OBJECT);
@@ -130,7 +138,7 @@ on_update_popup (gpointer user_data)
 static void
 queue_popup_update (NimfxServiceIC *ic)
 {
-  if (ic->priv->popup_source == 0)
+  if (!ic->priv->disposed && ic->priv->popup_source == 0)
     ic->priv->popup_source = g_idle_add_full (G_PRIORITY_HIGH_IDLE, on_update_popup, ic, NULL);
 }
 
@@ -170,8 +178,12 @@ nimfx_service_ic_engine_status_changed (NimfxServiceIC *ic,
 static void
 update_preedit (NimfxServiceIC *ic)
 {
-  NimfxServiceICClass *class  = NIMFX_SERVICE_IC_GET_CLASS (ic);
-  NimfxEngine         *engine = ic->priv->engine;
+  g_autoptr(GObject)     retained = g_object_ref (G_OBJECT (ic));
+  g_autoptr(NimfxEngine) engine   = ic->priv->engine ? g_object_ref (ic->priv->engine) : NULL;
+  NimfxServiceICClass   *class    = NIMFX_SERVICE_IC_GET_CLASS (ic);
+
+  if (ic->priv->disposed)
+    return;
 
   if (engine && ic->priv->use_preedit && *engine->priv->preedit_string)
   {
@@ -182,7 +194,7 @@ update_preedit (NimfxServiceIC *ic)
         class->emit_preedit_start (ic);
     }
 
-    if (class->emit_preedit_changed)
+    if (ic->priv->engine == engine && ic->priv->use_preedit && class->emit_preedit_changed)
       class->emit_preedit_changed (ic, engine->priv->preedit_string,
                                    engine->priv->preedit_attrs,
                                    engine->priv->preedit_cursor_pos);
@@ -248,8 +260,12 @@ finish_first_event (NimfxServiceIC *ic,
 {
   QueuedEvent *queued = g_queue_pop_head (&ic->priv->events);
 
-  ic->priv->is_pending = FALSE;
+  ic->priv->is_pending                = FALSE;
+  ic->priv->has_active_surrounding    = FALSE;
+  ic->priv->active_surrounding_text   = NULL;
+  ic->priv->active_surrounding_cursor = 0;
   queued->callback (ic, handled, queued->user_data);
+  g_free (queued->surrounding_text);
   g_free (queued);
 }
 
@@ -375,19 +391,31 @@ select_engine (NimfxServiceIC *ic,
 
   if (engine != ic->priv->engine)
   {
+    g_autoptr(NimfxEngine) target = g_object_ref (engine);
+
     if (ic->priv->engine)
     {
       /* A shortcut already has its place in the queue. Keep the keys after it. */
       if (from_tray)
         cancel_events (ic);
-      nimfx_engine_reset (ic->priv->engine);
-      g_free (ic->priv->previous_engine_id);
-      ic->priv->previous_engine_id = g_strdup (nimfx_engine_get_id (ic->priv->engine));
+      if (ic->priv->engine)
+      {
+        g_autofree gchar *previous_id = g_strdup (nimfx_engine_get_id (ic->priv->engine));
+
+        nimfx_engine_reset (ic->priv->engine);
+        g_free (ic->priv->previous_engine_id);
+        ic->priv->previous_engine_id = g_steal_pointer (&previous_id);
+      }
     }
 
-    ic->priv->engine = engine;
+    /* A callback during reset or cancel_events can dispose this context. */
+    if (ic->priv->server == NULL || !g_ptr_array_find (ic->priv->engines, target, NULL))
+      return;
+
+    ic->priv->engine = target;
     update_preedit (ic);
-    nimfx_server_remember_engine (ic->priv->server, nimfx_engine_get_id (engine));
+    if (ic->priv->server)
+      nimfx_server_remember_engine (ic->priv->server, nimfx_engine_get_id (target));
   }
 
   announce_engine (ic);
@@ -436,15 +464,19 @@ nimfx_service_ic_remove_engine (NimfxServiceIC *ic,
     if (g_strcmp0 (nimfx_engine_get_id (engine), engine_id) != 0)
       continue;
 
+    g_autoptr(NimfxEngine) removed = g_object_ref (engine);
+
     if (engine == ic->priv->engine)
     {
       nimfx_service_ic_reset (ic);
+      if (ic->priv->server == NULL)
+        return;
       ic->priv->engine = find_engine (ic, nimfx_server_get_default_engine (ic->priv->server));
       update_preedit (ic);
       announce_engine (ic);
     }
 
-    g_ptr_array_remove (ic->priv->engines, engine);
+    g_ptr_array_remove (ic->priv->engines, removed);
     break;
   }
 }
@@ -476,8 +508,12 @@ filter_shortcut (NimfxServiceIC   *ic,
   if (event->key.type == NIMFX_EVENT_KEY_REPEAT)
     return code != 0 && code == ic->priv->held_shortcut;
 
-  if (code == ic->priv->held_shortcut)
+  if (code != 0 && code == ic->priv->held_shortcut)
+  {
     ic->priv->held_shortcut = 0;
+    if (event->key.type == NIMFX_EVENT_KEY_RELEASE)
+      return TRUE;
+  }
 
   /* Only the press tells us whether the other Shift was already down. */
   NimfxEvent shortcut = *event;
@@ -560,6 +596,10 @@ process_events (NimfxServiceIC *ic)
     NimfxEvent       event = queued->event;
     NimfxEventResult result;
 
+    ic->priv->has_active_surrounding    = TRUE;
+    ic->priv->active_surrounding_text   = queued->surrounding_text;
+    ic->priv->active_surrounding_cursor = queued->surrounding_cursor;
+
     /* The engine can also finish the event before this returns. */
     ic->priv->is_pending = TRUE;
     result = process_event (ic, &event, queued->shift_time);
@@ -621,6 +661,10 @@ nimfx_service_ic_filter_event (NimfxServiceIC     *ic,
   if (is_shift (event->key.keyval))
     queued->shift_time = g_get_monotonic_time ();
   queued->event     = *event;
+  /* Always snapshot surrounding text per event so later updates neither clobber
+   * an in-flight event nor get rolled back when a queued event runs. */
+  queued->surrounding_text   = g_strdup (ic->priv->surrounding_text);
+  queued->surrounding_cursor = ic->priv->surrounding_cursor;
   queued->callback  = callback;
   queued->user_data = user_data;
   g_queue_push_tail (&ic->priv->events, queued);
@@ -667,24 +711,35 @@ nimfx_service_ic_set_surrounding (NimfxServiceIC *ic,
   g_return_if_fail (NIMFX_IS_SERVICE_IC (ic));
   g_return_if_fail (len >= -1);
 
-  g_clear_pointer (&ic->priv->surrounding_text, g_free);
+  gchar *copy   = NULL;
+  gint   cursor = 0;
 
-  if (text == NULL || !g_utf8_validate (text, len, NULL))
-    return;
+  if (text != NULL && g_utf8_validate (text, len, NULL))
+  {
+    copy   = len < 0 ? g_strdup (text) : g_strndup (text, len);
+    cursor = CLAMP (cursor_index, 0, g_utf8_strlen (copy, -1));
+  }
 
-  ic->priv->surrounding_text   = len < 0 ? g_strdup (text) : g_strndup (text, len);
-  ic->priv->surrounding_cursor =
-    CLAMP (cursor_index, 0, g_utf8_strlen (ic->priv->surrounding_text, -1));
+  g_free (ic->priv->surrounding_text);
+  ic->priv->surrounding_text   = copy;
+  ic->priv->surrounding_cursor = cursor;
 }
 
 const gchar *
 nimfx_service_ic_get_surrounding (NimfxServiceIC *ic,
                                   gint           *cursor_index)
 {
-  if (ic->priv->surrounding_text)
-    *cursor_index = ic->priv->surrounding_cursor;
+  const gchar *text   = ic->priv->has_active_surrounding
+                          ? ic->priv->active_surrounding_text
+                          : ic->priv->surrounding_text;
+  gint         cursor = ic->priv->has_active_surrounding
+                          ? ic->priv->active_surrounding_cursor
+                          : ic->priv->surrounding_cursor;
 
-  return ic->priv->surrounding_text;
+  if (text)
+    *cursor_index = cursor;
+
+  return text;
 }
 
 /**
@@ -889,6 +944,8 @@ nimfx_service_ic_select_candidate (NimfxServiceIC *ic,
 
   g_return_if_fail (NIMFX_IS_SERVICE_IC (ic));
 
+  g_autoptr(GObject) retained = g_object_ref (G_OBJECT (ic));
+
   if (ic->priv->engine)
     nimfx_engine_select_candidate (ic->priv->engine, index);
 }
@@ -907,6 +964,8 @@ nimfx_service_ic_go_to_page (NimfxServiceIC *ic,
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   g_return_if_fail (NIMFX_IS_SERVICE_IC (ic));
+
+  g_autoptr(GObject) retained = g_object_ref (G_OBJECT (ic));
 
   if (ic->priv->engine)
     nimfx_engine_go_to_page (ic->priv->engine, page);
@@ -963,9 +1022,11 @@ nimfx_service_ic_dispose (GObject *object)
 
   NimfxServiceIC *ic = NIMFX_SERVICE_IC (object);
 
+  ic->priv->disposed = TRUE;
   cancel_events (ic);
   hide_popup (ic);
   g_clear_handle_id (&ic->priv->popup_source, g_source_remove);
+  ic->priv->preedit_started = FALSE;
 
   if (ic->priv->server)
   {

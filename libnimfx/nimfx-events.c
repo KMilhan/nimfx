@@ -46,7 +46,17 @@ nimfx_event_keycode_to_qwerty_keyval (const NimfxEvent *event)
 
   switch (event->key.hardware_keycode)
   {
-    /* 20(-) ~ 21(=) */
+    /* 10(1) ~ 19(0), 20(-) ~ 21(=) */
+    case 10: keyval = is_shift ? '!' : '1';  break;
+    case 11: keyval = is_shift ? '@' : '2';  break;
+    case 12: keyval = is_shift ? '#' : '3';  break;
+    case 13: keyval = is_shift ? '$' : '4';  break;
+    case 14: keyval = is_shift ? '%' : '5';  break;
+    case 15: keyval = is_shift ? '^' : '6';  break;
+    case 16: keyval = is_shift ? '&' : '7';  break;
+    case 17: keyval = is_shift ? '*' : '8';  break;
+    case 18: keyval = is_shift ? '(' : '9';  break;
+    case 19: keyval = is_shift ? ')' : '0';  break;
     case 20: keyval = is_shift ? '_' : '-';  break;
     case 21: keyval = is_shift ? '+' : '=';  break;
     /* 24(q) ~ 35(]) */
@@ -62,7 +72,7 @@ nimfx_event_keycode_to_qwerty_keyval (const NimfxEvent *event)
     case 33: keyval = is_shift ? 'P' : 'p';  break;
     case 34: keyval = is_shift ? '{' : '[';  break;
     case 35: keyval = is_shift ? '}' : ']';  break;
-    /* 38(a) ~ 48(') */
+    /* 38(a) ~ 48('), 49(`), 51(\) */
     case 38: keyval = is_shift ? 'A' : 'a';  break;
     case 39: keyval = is_shift ? 'S' : 's';  break;
     case 40: keyval = is_shift ? 'D' : 'd';  break;
@@ -74,6 +84,8 @@ nimfx_event_keycode_to_qwerty_keyval (const NimfxEvent *event)
     case 46: keyval = is_shift ? 'L' : 'l';  break;
     case 47: keyval = is_shift ? ':' : ';';  break;
     case 48: keyval = is_shift ? '"' : '\''; break;
+    case 49: keyval = is_shift ? '~' : '`';  break;
+    case 51: keyval = is_shift ? '|' : '\\'; break;
     /* 52(z) ~ 61(?) */
     case 52: keyval = is_shift ? 'Z' : 'z';  break;
     case 53: keyval = is_shift ? 'X' : 'x';  break;
@@ -106,11 +118,25 @@ nimfx_event_matches (const NimfxEvent *event,
 {
   g_debug (G_STRLOC ": %s: event->key.state: %d", G_STRFUNC, event->key.state);
 
+  if (event->key.keyval == 0 || keys == NULL)
+    return FALSE;
+
   guint modifiers = nimfx_shortcut_modifiers (event->key.state);
+  guint keyval    = event->key.keyval;
+  guint alt_keyval = 0;
+
+  /* Caps Lock inverts the case of ASCII letters delivered by X11/GTK/Wayland. */
+  if ((event->key.state & NIMFX_LOCK_MASK) &&
+      ((keyval >= 'A' && keyval <= 'Z') || (keyval >= 'a' && keyval <= 'z')))
+    alt_keyval = keyval ^ 0x20;
 
   for (gint i = 0; keys[i] != NULL; i++)
   {
-    if (event->key.keyval == keys[i]->keyval &&
+    if (keys[i]->keyval == 0)
+      continue;
+
+    if ((keyval == keys[i]->keyval ||
+         (alt_keyval != 0 && alt_keyval == keys[i]->keyval)) &&
         modifiers == nimfx_shortcut_modifiers (keys[i]->state))
       return TRUE;
   }

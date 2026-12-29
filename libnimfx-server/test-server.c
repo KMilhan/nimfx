@@ -1004,6 +1004,134 @@ test_negative_length (Fixture *f,
 }
 
 static void
+record_event_handled (G_GNUC_UNUSED NimfxServiceIC *ic,
+                      gboolean                      handled,
+                      gpointer                      user_data)
+{
+  *(gboolean *) user_data = handled;
+}
+
+static void
+test_shortcut_release_swallowed_after_modifier_up (Fixture                    *f,
+                                                   G_GNUC_UNUSED gconstpointer data)
+{
+  NimfxTestIC    *test    = new_program (SYSTEM);
+  NimfxServiceIC *ic      = NIMFX_SERVICE_IC (test);
+  NimfxEvent      ev      = { 0 };
+  gboolean        handled = FALSE;
+
+  (void) f;
+
+  /* Press Shift+Space to switch, release Shift first, then release Space.
+   * The matching Space release must be swallowed rather than leaked to the engine. */
+  ev.key.type             = NIMFX_EVENT_KEY_PRESS;
+  ev.key.state            = NIMFX_SHIFT_MASK;
+  ev.key.keyval           = NIMFX_KEY_space;
+  ev.key.hardware_keycode = 65;
+  nimfx_service_ic_filter_event (ic, &ev, record_event_handled, &handled);
+  g_assert_true (handled);
+  assert_language (test, KOREAN);
+
+  ev.key.type             = NIMFX_EVENT_KEY_RELEASE;
+  ev.key.state            = 0;
+  ev.key.keyval           = NIMFX_KEY_space;
+  ev.key.hardware_keycode = 65;
+  handled                 = FALSE;
+  nimfx_service_ic_filter_event (ic, &ev, record_event_handled, &handled);
+  g_assert_true (handled);
+
+  /* Subsequent unrelated release is not swallowed. */
+  handled = TRUE;
+  nimfx_service_ic_filter_event (ic, &ev, record_event_handled, &handled);
+  g_assert_false (handled);
+  nimfx_test_ic_free (test);
+}
+
+typedef struct
+{
+  NimfxTestIC parent_instance;
+  gboolean    disposed;
+} DisposeOnCommitIC;
+
+typedef struct
+{
+  NimfxTestICClass parent_class;
+} DisposeOnCommitICClass;
+
+static GType dispose_on_commit_ic_get_type (void);
+G_DEFINE_TYPE (DisposeOnCommitIC, dispose_on_commit_ic, nimfx_test_ic_get_type ())
+
+static void
+dispose_on_commit_emit_commit (NimfxServiceIC *ic,
+                               const gchar    *text)
+{
+  DisposeOnCommitIC *self = (DisposeOnCommitIC *) ic;
+
+  NIMFX_SERVICE_IC_CLASS (dispose_on_commit_ic_parent_class)->emit_commit (ic, text);
+  if (!self->disposed)
+  {
+    self->disposed = TRUE;
+    g_object_run_dispose (G_OBJECT (ic));
+  }
+}
+
+static void
+dispose_on_commit_ic_init (G_GNUC_UNUSED DisposeOnCommitIC *ic)
+{
+}
+
+static void
+dispose_on_commit_ic_class_init (DisposeOnCommitICClass *class)
+{
+  NIMFX_SERVICE_IC_CLASS (class)->emit_commit = dispose_on_commit_emit_commit;
+}
+
+static void
+test_dispose_during_select_engine (Fixture                    *f,
+                                   G_GNUC_UNUSED gconstpointer data)
+{
+  DisposeOnCommitIC *test = g_object_new (dispose_on_commit_ic_get_type (), NULL);
+  NimfxServiceIC    *ic   = NIMFX_SERVICE_IC (test);
+
+  nimfx_service_ic_focus_in (ic);
+  nimfx_service_ic_change_engine (ic, KOREAN, NULL);
+  nimfx_test_ic_type ((NimfxTestIC *) test, "a");
+  /* Simulate a client disconnecting and running dispose during commit flush. */
+  nimfx_server_change_engine (f->server, JAPANESE, NULL);
+  g_assert_true (test->disposed);
+  g_object_unref (test);
+}
+
+static void
+test_aliasing_setters (Fixture                    *f,
+                       G_GNUC_UNUSED gconstpointer data)
+{
+  NimfxTestIC    *test   = new_program (KOREAN);
+  NimfxServiceIC *ic     = NIMFX_SERVICE_IC (test);
+  NimfxEngine    *engine = nimfx_service_ic_get_engine (ic);
+  gint            cursor = 0;
+
+  (void) f;
+
+  nimfx_service_ic_set_surrounding (ic, "한글", -1, 2);
+  const gchar *surrounding = nimfx_engine_get_surrounding (engine, &cursor);
+  g_assert_cmpstr (surrounding, ==, "한글");
+  nimfx_service_ic_set_surrounding (ic, surrounding, -1, 1);
+  g_assert_cmpstr (nimfx_engine_get_surrounding (engine, &cursor), ==, "한글");
+  g_assert_cmpint (cursor, ==, 1);
+
+  nimfx_service_ic_set_use_preedit (ic, FALSE);
+  nimfx_engine_set_auxiliary_text (engine, "ni hao", 3);
+  const gchar *aux = nimfx_service_ic_get_popup_text (ic, &cursor);
+  g_assert_cmpstr (aux, ==, "ni hao");
+  nimfx_engine_set_auxiliary_text (engine, aux, 6);
+  g_assert_cmpstr (nimfx_service_ic_get_popup_text (ic, &cursor), ==, "ni hao");
+  g_assert_cmpint (cursor, ==, 6);
+
+  nimfx_test_ic_free (test);
+}
+
+static void
 test_module_load_failure_clears_library (void)
 {
   NimfxModule *module = nimfx_module_new ("/nonexistent/libnimfx-missing.so");
@@ -1077,6 +1205,9 @@ main (int argc, char **argv)
   ADD ("/server/end-keeps-text", test_end_keeps_text);
   ADD ("/server/surrounding-text", test_surrounding_text);
   ADD ("/server/surrounding-rejects-negative-length", test_negative_length);
+  ADD ("/server/shortcut-release-swallowed", test_shortcut_release_swallowed_after_modifier_up);
+  ADD ("/server/dispose-during-select-engine", test_dispose_during_select_engine);
+  ADD ("/server/aliasing-setters", test_aliasing_setters);
 #undef ADD
   g_test_add_func ("/module/load-failure-clears-library",
                    test_module_load_failure_clears_library);

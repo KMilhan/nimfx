@@ -78,6 +78,12 @@ nimfx_key_new_from_nicks (const gchar **nicks)
   g_type_class_unref (flags_class);
   g_type_class_unref (enum_class);
 
+  if (key->keyval == 0)
+  {
+    g_free (key);
+    return NULL;
+  }
+
   return key;
 }
 
@@ -94,17 +100,23 @@ NimfxKey **
 nimfx_key_newv (const gchar **keys)
 {
   NimfxKey **nimfx_keys = g_malloc0_n (1, sizeof (NimfxKey *));
+  gsize      count      = 0;
 
-  gint i;
-  for (i = 0; keys[i] != NULL; i++)
+  if (keys == NULL)
+    return nimfx_keys;
+
+  for (gint i = 0; keys[i] != NULL; i++)
   {
     gchar **nicks = g_strsplit (keys[i], " ", -1);
     NimfxKey *key = nimfx_key_new_from_nicks ((const gchar **) nicks);
     g_strfreev (nicks);
 
-    nimfx_keys = g_realloc_n (nimfx_keys, i + 2, sizeof (NimfxKey *));
-    nimfx_keys[i] = key;
-    nimfx_keys[i + 1] = NULL;
+    if (key == NULL)
+      continue;
+
+    nimfx_keys = g_realloc_n (nimfx_keys, count + 2, sizeof (NimfxKey *));
+    nimfx_keys[count++] = key;
+    nimfx_keys[count]   = NULL;
   }
 
   return nimfx_keys;

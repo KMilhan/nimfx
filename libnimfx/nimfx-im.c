@@ -19,6 +19,10 @@
  * along with this program;  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include "nimfx-profile-private.h"
 #include "nimfx-im.h"
 #include "nimfx-protocol-private.h"
@@ -115,6 +119,7 @@ struct _NimfxIMPrivate
   NimfxPreeditAttr **preedit_attrs;
   gint               cursor_pos;
   gint               committing;
+  GThread           *committing_thread;
   /* Sent to each new server context. */
   gboolean           focused;
   gboolean           use_preedit;
@@ -248,9 +253,13 @@ change_preedit (NimfxIM *im, gchar *text, NimfxPreeditAttr **attrs, gint cursor_
 static void
 commit (NimfxIM *im, const gchar *text)
 {
+  GThread *previous = g_atomic_pointer_get (&im->priv->committing_thread);
+
+  g_atomic_pointer_set (&im->priv->committing_thread, g_thread_self ());
   g_atomic_int_inc (&im->priv->committing);
   EMIT_PROFILED (NIMFX_ACTION_COMMIT, im, im_signals[COMMIT], 0, text);
   g_atomic_int_add (&im->priv->committing, -1);
+  g_atomic_pointer_set (&im->priv->committing_thread, previous);
 }
 
 /* Queue both signals before changing the preedit. A handler of either signal
@@ -520,13 +529,49 @@ same_socket (const struct stat *info)
          info->st_ctim.tv_nsec == connection.socket_info.st_ctim.tv_nsec;
 }
 
-/* This program and the server come from different versions of Nimfx. */
-static void
-refuse_server (void)
+/* Only spawn the daemon when the runtime directory belongs to our own user,
+ * so a GUI program run under sudo never starts a root daemon in the desktop
+ * user's runtime directory. */
+static gboolean
+is_own_runtime_dir (void)
 {
   struct stat info;
 
-  connection.refused = stat (connection.path, &info) == 0 && same_socket (&info);
+  return stat (g_get_user_runtime_dir (), &info) == 0 && info.st_uid == geteuid ();
+}
+
+/* Returns TRUE if the socket path still has a listening server. Used to tell a
+ * live pre-greeting server apart from a crashed server's stale socket file. */
+static gboolean
+socket_is_listening (const gchar *path)
+{
+  struct sockaddr_un address = { .sun_family = AF_UNIX };
+
+  if (path == NULL ||
+      g_strlcpy (address.sun_path, path, sizeof address.sun_path) >= sizeof address.sun_path)
+    return FALSE;
+
+  gint fd = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+
+  if (fd < 0)
+    return FALSE;
+
+  gboolean alive = connect (fd, (struct sockaddr *) &address, sizeof address) == 0 ||
+                   errno == EAGAIN || errno == EINPROGRESS;
+
+  close (fd);
+
+  return alive;
+}
+
+/* This program and the server come from different versions of Nimfx. */
+static void
+refuse_server (gboolean explicit_mismatch)
+{
+  struct stat info;
+  gboolean    same = connection.path && stat (connection.path, &info) == 0 && same_socket (&info);
+
+  connection.refused = same && (explicit_mismatch || socket_is_listening (connection.path));
   disconnect_from_server ();
 
   if (connection.refused)
@@ -542,7 +587,7 @@ handle_hello_reply (NimfxReader *body)
   if (body->failed ||
       version < NIMFX_PROTOCOL_MIN_VERSION || version > NIMFX_PROTOCOL_MAX_VERSION)
   {
-    refuse_server ();
+    refuse_server (TRUE);
     return;
   }
 
@@ -598,7 +643,7 @@ handle_incoming (Request *request)
   /* A server from before the greeting does not know our first message and closes
    * the connection. */
   if (connection.state == GREETING)
-    refuse_server ();
+    refuse_server (FALSE);
   else
     disconnect_from_server ();
 }
@@ -665,6 +710,19 @@ connect_to_server (void)
     /* EAGAIN means that a server is there, but takes no more connections. */
     return error == EAGAIN;
   }
+
+#ifdef SO_PEERCRED
+  struct ucred cred;
+  socklen_t    cred_len = sizeof cred;
+
+  if (getsockopt (fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) != 0 ||
+      cred_len != sizeof cred || cred.uid != info.st_uid)
+  {
+    g_debug ("%s peer credentials rejected", connection.path);
+    close (fd);
+    return TRUE;
+  }
+#endif
 
   GByteArray *hello = nimfx_message_new (NIMFX_MESSAGE_HELLO, 0, NIMFX_PROTOCOL_MAGIC);
 
@@ -1064,7 +1122,8 @@ nimfx_im_reset (NimfxIM *im)
 
   /* Many programs reset the input method each time they get a text. By then the
    * next syllable has already begun, and it must stay in the preedit. */
-  if (g_atomic_int_get (&im->priv->committing) > 0)
+  if (g_atomic_int_get (&im->priv->committing) > 0 &&
+      g_atomic_pointer_get (&im->priv->committing_thread) == g_thread_self ())
     return;
 
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (im));
@@ -1233,7 +1292,7 @@ nimfx_im_init (NimfxIM *im)
 
   if (connection.state == READY)
     create_context (im);
-  else if (!connect_to_server ())
+  else if (!connect_to_server () && is_own_runtime_dir ())
     spawn_server ();
 
   g_mutex_unlock (&connection.mutex);

@@ -53,7 +53,8 @@ nimfx_engine_filter_event (NimfxEngine      *engine,
   NIMFX_PROFILE_SCOPE (NIMFX_PROFILE_ENGINE_FILTER, event->key.type);
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxEngineClass *class = NIMFX_ENGINE_GET_CLASS (engine);
+  g_autoptr(GObject) retained = g_object_ref (G_OBJECT (engine));
+  NimfxEngineClass  *class    = NIMFX_ENGINE_GET_CLASS (engine);
 
   return class->filter_event ? class->filter_event (engine, event) : NIMFX_EVENT_NOT_HANDLED;
 }
@@ -72,7 +73,8 @@ nimfx_engine_reset (NimfxEngine *engine)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxEngineClass *class = NIMFX_ENGINE_GET_CLASS (engine);
+  g_autoptr(GObject) retained = g_object_ref (G_OBJECT (engine));
+  NimfxEngineClass  *class    = NIMFX_ENGINE_GET_CLASS (engine);
 
   if (class->reset)
     class->reset (engine);
@@ -84,7 +86,8 @@ nimfx_engine_set_method (NimfxEngine *engine,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxEngineClass *class = NIMFX_ENGINE_GET_CLASS (engine);
+  g_autoptr(GObject) retained = g_object_ref (G_OBJECT (engine));
+  NimfxEngineClass  *class    = NIMFX_ENGINE_GET_CLASS (engine);
 
   if (class->set_method)
     class->set_method (engine, method_id);
@@ -96,7 +99,8 @@ nimfx_engine_select_candidate (NimfxEngine *engine,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxEngineClass *class = NIMFX_ENGINE_GET_CLASS (engine);
+  g_autoptr(GObject) retained = g_object_ref (G_OBJECT (engine));
+  NimfxEngineClass  *class    = NIMFX_ENGINE_GET_CLASS (engine);
 
   if (class->select_candidate)
     class->select_candidate (engine, index);
@@ -108,7 +112,8 @@ nimfx_engine_go_to_page (NimfxEngine *engine,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxEngineClass *class = NIMFX_ENGINE_GET_CLASS (engine);
+  g_autoptr(GObject) retained = g_object_ref (G_OBJECT (engine));
+  NimfxEngineClass  *class    = NIMFX_ENGINE_GET_CLASS (engine);
 
   if (class->go_to_page)
     class->go_to_page (engine, page);
@@ -256,8 +261,10 @@ nimfx_engine_set_auxiliary_text (NimfxEngine *engine,
       engine->priv->auxiliary_cursor_pos == cursor_pos)
     return;
 
+  gchar *copy = g_strdup (text);
+
   g_free (engine->priv->auxiliary_text);
-  engine->priv->auxiliary_text       = g_strdup (text);
+  engine->priv->auxiliary_text       = copy;
   engine->priv->auxiliary_cursor_pos = cursor_pos;
 
   if (engine->priv->ic)

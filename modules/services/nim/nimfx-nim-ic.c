@@ -28,20 +28,22 @@ send_reply (NimfxNimIC *nic,
             GByteArray *reply,
             guint32     status)
 {
-  if (reply == NULL)
+  if (reply == NULL || !g_queue_remove (&nic->replies, reply))
     return;
 
   memcpy (reply->data + sizeof (NimfxHeader), &status, sizeof status);
-  g_queue_remove (&nic->replies, reply);
-  nimfx_connection_send (nic->connection, reply);
+  if (nic->connection)
+    nimfx_connection_send (nic->connection, reply);
+  else
+    g_byte_array_unref (reply);
 }
 
-/* An action belongs to the oldest request without an answer, which is the key that
- * the engine works on. If there is none, the program gets the action as an event. */
+/* An action belongs to the active synchronous request, or else the oldest
+ * unanswered request (the key the engine works on). Otherwise it goes as an event. */
 static GByteArray *
 begin_message (NimfxNimIC *nic)
 {
-  GByteArray *reply = g_queue_peek_head (&nic->replies);
+  GByteArray *reply = nic->active_reply ? nic->active_reply : g_queue_peek_head (&nic->replies);
 
   return reply ? reply : nimfx_message_new (NIMFX_MESSAGE_EVENT, nic->icid, 0);
 }
@@ -50,8 +52,13 @@ static void
 end_message (NimfxNimIC *nic,
              GByteArray *message)
 {
-  if (g_queue_is_empty (&nic->replies))
-    nimfx_connection_send (nic->connection, message);
+  if (nic->active_reply == NULL && g_queue_is_empty (&nic->replies))
+  {
+    if (nic->connection)
+      nimfx_connection_send (nic->connection, message);
+    else
+      g_byte_array_unref (message);
+  }
 }
 
 static void
@@ -195,11 +202,13 @@ nimfx_nim_ic_handle_message (NimfxNimIC   *nic,
 {
   g_debug (G_STRLOC ": %s: %d", G_STRFUNC, message->type);
 
-  NimfxServiceIC *ic     = NIMFX_SERVICE_IC (nic);
-  NimfxReader    *body   = &message->body;
-  GByteArray     *reply  = begin_reply (nic, message->serial);
-  NimfxStatus     status = NIMFX_STATUS_HANDLED;
-  gboolean        value;
+  g_autoptr(GObject)    retained  = g_object_ref (G_OBJECT (nic));
+  NimfxServiceIC       *ic        = NIMFX_SERVICE_IC (nic);
+  NimfxReader          *body      = &message->body;
+  GByteArray           *reply     = begin_reply (nic, message->serial);
+  g_autoptr(GByteArray) reply_ref = reply ? g_byte_array_ref (reply) : NULL;
+  NimfxStatus           status    = NIMFX_STATUS_HANDLED;
+  gboolean              value;
 
   switch (message->type)
   {
@@ -230,7 +239,11 @@ nimfx_nim_ic_handle_message (NimfxNimIC   *nic,
     case NIMFX_MESSAGE_SET_USE_PREEDIT:
       value = nimfx_get_uint32 (body) != 0;
       if (!body->failed)
+      {
+        nic->active_reply = reply;
         nimfx_service_ic_set_use_preedit (ic, value);
+        nic->active_reply = NULL;
+      }
       break;
     case NIMFX_MESSAGE_SET_PASSWORD_MODE:
       value = nimfx_get_uint32 (body) != 0;
@@ -266,6 +279,18 @@ nimfx_nim_ic_new (guint16          icid,
 }
 
 static void
+nimfx_nim_ic_dispose (GObject *object)
+{
+  NimfxNimIC *nic = NIMFX_NIM_IC (object);
+
+  G_OBJECT_CLASS (nimfx_nim_ic_parent_class)->dispose (object);
+
+  nic->active_reply = NULL;
+  nic->connection   = NULL;
+  g_queue_clear_full (&nic->replies, (GDestroyNotify) g_byte_array_unref);
+}
+
+static void
 nimfx_nim_ic_init (NimfxNimIC *nic)
 {
   g_queue_init (&nic->replies);
@@ -276,8 +301,12 @@ nimfx_nim_ic_class_init (NimfxNimICClass *class)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  NimfxServiceICClass *ic_class = NIMFX_SERVICE_IC_CLASS (class);
+  GObjectClass        *object_class = G_OBJECT_CLASS (class);
+  NimfxServiceICClass *ic_class     = NIMFX_SERVICE_IC_CLASS (class);
 
+  object_class->dispose = nimfx_nim_ic_dispose;
+
+  ic_class->has_device_pixels       = TRUE;
   ic_class->emit_commit             = nimfx_nim_ic_emit_commit;
   ic_class->emit_preedit_start      = nimfx_nim_ic_emit_preedit_start;
   ic_class->emit_preedit_changed    = nimfx_nim_ic_emit_preedit_changed;
