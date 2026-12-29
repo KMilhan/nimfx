@@ -5,7 +5,9 @@
 typedef struct
 {
   IBusEngine parent;
-  NimfxIM *im;
+  NimfxIM   *im;
+  gboolean   suppress_output;
+  gboolean   preedit_visible;
 } NimfxIBusEngine;
 
 typedef IBusEngineClass NimfxIBusEngineClass;
@@ -16,21 +18,36 @@ static void
 commit (NimfxIM *im, const gchar *text, IBusEngine *engine)
 {
   (void) im;
+  NimfxIBusEngine *self = (NimfxIBusEngine *) engine;
+
+  if (self->suppress_output)
+    return;
+  self->preedit_visible = FALSE;
   ibus_engine_commit_text (engine, ibus_text_new_from_string (text));
 }
 
 static void
 preedit_changed (NimfxIM *im, IBusEngine *engine)
 {
+  NimfxIBusEngine *self = (NimfxIBusEngine *) engine;
+
+  if (self->suppress_output)
+    return;
+
   g_autofree gchar *text = NULL;
   NimfxPreeditAttr **attrs = NULL;
   gint cursor = 0;
   guint cursor_pos = 0;
   nimfx_im_get_preedit_string (im, &text, &attrs, &cursor);
+  gboolean visible = text != NULL && *text != '\0';
   IBusText *preedit = nimfx_ibus_build_preedit_text (text, attrs, cursor,
                                                      &cursor_pos);
-  ibus_engine_update_preedit_text (engine, preedit, cursor_pos,
-                                   text != NULL && *text != '\0');
+  /* Ask IBus to commit visible preedit on focus loss so focus_out does not
+   * emit a late async CommitText into the next focused window. */
+  self->preedit_visible = visible && (engine->client_capabilities & IBUS_CAP_PREEDIT_TEXT) != 0;
+  ibus_engine_update_preedit_text_with_mode (engine, preedit, cursor_pos,
+                                             visible,
+                                             IBUS_ENGINE_PREEDIT_COMMIT);
   nimfx_preedit_attr_freev (attrs);
 }
 
@@ -38,6 +55,11 @@ static void
 preedit_end (NimfxIM *im, IBusEngine *engine)
 {
   (void) im;
+  NimfxIBusEngine *self = (NimfxIBusEngine *) engine;
+
+  if (self->suppress_output)
+    return;
+  self->preedit_visible = FALSE;
   ibus_engine_hide_preedit_text (engine);
 }
 
@@ -63,7 +85,7 @@ static gboolean
 delete_surrounding (NimfxIM *im, gint offset, gint count, IBusEngine *engine)
 {
   (void) im;
-  if (!(engine->client_capabilities & IBUS_CAP_SURROUNDING_TEXT) || count < 0)
+  if (!(engine->client_capabilities & IBUS_CAP_SURROUNDING_TEXT) || count <= 0)
     return FALSE;
 
   ibus_engine_delete_surrounding_text (engine, offset, count);
@@ -77,9 +99,9 @@ process_key_event (IBusEngine *engine, guint keyval, guint keycode, guint state)
   NimfxEvent event = {
     .key = {
       .type = (state & IBUS_RELEASE_MASK) ? NIMFX_EVENT_KEY_RELEASE : NIMFX_EVENT_KEY_PRESS,
-      .state = state & NIMFX_MODIFIER_MASK,
+      .state = state & (NIMFX_MODIFIER_MASK & ~NIMFX_RELEASE_MASK),
       .keyval = keyval,
-      .hardware_keycode = keycode + 8
+      .hardware_keycode = (keycode > 0 && keycode <= G_MAXUINT - 8) ? keycode + 8 : 0
     }
   };
   return nimfx_im_filter_event (self->im, &event);
@@ -103,13 +125,35 @@ focus_in (IBusEngine *engine)
 static void
 focus_out (IBusEngine *engine)
 {
-  nimfx_im_focus_out (((NimfxIBusEngine *) engine)->im);
+  NimfxIBusEngine *self = (NimfxIBusEngine *) engine;
+
+  /* When client preedit is visible, IBus commits it via IBUS_ENGINE_PREEDIT_COMMIT
+   * on focus loss; suppress the duplicate late async commit from nimfx_im_focus_out().
+   * In popup mode (no IBUS_CAP_PREEDIT_TEXT), IBus holds no preedit buffer, so let
+   * the flushed commit pass through. */
+  self->suppress_output = self->preedit_visible;
+  self->preedit_visible = FALSE;
+  nimfx_im_focus_out (self->im);
+  self->suppress_output = FALSE;
+}
+
+static void
+disable (IBusEngine *engine)
+{
+  NimfxIBusEngine *self = (NimfxIBusEngine *) engine;
+
+  /* IBUS_ENGINE_PREEDIT_COMMIT applies to focus loss, not engine disable. */
+  self->preedit_visible = FALSE;
+  nimfx_im_focus_out (self->im);
 }
 
 static void
 reset (IBusEngine *engine)
 {
-  nimfx_im_reset (((NimfxIBusEngine *) engine)->im);
+  NimfxIBusEngine *self = (NimfxIBusEngine *) engine;
+
+  self->preedit_visible = FALSE;
+  nimfx_im_reset (self->im);
 }
 
 /* Mutter sends global stage coordinates, which Nimfx windows use as root
@@ -126,8 +170,12 @@ set_cursor_location (IBusEngine *engine, gint x, gint y, gint w, gint h)
 static void
 set_capabilities (IBusEngine *engine, guint caps)
 {
-  nimfx_im_set_use_preedit (((NimfxIBusEngine *) engine)->im,
-                            (caps & IBUS_CAP_PREEDIT_TEXT) != 0);
+  NimfxIBusEngine *self        = (NimfxIBusEngine *) engine;
+  gboolean         use_preedit = (caps & IBUS_CAP_PREEDIT_TEXT) != 0;
+
+  if (!use_preedit)
+    self->preedit_visible = FALSE;
+  nimfx_im_set_use_preedit (self->im, use_preedit);
 }
 
 static void
@@ -157,6 +205,7 @@ nimfx_ibus_engine_class_init (NimfxIBusEngineClass *klass)
   G_OBJECT_CLASS (klass)->dispose = dispose;
   klass->process_key_event = process_key_event;
   klass->enable = request_surrounding_text;
+  klass->disable = disable;
   klass->focus_in = focus_in;
   klass->focus_out = focus_out;
   klass->reset = reset;
@@ -195,12 +244,18 @@ main (void)
   if (!ibus_bus_is_connected (bus))
     return 1;
 
-  g_autoptr(IBusFactory) factory = ibus_factory_new (ibus_bus_get_connection (bus));
+  g_signal_connect (bus, "disconnected", G_CALLBACK (bus_disconnected), NULL);
+
+  g_autoptr(IBusFactory) factory =
+    g_object_ref_sink (ibus_factory_new (ibus_bus_get_connection (bus)));
   ibus_factory_add_engine (factory, "nimfx", nimfx_ibus_engine_get_type ());
   if (ibus_bus_request_name (bus, "org.freedesktop.IBus.Nimfx", 0) != 1)
+  {
+    ibus_object_destroy (IBUS_OBJECT (factory));
     return 1;
+  }
 
-  g_signal_connect (bus, "disconnected", G_CALLBACK (bus_disconnected), NULL);
   ibus_main ();
+  ibus_object_destroy (IBUS_OBJECT (factory));
   return 0;
 }

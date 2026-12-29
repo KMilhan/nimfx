@@ -27,6 +27,7 @@
 #include <QSet>
 #include <QTextFormat>
 #include <QWindow>
+#include <QtGui/private/qhighdpiscaling_p.h>
 #include <QtGui/qpa/qplatforminputcontext.h>
 #include <QtGui/qpa/qplatforminputcontextplugin_p.h>
 #include <QtWidgets/QApplication>
@@ -37,35 +38,32 @@
 // Qt5 and Qt6 programs have separate settings.
 #define NIMFX_QT_SCHEMA_ID "org.nimfx.clients.qt" QT_STRINGIFY (QT_VERSION_MAJOR)
 
+class NimfxInputContext;
+
 class NimfxEventHandler : public QObject
 {
   Q_OBJECT
 
 public:
-  NimfxEventHandler(NimfxIM *im)
+  NimfxEventHandler (NimfxIM *im, NimfxInputContext *context);
+
+  ~NimfxEventHandler ()
+  {}
+
+  void detach ()
   {
-    m_im = im;
-  };
-
-  ~NimfxEventHandler()
-  {};
-
-protected:
-  bool eventFilter(QObject *obj, QEvent *event);
-
-private:
-  NimfxIM *m_im;
-};
-
-bool NimfxEventHandler::eventFilter(QObject *obj, QEvent *event)
-{
-  if (event->type() == QEvent::MouseButtonPress && m_im)
-  {
-    nimfx_im_reset (m_im);
+    m_im = NULL;
+    m_context = nullptr;
   }
 
-  return QObject::eventFilter(obj, event);
-}
+protected:
+  bool eventFilter (QObject *obj, QEvent *event) override;
+
+private:
+  NimfxIM                     *m_im;
+  QPointer<NimfxInputContext>  m_context;
+  quint64                      m_last_press_timestamp;
+};
 
 class NimfxInputContext : public QPlatformInputContext
 {
@@ -73,6 +71,8 @@ class NimfxInputContext : public QPlatformInputContext
 public:
    NimfxInputContext ();
   ~NimfxInputContext ();
+
+  bool hasFocus () const { return m_has_focus; }
 
   virtual bool isValid () const;
   virtual void reset ();
@@ -114,14 +114,48 @@ public:
 private:
   void updatePasswordMode ();
 
-  NimfxIM           *m_im;
-  GSettings         *m_settings;
-  NimfxEventHandler *m_handler;
-  QPointer<QObject> m_focus_object;
-  QSet<quint64>     m_handled_keys;
-  bool              m_has_focus;
-  quint64           m_focus_generation;
+  NimfxIM                     *m_im;
+  GSettings                   *m_settings;
+  QPointer<NimfxEventHandler>  m_handler;
+  QPointer<QObject>            m_focus_object;
+  QSet<quint64>                m_handled_keys;
+  bool                         m_has_focus;
+  quint64                      m_focus_generation;
 };
+
+NimfxEventHandler::NimfxEventHandler (NimfxIM *im, NimfxInputContext *context)
+  : QObject (context),
+    m_im (im),
+    m_context (context),
+    m_last_press_timestamp (0)
+{
+}
+
+bool
+NimfxEventHandler::eventFilter (QObject *obj, QEvent *event)
+{
+  if (event->type () == QEvent::MouseButtonRelease)
+  {
+    m_last_press_timestamp = 0;
+  }
+  else if (event->type () == QEvent::MouseButtonPress &&
+           m_im && m_context && m_context->hasFocus ())
+  {
+    const QInputEvent *input_event = static_cast<const QInputEvent *> (event);
+    const quint64      timestamp   = input_event->timestamp ();
+
+    if (timestamp == 0 || timestamp != m_last_press_timestamp)
+    {
+      m_last_press_timestamp = timestamp;
+      QPointer<NimfxEventHandler> self (this);
+      nimfx_im_reset (m_im);
+      if (!self)
+        return false;
+    }
+  }
+
+  return QObject::eventFilter (obj, event);
+}
 
 /* nimfx signal callbacks */
 void
@@ -358,7 +392,7 @@ NimfxInputContext::on_changed_reset_on_mouse_button_press (GSettings *settings,
   {
     if (context->m_im && context->m_handler == NULL && app)
     {
-      context->m_handler = new NimfxEventHandler (context->m_im);
+      context->m_handler = new NimfxEventHandler (context->m_im, context);
       app->installEventFilter (context->m_handler);
     }
   }
@@ -366,10 +400,12 @@ NimfxInputContext::on_changed_reset_on_mouse_button_press (GSettings *settings,
   {
     if (context->m_handler)
     {
+      NimfxEventHandler *handler = context->m_handler.data ();
+      context->m_handler = nullptr;
       if (app)
-        app->removeEventFilter (context->m_handler);
-      delete context->m_handler;
-      context->m_handler = NULL;
+        app->removeEventFilter (handler);
+      handler->detach ();
+      handler->deleteLater ();
     }
   }
 }
@@ -436,10 +472,12 @@ NimfxInputContext::~NimfxInputContext ()
 
   if (m_handler)
   {
+    NimfxEventHandler *handler = m_handler.data ();
+    m_handler = nullptr;
     if (QCoreApplication *app = QCoreApplication::instance ())
-      app->removeEventFilter (m_handler);
-    delete m_handler;
-    m_handler = NULL;
+      app->removeEventFilter (handler);
+    handler->detach ();
+    delete handler;
   }
 
   if (m_im)
@@ -511,6 +549,21 @@ NimfxInputContext::update (Qt::InputMethodQueries queries)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
+  if (queries & Qt::ImEnabled)
+  {
+    QObject *focus_object = QGuiApplication::focusObject ();
+
+    if (inputMethodAccepted ())
+    {
+      if (!m_has_focus || m_focus_object.data () != focus_object)
+        setFocusObject (focus_object);
+    }
+    else if (m_has_focus || m_focus_object)
+    {
+      setFocusObject (focus_object);
+    }
+  }
+
   if ((queries & Qt::ImHints) && m_has_focus)
     updatePasswordMode ();
 
@@ -529,16 +582,17 @@ NimfxInputContext::update (Qt::InputMethodQueries queries)
   if (!input_method)
     return;
 
-  /* QInputMethod::cursorRectangle() is in logical window coordinates, and
-   * nimfx expects logical global coordinates (matching GTK3/GTK4). */
-  const QRect  rect  = input_method->cursorRectangle ().toRect ();
-  const QPoint point = window->mapToGlobal (rect.topLeft ());
+  /* Convert Qt logical coordinates to X11 device pixels so Qt5, Qt6, GTK3,
+   * GTK4, and XIM report one coordinate space to the popup window. */
+  const QRect  rect        = input_method->cursorRectangle ().toRect ();
+  const QPoint point       = window->mapToGlobal (rect.topLeft ());
+  const QRect  native_rect = QHighDpi::toNativePixels (QRect (point, rect.size ()), window);
 
   NimfxRectangle cursor_area;
-  cursor_area.x      = point.x ();
-  cursor_area.y      = point.y ();
-  cursor_area.width  = rect.width ();
-  cursor_area.height = rect.height ();
+  cursor_area.x      = native_rect.x ();
+  cursor_area.y      = native_rect.y ();
+  cursor_area.width  = native_rect.width ();
+  cursor_area.height = native_rect.height ();
 
   nimfx_im_set_cursor_location (m_im, &cursor_area);
 }
@@ -673,6 +727,9 @@ NimfxInputContext::setFocusObject (QObject *object)
 
     if (m_focus_generation != generation)
       return;
+
+    if (next_focus && !inputMethodAccepted ())
+      next_focus = nullptr;
   }
 
   m_focus_object = next_focus;
@@ -683,6 +740,12 @@ NimfxInputContext::setFocusObject (QObject *object)
     updatePasswordMode ();
     if (m_focus_generation != generation)
       return;
+
+    if (next_focus && !inputMethodAccepted ())
+    {
+      next_focus = nullptr;
+      m_focus_object = nullptr;
+    }
   }
 
   if (next_focus && !m_has_focus && m_im)

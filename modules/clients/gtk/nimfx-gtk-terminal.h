@@ -26,14 +26,17 @@
 #include <termios.h>
 #include <unistd.h>
 
+#define NIMFX_GTK_TERMINAL_MAX_DEPTH 64
+
 static inline GArray *
-nimfx_gtk_terminal_get_children (gint pid)
+nimfx_gtk_terminal_get_children (gint pid, gboolean *children_readable)
 {
   GArray           *children = g_array_new (FALSE, FALSE, sizeof (gint));
   g_autofree gchar *path     = g_strdup_printf ("/proc/%d/task", pid);
   g_autoptr(GDir)   threads  = g_dir_open (path, 0, NULL);
   const gchar      *thread;
 
+  *children_readable = FALSE;
   while (threads && (thread = g_dir_read_name (threads)))
   {
     g_autofree gchar *file = g_build_filename (path, thread, "children", NULL);
@@ -42,6 +45,7 @@ nimfx_gtk_terminal_get_children (gint pid)
     if (!g_file_get_contents (file, &list, NULL, NULL))
       continue;
 
+    *children_readable = TRUE;
     g_auto(GStrv) pids = g_strsplit (g_strchomp (list), " ", -1);
     for (gchar **item = pids; *item; item++)
     {
@@ -57,16 +61,28 @@ nimfx_gtk_terminal_get_children (gint pid)
 /* Looks at a process and all processes below it, because a script or a pipeline
  * can start sudo. While sudo runs its command, the command is its child. */
 static inline gboolean
-nimfx_gtk_terminal_sudo_waits (gint pid, gint foreground_group)
+nimfx_gtk_terminal_sudo_waits_walk (gint        pid,
+                                    gint        foreground_group,
+                                    GHashTable *visited,
+                                    guint       depth)
 {
-  g_autoptr(GArray) children = nimfx_gtk_terminal_get_children (pid);
+  if (depth >= NIMFX_GTK_TERMINAL_MAX_DEPTH ||
+      g_hash_table_contains (visited, GINT_TO_POINTER (pid)))
+    return FALSE;
+
+  g_hash_table_add (visited, GINT_TO_POINTER (pid));
+
+  gboolean          children_readable = FALSE;
+  g_autoptr(GArray) children = nimfx_gtk_terminal_get_children (pid, &children_readable);
 
   for (guint i = 0; i < children->len; i++)
-    if (nimfx_gtk_terminal_sudo_waits (g_array_index (children, gint, i),
-                                       foreground_group))
+    if (nimfx_gtk_terminal_sudo_waits_walk (g_array_index (children, gint, i),
+                                            foreground_group, visited, depth + 1))
       return TRUE;
 
-  if (children->len > 0)
+  /* On kernels without CONFIG_PROC_CHILDREN, children cannot be enumerated;
+   * avoid falsely reporting a sudo process that is running a child command. */
+  if (!children_readable || children->len > 0)
     return FALSE;
 
   g_autofree gchar *path = g_strdup_printf ("/proc/%d/stat", pid);
@@ -91,6 +107,14 @@ nimfx_gtk_terminal_sudo_waits (gint pid, gint foreground_group)
    * result. */
   return group == foreground_group && state != 'Z' &&
          (strcmp (name + 1, "sudo") == 0 || strcmp (name + 1, "sudoedit") == 0);
+}
+
+static inline gboolean
+nimfx_gtk_terminal_sudo_waits (gint pid, gint foreground_group)
+{
+  g_autoptr(GHashTable) visited = g_hash_table_new (g_direct_hash, g_direct_equal);
+
+  return nimfx_gtk_terminal_sudo_waits_walk (pid, foreground_group, visited, 0);
 }
 
 /* Whether the program in a terminal reads a password. The terminal has no

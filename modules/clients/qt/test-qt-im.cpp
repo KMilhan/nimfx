@@ -254,6 +254,57 @@ test_surrounding_text (void)
   expect_text (program.field, "가나");
 }
 
+static void
+test_readonly_im_enabled (void)
+{
+  Program program;
+
+  expect_requests (program.server, "hello A.create A.focus-in");
+  g_assert_true (press ('a'));
+  program.recorder.expect ("preedit(a) ");
+
+  /* Switching a focused field to read-only must emit focus-out via ImEnabled. */
+  program.field.setReadOnly (true);
+  program.recorder.expect ("commit(a) ");
+  expect_requests (program.server, "A.key(a) A.reset A.focus-out");
+  g_assert_false (press ('b'));
+
+  /* Re-enabling editing must restore focus-in without needing a focus change. */
+  program.field.setReadOnly (false);
+  expect_requests (program.server, "A.focus-in");
+  g_assert_true (press ('b'));
+  program.recorder.expect ("preedit(b) ");
+  expect_requests (program.server, "A.key(b)");
+}
+
+static void
+test_mouse_reset_dedup_and_unfocused (void)
+{
+  Program program;
+
+  expect_requests (program.server, "hello A.create A.focus-in");
+
+  /* Two propagated presses with the same non-zero timestamp reset only once. */
+  QMouseEvent click1 (QEvent::MouseButtonPress, QPointF (5, 5), QPointF (105, 55),
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  click1.setTimestamp (4242);
+  QMouseEvent click2 (QEvent::MouseButtonPress, QPointF (5, 5), QPointF (105, 55),
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  click2.setTimestamp (4242);
+  QCoreApplication::sendEvent (&program.field, &click1);
+  QCoreApplication::sendEvent (&program.window, &click2);
+  expect_requests (program.server, "A.reset");
+
+  /* Clicks while no input field has focus must not send IPC resets. */
+  program.field.clearFocus ();
+  expect_requests (program.server, "A.reset A.focus-out");
+  QMouseEvent unfocused (QEvent::MouseButtonPress, QPointF (5, 5), QPointF (105, 55),
+                         Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  unfocused.setTimestamp (5555);
+  QCoreApplication::sendEvent (&program.window, &unfocused);
+  expect_requests (program.server, "");
+}
+
 /* The popup of the server must follow the window. */
 static void
 test_cursor_location (void)
@@ -266,9 +317,11 @@ test_cursor_location (void)
     QGuiApplication::inputMethod ()->update (Qt::ImCursorRectangle);
     QGuiApplication::inputMethod ()->update (Qt::ImCursorRectangle);
 
-    const int cursor = program.field.inputMethodQuery (Qt::ImCursorRectangle).toRect ().x ();
+    const int cursor   = program.field.inputMethodQuery (Qt::ImCursorRectangle).toRect ().x ();
+    const int expected = QHighDpi::toNativePixels (QPoint (x + cursor, 50),
+                                                   program.window.windowHandle ()).x ();
     expect_requests (program.server, QByteArray (x == 100 ? "hello A.create A.focus-in " : "") +
-                                     "A.cursor(" + QByteArray::number (x + cursor) + ")");
+                                     "A.cursor(" + QByteArray::number (expected) + ")");
   }
 }
 
@@ -335,6 +388,8 @@ main (int argc, char **argv)
   static const TestCase repeat      = { "offscreen", test_auto_repeat };
   static const TestCase focus       = { "offscreen", test_focus_moves_twice };
   static const TestCase surrounding = { "offscreen", test_surrounding_text };
+  static const TestCase readonly_im = { "offscreen", test_readonly_im_enabled };
+  static const TestCase mouse_dedup = { "offscreen", test_mouse_reset_dedup_and_unfocused };
   static const TestCase unknown     = { "offscreen", test_unknown_cursor_location };
   static const TestCase cursor      = { "xcb",       test_cursor_location };
 
@@ -342,6 +397,8 @@ main (int argc, char **argv)
   g_test_add_data_func ("/qt/im/auto-repeat",             &repeat,      run_in_subprocess);
   g_test_add_data_func ("/qt/im/focus-moves-twice",       &focus,       run_in_subprocess);
   g_test_add_data_func ("/qt/im/surrounding-text",        &surrounding, run_in_subprocess);
+  g_test_add_data_func ("/qt/im/readonly-im-enabled",     &readonly_im, run_in_subprocess);
+  g_test_add_data_func ("/qt/im/mouse-reset-dedup",       &mouse_dedup, run_in_subprocess);
   g_test_add_data_func ("/qt/im/unknown-cursor-location", &unknown,     run_in_subprocess);
   g_test_add_data_func ("/qt/im/cursor-location",         &cursor,      run_in_subprocess);
 

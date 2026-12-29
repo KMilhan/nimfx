@@ -74,6 +74,7 @@ struct _NimfxGtk4IMContext
   gint64        cursor_base_time;
   GtkEventController *key_controller;
   NimfxGtkEventDedup  unhandled_event;
+  gboolean            unhandled_event_retval;
   gboolean      has_focus;
   gboolean      is_destroying;
 };
@@ -115,6 +116,8 @@ on_preedit_start (GObject *source, NimfxGtk4IMContext *context)
 
   if (source == G_OBJECT (context->simple) &&
       !nimfx_gtk_begin_compose (context->im, &context->compose))
+    return;
+  if (context->is_destroying)
     return;
   g_signal_emit_by_name (context, "preedit-start");
 }
@@ -198,7 +201,12 @@ on_beep (G_GNUC_UNUSED NimfxIM *im, NimfxGtk4IMContext *context)
   if (!NIMFX_GTK4_IS_IM_CONTEXT (context))
     return;
 
-  gdk_display_beep (gdk_display_get_default ());
+  GdkDisplay *display = context->client_widget
+                          ? gtk_widget_get_display (context->client_widget)
+                          : gdk_display_get_default ();
+
+  if (display)
+    gdk_display_beep (display);
 }
 
 /* Key event handling */
@@ -261,9 +269,19 @@ nimfx_gtk4_im_context_is_password (NimfxGtk4IMContext *context)
 static void
 nimfx_gtk4_im_context_update_password_mode (NimfxGtk4IMContext *context)
 {
-  if (context->im && context->has_focus)
+  if (context->im && context->has_focus && !context->is_destroying)
     nimfx_im_set_password_mode (context->im,
                                 nimfx_gtk4_im_context_is_password (context));
+}
+
+static void
+on_notify_input_purpose (GObject                  *object,
+                         G_GNUC_UNUSED GParamSpec *pspec,
+                         G_GNUC_UNUSED gpointer    user_data)
+{
+  g_autoptr(GObject) retained = g_object_ref (object);
+
+  nimfx_gtk4_im_context_update_password_mode (NIMFX_GTK4_IM_CONTEXT (object));
 }
 
 static gboolean
@@ -288,7 +306,8 @@ nimfx_gtk4_im_context_dispatch_event (NimfxGtk4IMContext *context,
   gboolean had_focus = context->has_focus;
   gboolean retval = FALSE;
 
-  nimfx_gtk4_im_context_update_password_mode (context);
+  if (event_type == GDK_KEY_PRESS)
+    nimfx_gtk4_im_context_update_password_mode (context);
   if (context->is_destroying)
     return FALSE;
 
@@ -321,10 +340,17 @@ nimfx_gtk4_im_context_dispatch_event (NimfxGtk4IMContext *context,
 
   if (from_capture)
   {
-    if (!retval)
+    /* GtkEventControllerKey::key-released returns void, so GTK always continues
+     * propagating GDK_KEY_RELEASE to filter_keypress regardless of retval. */
+    if (!retval || event_type == GDK_KEY_RELEASE)
+    {
+      context->unhandled_event_retval = retval;
       nimfx_gtk4_im_context_set_unhandled_event (context, event);
+    }
     else
+    {
       nimfx_gtk4_im_context_clear_unhandled_event (context);
+    }
   }
 
   return retval;
@@ -346,7 +372,7 @@ on_key_pressed (GtkEventControllerKey *controller,
   return nimfx_gtk4_im_context_dispatch_event (context, event, TRUE);
 }
 
-static gboolean
+static void
 on_key_released (GtkEventControllerKey *controller,
                  G_GNUC_UNUSED guint                  keyval,
                  G_GNUC_UNUSED guint                  keycode,
@@ -356,10 +382,10 @@ on_key_released (GtkEventControllerKey *controller,
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   if (!context->has_focus || !context->im || context->is_destroying)
-    return FALSE;
+    return;
 
   GdkEvent *event = gtk_event_controller_get_current_event (GTK_EVENT_CONTROLLER (controller));
-  return nimfx_gtk4_im_context_dispatch_event (context, event, TRUE);
+  nimfx_gtk4_im_context_dispatch_event (context, event, TRUE);
 }
 
 /* IM Context method implementations */
@@ -414,8 +440,8 @@ nimfx_gtk4_im_context_set_cursor_base (NimfxGtk4IMContext *context,
   context->cursor_surface_width = gdk_surface_get_width (surface);
   context->cursor_surface_height = gdk_surface_get_height (surface);
   gdouble scale_factor = scale > 0 ? (gdouble) scale : 1.0;
-  context->cursor_base_x = (gdouble) root_x / scale_factor + transform_x;
-  context->cursor_base_y = (gdouble) root_y / scale_factor + transform_y;
+  context->cursor_base_x = (gdouble) root_x + transform_x * scale_factor;
+  context->cursor_base_y = (gdouble) root_y + transform_y * scale_factor;
 }
 #endif
 
@@ -511,6 +537,7 @@ nimfx_gtk4_im_context_set_client_widget (GtkIMContext *context, GtkWidget *widge
 
   if (nimfx_context->key_controller)
   {
+    g_signal_handlers_disconnect_by_data (nimfx_context->key_controller, nimfx_context);
     GtkWidget *old_widget = gtk_event_controller_get_widget (nimfx_context->key_controller);
     if (old_widget)
       gtk_widget_remove_controller (old_widget, nimfx_context->key_controller);
@@ -566,7 +593,11 @@ nimfx_gtk4_im_context_get_preedit_string (GtkIMContext   *context,
   NimfxGtk4IMContext *nimfx_context = NIMFX_GTK4_IM_CONTEXT (context);
 
   if (nimfx_context->compose == NIMFX_GTK_COMPOSE_ACTIVE)
-    gtk_im_context_get_preedit_string (nimfx_context->simple, str, attrs, cursor_pos);
+  {
+    g_autofree gchar *unused = NULL;
+    gtk_im_context_get_preedit_string (nimfx_context->simple,
+                                       str ? str : &unused, attrs, cursor_pos);
+  }
   else
     nimfx_gtk_get_preedit_string (nimfx_context->im, str, attrs, cursor_pos);
 }
@@ -585,8 +616,9 @@ nimfx_gtk4_im_context_filter_keypress (GtkIMContext *context, GdkEvent *event)
     nimfx_gtk_event_dedup_take_match (&nimfx_context->unhandled_event, event);
   if (matched)
   {
+    gboolean result = nimfx_context->unhandled_event_retval;
     gdk_event_unref (matched);
-    return FALSE;
+    return result;
   }
 
   nimfx_gtk4_im_context_clear_unhandled_event (nimfx_context);
@@ -626,12 +658,14 @@ nimfx_gtk4_im_context_focus_out (GtkIMContext *context)
   nimfx_gtk4_im_context_clear_unhandled_event (nimfx_context);
   if (nimfx_context->im)
     nimfx_im_focus_out (nimfx_context->im);
-  if (!nimfx_context->has_focus && nimfx_context->simple)
+  if (!nimfx_context->has_focus && !nimfx_context->is_destroying && nimfx_context->simple)
   {
+    g_autoptr(GtkIMContext) simple = g_object_ref (nimfx_context->simple);
     if (nimfx_context->compose == NIMFX_GTK_COMPOSE_STARTING)
       nimfx_context->compose = NIMFX_GTK_COMPOSE_IDLE;
-    gtk_im_context_focus_out (nimfx_context->simple);
-    gtk_im_context_reset (nimfx_context->simple);
+    gtk_im_context_focus_out (simple);
+    if (!nimfx_context->is_destroying && !nimfx_context->has_focus)
+      gtk_im_context_reset (simple);
   }
 }
 
@@ -645,8 +679,12 @@ nimfx_gtk4_im_context_reset (GtkIMContext *context)
 
   if (nimfx_context->im)
     nimfx_im_reset (nimfx_context->im);
-  if (nimfx_context->simple && nimfx_context->compose != NIMFX_GTK_COMPOSE_STARTING)
-    gtk_im_context_reset (nimfx_context->simple);
+  if (!nimfx_context->is_destroying && nimfx_context->simple &&
+      nimfx_context->compose != NIMFX_GTK_COMPOSE_STARTING)
+  {
+    g_autoptr(GtkIMContext) simple = g_object_ref (nimfx_context->simple);
+    gtk_im_context_reset (simple);
+  }
 }
 
 static gboolean
@@ -668,14 +706,16 @@ nimfx_gtk4_im_context_get_root_cursor (NimfxGtk4IMContext *context,
       !gtk_widget_compute_point (widget, GTK_WIDGET (native), &point, &native_point))
     return FALSE;
 
-  scale = gdk_surface_get_scale_factor (surface);
+  scale = MAX (gdk_surface_get_scale_factor (surface), 1);
   gtk_native_get_surface_transform (native, &surface_x, &surface_y);
 
   if (nimfx_gtk4_im_context_cursor_base_is_usable (context, surface, scale,
                                                    surface_x, surface_y))
   {
-    area->x = context->cursor_base_x + native_point.x;
-    area->y = context->cursor_base_y + native_point.y;
+    area->x      = (gint) (context->cursor_base_x + native_point.x * scale);
+    area->y      = (gint) (context->cursor_base_y + native_point.y * scale);
+    area->width  *= scale;
+    area->height *= scale;
     return TRUE;
   }
 
@@ -689,11 +729,13 @@ nimfx_gtk4_im_context_get_root_cursor (NimfxGtk4IMContext *context,
     return FALSE;
   G_GNUC_END_IGNORE_DEPRECATIONS
 
-  /* The popup uses logical screen coordinates, as GTK3 does. */
+  /* Send X11 root coordinates in device pixels so GTK3, GTK4, Qt, and XIM match. */
   nimfx_gtk4_im_context_set_cursor_base (context, surface, scale, surface_x,
                                          surface_y, root_x, root_y);
-  area->x = context->cursor_base_x + native_point.x;
-  area->y = context->cursor_base_y + native_point.y;
+  area->x      = (gint) (context->cursor_base_x + native_point.x * scale);
+  area->y      = (gint) (context->cursor_base_y + native_point.y * scale);
+  area->width  *= scale;
+  area->height *= scale;
   return TRUE;
 #else
   (void) context;
@@ -862,7 +904,7 @@ nimfx_gtk4_im_context_init (NimfxGtk4IMContext *context)
   g_signal_connect (context->simple, "delete-surrounding", G_CALLBACK (on_delete_surrounding), context);
 
   g_signal_connect (context, "notify::input-purpose",
-                    G_CALLBACK (nimfx_gtk4_im_context_update_password_mode), NULL);
+                    G_CALLBACK (on_notify_input_purpose), NULL);
 }
 
 static void
@@ -875,6 +917,7 @@ nimfx_gtk4_im_context_dispose (GObject *object)
   /* STEP 1: Mark as destroying to prevent new signal emissions */
   context->is_destroying = TRUE;
   context->compose = NIMFX_GTK_COMPOSE_IDLE;
+  context->has_focus = FALSE;
 
   /* STEP 2: Disconnect all signals BEFORE cleanup */
   if (context->im)
@@ -889,6 +932,7 @@ nimfx_gtk4_im_context_dispose (GObject *object)
   /* STEP 3: Clean up key controller */
   if (context->key_controller)
   {
+    g_signal_handlers_disconnect_by_data (context->key_controller, context);
     GtkWidget *widget = gtk_event_controller_get_widget (context->key_controller);
     if (widget)
       gtk_widget_remove_controller (widget, context->key_controller);
@@ -962,10 +1006,9 @@ g_io_module_load (GIOModule *module)
 }
 
 G_MODULE_EXPORT void
-g_io_module_unload (GIOModule *module)
+g_io_module_unload (G_GNUC_UNUSED GIOModule *module)
 {
   g_debug (G_STRLOC ": %s - Unloading nimfx GTK4 IM module", G_STRFUNC);
-  g_type_module_unuse (G_TYPE_MODULE (module));
 }
 
 G_MODULE_EXPORT char **
