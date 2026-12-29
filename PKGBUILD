@@ -19,7 +19,6 @@ depends=('glib2' 'gtk3' 'gtk4' 'pango' 'qt6-base' 'libibus'
 conflicts=('nimf' 'nimf-git' 'nimf-gtk4')
 replaces=('nimf' 'nimf-git' 'nimf-gtk4')
 optdepends=('emacs-mozc: Japanese input (AUR)'
-            'brise: Rime schema repository'
             'noto-fonts-cjk: Google Noto CJK fonts')
 backup=('etc/apparmor.d/abstractions/nimfx'
         'etc/input.d/nimfx.conf'
@@ -29,7 +28,9 @@ md5sums=('SKIP')
 
 build() {
 	cd nimfx
-	./autogen.sh --prefix=/usr --libexecdir=/usr/lib/nimfx --enable-gtk-doc \
+	find . \( -name '*.la' -o -name '*.lo' -o -name '*.o' -o -name '*.moc' \) -delete
+	find . -name '.libs' -type d -prune -exec rm -rf {} +
+	./autogen.sh --prefix=/usr --sysconfdir=/etc --libexecdir=/usr/lib/nimfx --enable-gtk-doc \
 		--enable-gtk3 --enable-gtk4 --enable-qt5 --enable-qt6 --enable-ibus
 	make -j $(nproc)
 }

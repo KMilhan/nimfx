@@ -1,4 +1,4 @@
-imconfigdir = /usr/share/im-config/data
+imconfigdir = $(datadir)/im-config/data
 
 dist_imconfig_DATA = \
 	23_nimfx.conf \

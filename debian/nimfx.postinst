@@ -8,17 +8,10 @@ case "$1" in
             glib-compile-schemas /usr/share/glib-2.0/schemas || true
         fi
         
-        # Ensure only one startup method is active
-        # Use XDG autostart as default (works on all desktop environments)
-        # Disable systemd service if it was previously enabled to prevent duplicate startup
-        if [ -d /usr/lib/systemd/user ] && systemctl --user is-enabled nimfx.service >/dev/null 2>&1; then
-            echo "Disabling systemd user service for nimfx (using XDG autostart instead)"
-            systemctl --user disable nimfx.service >/dev/null 2>&1 || true
-        fi
-        
-        # Note: Advanced users can still manually enable systemd service with:
-        # systemctl --user enable nimfx.service
-        # But they should remove /etc/xdg/autostart/nimfx-autostart.desktop first
+        # XDG autostart (/etc/xdg/autostart/nimfx-autostart.desktop) starts the
+        # daemon by default, and dh_installsystemduser --no-enable keeps the
+        # systemd user unit disabled. Maintainer scripts run as root without a
+        # user session bus, so they do not invoke systemctl --user here.
         ;;
 esac
 

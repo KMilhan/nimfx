@@ -28,6 +28,7 @@ IGNORE_HFILES = \
 	nimfx-doctor-checks.h \
 	nimfx-doctor-helpers.h \
 	nimfx-engine-private.h \
+	nimfx-engine-settings-private.h \
 	nimfx-enum-types-private.h \
 	nimfx-gnome-private.h \
 	nimfx-login.h \
@@ -38,6 +39,7 @@ IGNORE_HFILES = \
 	nimfx-service-ic-private.h \
 	nimfx-settings-helpers.h \
 	nimfx-settings-status.h \
+	nimfx-shortcuts-private.h \
 	nimfx-test-ic.h \
 	nimfx-test-schemas.h \
 	nimfx-test-server.h \

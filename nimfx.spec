@@ -92,7 +92,6 @@ Summary:  Development files for nimfx
 Group:    Development/Libraries
 Requires: %{name}%{?_isa} = %{version}-%{release}
 Requires: glib2-devel
-Requires: gtk4-devel
 
 %description devel
 This package contains development files.
@@ -104,7 +103,8 @@ find . -name '.libs' -type d -prune -exec rm -rf {} +
 NOCONFIGURE=1 ./autogen.sh
 
 %build
-./configure --prefix=/usr --libdir=%{_libdir} --libexecdir=%{_libexecdir} \
+CFLAGS="%{optflags}" CXXFLAGS="%{optflags}" \
+./configure --prefix=/usr --sysconfdir=%{_sysconfdir} --libdir=%{_libdir} --libexecdir=%{_libexecdir} \
   --with-imsettings-data --enable-gtk-doc --enable-gtk3 --enable-gtk4 \
   --enable-qt5 --enable-qt6 --enable-ibus
 make %{?_smp_mflags}

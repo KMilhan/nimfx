@@ -1,5 +1,6 @@
 libexec_PROGRAMS = nimfx-ibus
 nimfx_ibus_SOURCES = nimfx-ibus.c nimfx-ibus-preedit.h
+nimfx_ibus_CFLAGS = $(EXTRA_CFLAGS)
 nimfx_ibus_CPPFLAGS = $(IM_NIMFX_IBUS_DEPS_CFLAGS) -I$(top_srcdir)/libnimfx -I$(top_builddir)/libnimfx
 nimfx_ibus_LDADD = $(top_builddir)/libnimfx/libnimfx.la $(IM_NIMFX_IBUS_DEPS_LIBS)
 
@@ -14,6 +15,7 @@ componentdir = $(datadir)/ibus/component
 nodist_component_DATA = nimfx.xml
 EXTRA_DIST = nimfx.xml.in
 CLEANFILES = nimfx.xml
+DISTCLEANFILES = Makefile.in
 
 nimfx.xml: $(srcdir)/nimfx.xml.in Makefile
 	$(AM_V_GEN)sed 's|@NIMFX_IBUS_EXEC@|$(libexecdir)/nimfx-ibus|g' $< > $@

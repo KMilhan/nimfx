@@ -1,6 +1,7 @@
 XIM=nimfx
-XIM_PROGRAM=/usr/bin/nimfx
-PREFERENCE_PROGRAM=/usr/bin/nimfx-settings
+XIM_PROGRAM=@bindir@/nimfx
+XIM_ARGS="--no-daemon"
+PREFERENCE_PROGRAM=@bindir@/nimfx-settings-wrapper
 ICON=input-keyboard
 SHORT_DESC=Nimfx
 GTK_IM_MODULE=nimfx

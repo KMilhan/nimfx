@@ -61,16 +61,16 @@ nimfx-enum-types-private.h: nimfx-key-syms.h \
 	                          nimfx-types.h \
 	                          nimfx-enum-types-private.h.template
 	$(AM_V_GEN) glib-mkenums --identifier-prefix Nimfx \
-	                         --template nimfx-enum-types-private.h.template \
-	                           nimfx-key-syms.h nimfx-types.h \
+	                         --template $(srcdir)/nimfx-enum-types-private.h.template \
+	                           $(srcdir)/nimfx-key-syms.h $(srcdir)/nimfx-types.h \
 	                         > nimfx-enum-types-private.h
 
 nimfx-enum-types.c: nimfx-key-syms.h \
 	                  nimfx-types.h \
 	                  nimfx-enum-types.c.template
 	$(AM_V_GEN) glib-mkenums --identifier-prefix Nimfx \
-	                         --template nimfx-enum-types.c.template \
-	                           nimfx-key-syms.h nimfx-types.h \
+	                         --template $(srcdir)/nimfx-enum-types.c.template \
+	                           $(srcdir)/nimfx-key-syms.h $(srcdir)/nimfx-types.h \
 	                         > nimfx-enum-types.c
 
 pkgconfigdir = $(libdir)/pkgconfig

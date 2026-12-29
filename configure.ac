@@ -21,6 +21,14 @@ AS_IF([test "$CXX" = "g++"],
 AC_ARG_ENABLE([hardening],
   [AS_HELP_STRING([--disable-hardening], [Disable hardening])])
 
+dnl Keep system configuration in /etc for standard /usr and /usr/local installs,
+dnl while allowing unprivileged --prefix installs to place config under ${prefix}/etc.
+AS_IF([test "x$sysconfdir" = 'x${prefix}/etc'], [
+  case "$prefix" in
+    NONE|/usr|/usr/local) sysconfdir=/etc ;;
+  esac
+])
+
 dnl The compiler warns about functions that the oldest supported GLib does not have.
 EXTRA_CFLAGS="-Wall -Wextra -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_72 -DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_72"
 AS_IF([test "x$enable_hardening" != "xno"],
@@ -107,6 +115,10 @@ AS_IF([test "x$enable_nimfx_rime" != "xno"],
          [AC_DEFINE([HAVE_RIME_SET_LOG_HANDLER], [1],
                     [Define if RimeApi provides set_log_handler])],
          [], [[#include <rime_api.h>]])
+       AC_CHECK_MEMBER([RimeApi.change_page],
+         [AC_DEFINE([HAVE_RIME_CHANGE_PAGE], [1],
+                    [Define if RimeApi provides change_page])],
+         [], [[#include <rime_api.h>]])
        CPPFLAGS="$saved_CPPFLAGS"])
 
 AM_CONDITIONAL([ENABLE_NIMFX_RIME], [test "x$enable_nimfx_rime" != "xno"])
@@ -139,8 +151,10 @@ AS_IF([test "x$enable_qt5" != "xno"], [
     QT5_INCLUDE_DIR=`$PKG_CONFIG --variable=includedir Qt5Core`
     QT5_CORE_PRIVATE_INCLUDE_PATH=$QT5_INCLUDE_DIR/QtCore/$QT5_VERSION
     QT5_GUI_PRIVATE_INCLUDE_PATH=$QT5_INCLUDE_DIR/QtGui/$QT5_VERSION
-    AC_CHECK_FILE([$QT5_GUI_PRIVATE_INCLUDE_PATH/QtGui/qpa/qplatforminputcontextplugin_p.h],
-                  [has_qt5=yes])
+    AC_CHECK_FILE([$QT5_GUI_PRIVATE_INCLUDE_PATH/QtGui/qpa/qplatforminputcontextplugin_p.h], [
+      AC_CHECK_FILE([$QT5_GUI_PRIVATE_INCLUDE_PATH/QtGui/private/qhighdpiscaling_p.h],
+                    [has_qt5=yes])
+    ])
   ], [:])
   AS_IF([test "x$enable_qt5" = "xyes" -a "x$has_qt5" = "xno"],
         [AC_MSG_ERROR([Qt5 support requested, but the Qt 5 base development files or their private headers are not found])])
@@ -203,7 +217,8 @@ AS_IF([test "x$has_qt6" = "xyes"], [
 
   AC_CHECK_FILES(
      [$QT6_GUI_PRIVATE_INCLUDE_PATH/QtGui/qpa/qplatforminputcontext.h
-      $QT6_GUI_PRIVATE_INCLUDE_PATH/QtGui/qpa/qplatforminputcontextplugin_p.h], [],
+      $QT6_GUI_PRIVATE_INCLUDE_PATH/QtGui/qpa/qplatforminputcontextplugin_p.h
+      $QT6_GUI_PRIVATE_INCLUDE_PATH/QtGui/private/qhighdpiscaling_p.h], [],
       [AC_MSG_ERROR([Qt 6 base private development files are not found.])])
 
   AC_SUBST([QT6_CORE_PRIVATE_INCLUDE_PATH])
@@ -314,9 +329,19 @@ AS_IF([test "x$have_gtk3" = "xyes"], [
   AC_SUBST([GTK3_BINARY_VERSION])
   AC_PATH_PROGS([GTK_QUERY_IMMODULES3],
                 [gtk-query-immodules-3.0 gtk-query-immodules-3.0-$BITS], [no],
-                [/usr/bin:/usr/lib/x86_64-linux-gnu/libgtk-3-0t64:/usr/lib/x86_64-linux-gnu/libgtk-3-0:/usr/lib/aarch64-linux-gnu/libgtk-3-0t64:/usr/lib/aarch64-linux-gnu/libgtk-3-0])
+                [$GTK3_LIBDIR/libgtk-3-0t64:$GTK3_LIBDIR/libgtk-3-0:$PATH:/usr/bin:/usr/lib/x86_64-linux-gnu/libgtk-3-0t64:/usr/lib/x86_64-linux-gnu/libgtk-3-0:/usr/lib/aarch64-linux-gnu/libgtk-3-0t64:/usr/lib/aarch64-linux-gnu/libgtk-3-0])
   AS_IF([test "x$GTK_QUERY_IMMODULES3" = "xno"],
         [AC_MSG_WARN([gtk-query-immodules-3.0 not found, GTK3 IM module cache will not be updated])])
+  AS_IF([test "x$enable_x11" != "xno"], [
+    PKG_CHECK_MODULES([IM_NIMFX_GTK3_X11_DEPS], [x11], [
+      saved_CPPFLAGS="$CPPFLAGS"
+      CPPFLAGS="$CPPFLAGS $IM_NIMFX_GTK3_X11_DEPS_CFLAGS"
+      AC_CHECK_HEADER([X11/extensions/XInput2.h],
+                      [AC_DEFINE([HAVE_XINPUT2], [1],
+                                 [Define if XInput2 header is available for GTK3 X11 event filtering])])
+      CPPFLAGS="$saved_CPPFLAGS"
+    ], [:])
+  ])
 ])
 
 AS_IF([test "x$have_gtk4" = "xyes"], [
@@ -332,7 +357,7 @@ dnl ***************************************************************************
 
 AC_PATH_PROGS([GTK_UPDATE_ICON_CACHE],
               [gtk4-update-icon-cache gtk-update-icon-cache-3.0 gtk-update-icon-cache], [no],
-              [/usr/bin:$GTK4_LIBDIR/libgtk-4-1:$GTK3_LIBDIR/libgtk-3-0])
+              [$PATH:/usr/bin:$GTK4_LIBDIR/libgtk-4-1:$GTK3_LIBDIR/libgtk-3-0])
 AS_IF([test "x$GTK_UPDATE_ICON_CACHE" = "xno"],
       [AC_MSG_WARN([gtk-update-icon-cache not found, icon cache will not be updated])])
 
@@ -424,10 +449,11 @@ dnl ***************************************************************************
 
 AC_ARG_WITH([im-config-data],
   [AS_HELP_STRING([--with-im-config-data], [Install im-config data])],
-  [with_im_config_data=yes])
+  [with_im_config_data=$withval],
+  [with_im_config_data=no])
 
 AM_CONDITIONAL([WITH_IM_CONFIG_DATA],
-               [test "$with_im_config_data" = "yes"])
+               [test "x$with_im_config_data" = "xyes"])
 
 dnl ***************************************************************************
 dnl imsettings data
@@ -435,10 +461,11 @@ dnl ***************************************************************************
 
 AC_ARG_WITH([imsettings-data],
   [AS_HELP_STRING([--with-imsettings-data], [Install imsettings data])],
-  [with_imsettings_data=yes])
+  [with_imsettings_data=$withval],
+  [with_imsettings_data=no])
 
 AM_CONDITIONAL([WITH_IMSETTINGS_DATA],
-               [test "$with_imsettings_data" = "yes"])
+               [test "x$with_imsettings_data" = "xyes"])
 
 dnl ***************************************************************************
 dnl Check for gtk-doc

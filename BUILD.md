@@ -105,10 +105,10 @@ pkg-config --variable=enginedir nimfx-server
 
 ## Debug
 
-`nimfx-doctor` shows what is wrong with the setup. For messages from Nimfx itself, stop the server and start it in a terminal:
+`nimfx-doctor` shows what is wrong with the setup. To see log messages from Nimfx in a terminal, stop the running server and start it in the foreground:
 
 ```bash
-nimfx --debug
+nimfx --no-daemon --debug
 ```
 
 A program with the input module of Nimfx prints its messages too:

@@ -1,7 +1,7 @@
 moduledir = $(libdir)/nimfx/modules/services
 module_LTLIBRARIES = libnimfx-wayland.la
 
-WAYLAND_PROTOCOLS_DIR = `pkg-config --variable=pkgdatadir wayland-protocols`
+WAYLAND_PROTOCOLS_DIR = `$(PKG_CONFIG) --variable=pkgdatadir wayland-protocols`
 WAYLAND_IM_V1_XML_PATH = $(WAYLAND_PROTOCOLS_DIR)/unstable/input-method/input-method-unstable-v1.xml
 # Only enums are used from text-input v1.
 WAYLAND_TI_V1_XML_PATH = $(WAYLAND_PROTOCOLS_DIR)/unstable/text-input/text-input-unstable-v1.xml
@@ -56,8 +56,8 @@ libnimfx_wayland_la_CFLAGS = \
 	-DG_LOG_DOMAIN=\"nimfx\" \
 	$(NIMFX_WAYLAND_DEPS_CFLAGS)
 
-libnimfx_wayland_la_LDFLAGS = -avoid-version -module $(NIMFX_WAYLAND_DEPS_LIBS)
-libnimfx_wayland_la_LIBADD  = $(top_builddir)/libnimfx-server/libnimfx-server.la $(top_builddir)/libnimfx/libnimfx.la
+libnimfx_wayland_la_LDFLAGS = -avoid-version -module
+libnimfx_wayland_la_LIBADD  = $(top_builddir)/libnimfx-server/libnimfx-server.la $(top_builddir)/libnimfx/libnimfx.la $(NIMFX_WAYLAND_DEPS_LIBS)
 
 check_PROGRAMS = test-wayland-ic
 TESTS = $(check_PROGRAMS)

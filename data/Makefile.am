@@ -8,7 +8,7 @@ if WITH_IMSETTINGS_DATA
   SUBDIRS += imsettings
 endif
 
-configdir = /etc/input.d
+configdir = $(sysconfdir)/input.d
 
 dist_config_DATA = nimfx.conf
 

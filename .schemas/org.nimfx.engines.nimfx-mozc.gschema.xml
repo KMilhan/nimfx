@@ -18,12 +18,12 @@
       <description>Active engine</description>
     </key>
     <key type="as" name="shortcuts-to-lang">
-      <default>['&lt;Control&gt; &lt;Mod1&gt; j']</default>
+      <default>['Zenkaku_Hankaku', '&lt;Control&gt; &lt;Mod1&gt; j']</default>
       <summary>Shortcuts to switch to Japanese</summary>
       <description>Shortcuts to switch to Japanese (Mozc)</description>
     </key>
     <key type="as" name="shortcuts-to-sys">
-      <default>['&lt;Control&gt; &lt;Mod1&gt; j']</default>
+      <default>['Zenkaku_Hankaku', '&lt;Control&gt; &lt;Mod1&gt; j']</default>
       <summary>Shortcuts from Japanese to system keyboard</summary>
       <description>Shortcuts from Japanese to system keyboard</description>
     </key>

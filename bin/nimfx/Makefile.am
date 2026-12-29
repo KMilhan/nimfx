@@ -7,7 +7,7 @@ EXTRA_DIST = nimfx-autostart.desktop.in
 applicationsdir        = $(datadir)/applications
 dist_applications_DATA = nimfx-kwin.desktop
 
-autostartdir   = /etc/xdg/autostart
+autostartdir   = $(sysconfdir)/xdg/autostart
 autostart_DATA = nimfx-autostart.desktop
 
 nimfx-autostart.desktop: nimfx-autostart.desktop.in $(top_srcdir)/po/LINGUAS
@@ -27,7 +27,6 @@ nimfx_CFLAGS = \
 	$(NIMFX_DEPS_CFLAGS) \
 	$(AM_CFLAGS)
 
-nimfx_LDFLAGS = $(NIMFX_DEPS_LIBS)
-nimfx_LDADD   = $(top_builddir)/libnimfx-server/libnimfx-server.la $(top_builddir)/libnimfx/libnimfx.la
+nimfx_LDADD   = $(top_builddir)/libnimfx-server/libnimfx-server.la $(top_builddir)/libnimfx/libnimfx.la $(NIMFX_DEPS_LIBS)
 
 DISTCLEANFILES = Makefile.in nimfx-autostart.desktop

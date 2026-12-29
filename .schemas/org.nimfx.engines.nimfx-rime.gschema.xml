@@ -18,12 +18,12 @@
       <description>Active engine</description>
     </key>
     <key type="as" name="shortcuts-to-lang">
-      <default>['&lt;Control&gt; &lt;Mod1&gt; r']</default>
+      <default>['Shift_L', 'Shift_R', '&lt;Control&gt; &lt;Mod1&gt; r']</default>
       <summary>Shortcuts to switch to Chinese</summary>
       <description>Shortcuts to switch to Chinese (rime)</description>
     </key>
     <key type="as" name="shortcuts-to-sys">
-      <default>['&lt;Control&gt; &lt;Mod1&gt; r']</default>
+      <default>['Shift_L', 'Shift_R', '&lt;Control&gt; &lt;Mod1&gt; r']</default>
       <summary>Shortcuts from Chinese to system keyboard</summary>
       <description>Shortcuts from Chinese to system keyboard</description>
     </key>

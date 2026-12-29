@@ -1,4 +1,4 @@
-abstractionsdir = /etc/apparmor.d/abstractions
+abstractionsdir = $(sysconfdir)/apparmor.d/abstractions
 
 dist_abstractions_DATA = nimfx
 

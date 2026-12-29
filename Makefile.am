@@ -39,4 +39,4 @@ if HAVE_GTK3
 endif
 
 update-gtk-icon-cache:
-	(cd data/icons; make update-gtk-icon-cache)
+	(cd data/icons && $(MAKE) update-gtk-icon-cache)

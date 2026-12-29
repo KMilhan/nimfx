@@ -26,17 +26,17 @@ gtk3_im_moduledir = $(GTK3_LIBDIR)/gtk-3.0/$(GTK3_BINARY_VERSION)/immodules
 gtk3_im_module_LTLIBRARIES = im-nimfx-gtk3.la
 
 im_nimfx_gtk3_la_SOURCES  = im-nimfx.c
-im_nimfx_gtk3_la_CFLAGS   = $(IM_NIMFX_GTK3_DEPS_CFLAGS) $(AM_CFLAGS)
-im_nimfx_gtk3_la_LDFLAGS  = $(IM_NIMFX_GTK3_DEPS_LIBS) -avoid-version -module
-im_nimfx_gtk3_la_LIBADD   = $(top_builddir)/libnimfx/libnimfx.la
+im_nimfx_gtk3_la_CFLAGS   = $(IM_NIMFX_GTK3_DEPS_CFLAGS) $(IM_NIMFX_GTK3_X11_DEPS_CFLAGS) $(AM_CFLAGS)
+im_nimfx_gtk3_la_LDFLAGS  = -avoid-version -module
+im_nimfx_gtk3_la_LIBADD   = $(top_builddir)/libnimfx/libnimfx.la $(IM_NIMFX_GTK3_DEPS_LIBS) $(IM_NIMFX_GTK3_X11_DEPS_LIBS)
 
 check_PROGRAMS += test-gtk-preedit test-gtk3-context
 test_gtk_preedit_SOURCES = test-gtk-preedit.c nimfx-gtk-preedit.h
 test_gtk_preedit_CFLAGS  = $(IM_NIMFX_GTK3_DEPS_CFLAGS) $(AM_CFLAGS)
 test_gtk_preedit_LDADD   = $(top_builddir)/libnimfx/libnimfx-protocol.la $(top_builddir)/libnimfx/libnimfx.la $(IM_NIMFX_GTK3_DEPS_LIBS)
 test_gtk3_context_SOURCES = test-gtk-context.c
-test_gtk3_context_CFLAGS  = $(IM_NIMFX_GTK3_DEPS_CFLAGS) $(AM_CFLAGS) $(context_test_CFLAGS)
-test_gtk3_context_LDADD   = $(test_gtk_preedit_LDADD)
+test_gtk3_context_CFLAGS  = $(IM_NIMFX_GTK3_DEPS_CFLAGS) $(IM_NIMFX_GTK3_X11_DEPS_CFLAGS) $(AM_CFLAGS) $(context_test_CFLAGS)
+test_gtk3_context_LDADD   = $(test_gtk_preedit_LDADD) $(IM_NIMFX_GTK3_X11_DEPS_LIBS)
 endif
 
 # for gtk4
@@ -47,8 +47,8 @@ gtk4_im_module_LTLIBRARIES = libim-nimfx-gtk4.la
 
 libim_nimfx_gtk4_la_SOURCES  = im-nimfx-gtk4.c
 libim_nimfx_gtk4_la_CFLAGS   = $(IM_NIMFX_GTK4_DEPS_CFLAGS) $(IM_NIMFX_GTK4_X11_DEPS_CFLAGS) $(AM_CFLAGS)
-libim_nimfx_gtk4_la_LDFLAGS  = $(IM_NIMFX_GTK4_DEPS_LIBS) $(IM_NIMFX_GTK4_X11_DEPS_LIBS) -avoid-version -module
-libim_nimfx_gtk4_la_LIBADD   = $(top_builddir)/libnimfx/libnimfx.la
+libim_nimfx_gtk4_la_LDFLAGS  = -avoid-version -module
+libim_nimfx_gtk4_la_LIBADD   = $(top_builddir)/libnimfx/libnimfx.la $(IM_NIMFX_GTK4_DEPS_LIBS) $(IM_NIMFX_GTK4_X11_DEPS_LIBS)
 
 check_PROGRAMS += test-gtk4-im test-gtk4-context
 test_gtk4_im_SOURCES = test-gtk4-im.c nimfx-gtk-preedit.h

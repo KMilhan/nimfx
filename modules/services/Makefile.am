@@ -1,7 +1,7 @@
-SUBDIRS = nim popup wayland
+SUBDIRS = nim popup wayland indicator
 
 if ENABLE_X11
-  SUBDIRS += indicator xim
+  SUBDIRS += xim
 endif
 
 DISTCLEANFILES = Makefile.in
