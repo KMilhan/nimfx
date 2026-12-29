@@ -54,7 +54,7 @@ nimfx_box_append_expand (GtkBox    *box,
 static void
 nimfx_settings_launch_help (GtkWindow *window)
 {
-  const gchar *url = "https://github.com/KMilhan/nimfx#setup";
+  const gchar *url = "https://github.com/KMilhan/nimfx#installation";
 
 #if GTK_CHECK_VERSION (4, 10, 0)
   GtkUriLauncher *launcher = gtk_uri_launcher_new (url);
@@ -407,14 +407,20 @@ typedef struct
   GtkWidget            *ok_button;
 } AddHotkeyDialogData;
 
+/* Keep only keyboard modifiers so held mouse buttons or lock keys never pollute
+ * stored shortcuts. Super, Hyper, and Meta stay intact for GTK display labels. */
+#define HOTKEY_MODIFIER_MASK (NIMFX_SHIFT_MASK | NIMFX_CONTROL_MASK | \
+                              NIMFX_MOD1_MASK  | NIMFX_MOD3_MASK    | \
+                              NIMFX_MOD4_MASK  | NIMFX_MOD5_MASK    | \
+                              NIMFX_SUPER_MASK | NIMFX_HYPER_MASK   | \
+                              NIMFX_META_MASK)
+
 static void
 nimfx_settings_apply_key_event (AddHotkeyDialogData *data,
                                 guint                keyval,
                                 guint                state)
 {
-  state &= ~(NIMFX_LOCK_MASK | NIMFX_MOD2_MASK);
-
-  NimfxKey          key   = { state & NIMFX_MODIFIER_MASK, keyval };
+  NimfxKey          key   = { state & HOTKEY_MODIFIER_MASK, keyval };
   gchar            *value = nimfx_key_to_string (&key);
   g_autofree gchar *text  = NULL;
 
@@ -463,13 +469,38 @@ nimfx_settings_page_key_update_gsettings_strv (NimfxSettingsPageKey *page_key,
 }
 
 static gboolean
+hotkey_strings_equal (const gchar *a,
+                      const gchar *b)
+{
+  if (g_strcmp0 (a, b) == 0)
+    return TRUE;
+
+  if (a == NULL || b == NULL)
+    return FALSE;
+
+  const gchar *a_arr[] = { a, NULL };
+  const gchar *b_arr[] = { b, NULL };
+  NimfxKey   **ka      = nimfx_key_newv (a_arr);
+  NimfxKey   **kb      = nimfx_key_newv (b_arr);
+  gboolean     same    = FALSE;
+
+  if (ka[0] != NULL && kb[0] != NULL)
+    same = ka[0]->keyval == kb[0]->keyval &&
+           nimfx_shortcut_modifiers (ka[0]->state) == nimfx_shortcut_modifiers (kb[0]->state);
+
+  nimfx_key_freev (ka);
+  nimfx_key_freev (kb);
+  return same;
+}
+
+static gboolean
 has_hotkey (GtkWidget   *listbox,
             const gchar *value)
 {
   for (GtkWidget *row = gtk_widget_get_first_child (listbox); row != NULL;
        row = gtk_widget_get_next_sibling (row))
   {
-    if (g_strcmp0 (g_object_get_data (G_OBJECT (row), "hotkey-value"), value) == 0)
+    if (hotkey_strings_equal (g_object_get_data (G_OBJECT (row), "hotkey-value"), value))
       return TRUE;
   }
 
@@ -1123,28 +1154,39 @@ shortcut_list (NimfxSettingsEngine *engine,
   if (!nimfx_settings_engine_has_key (engine, key))
     return g_strdup ("−");
 
-  g_auto(GStrv) values = g_settings_get_strv (engine->settings, key);
-  NimfxKey    **keys   = nimfx_key_newv ((const gchar **) values);
+  g_auto(GStrv)        values = g_settings_get_strv (engine->settings, key);
+  g_autoptr(GPtrArray) labels = g_ptr_array_new_with_free_func (g_free);
 
-  for (guint i = 0; keys[i]; i++)
+  for (guint i = 0; values[i]; i++)
   {
-    NimfxEvent event = { .key = { NIMFX_EVENT_KEY_PRESS, keys[i]->state, keys[i]->keyval, 0 } };
-    gchar *label = nimfx_settings_key_label (keys[i], values[i]);
+    const gchar *one[] = { values[i], NULL };
+    NimfxKey   **keys  = nimfx_key_newv (one);
 
-    g_free (values[i]);
-    values[i] = label;
-    if (nimfx_shortcut_action (&event, FALSE, last_two, next) != NIMFX_SHORTCUT_NONE)
+    if (keys[0] != NULL && keys[0]->keyval != 0)
     {
-      NimfxShortcut action = nimfx_shortcut_action (&event, TRUE, last_two, next);
-      g_autofree gchar *note = g_strdup_printf ("%s → %s", label,
-        action == NIMFX_SHORTCUT_LAST_TWO ? _("Last two languages") : _("Language shortcut"));
+      NimfxEvent event = { .key = { NIMFX_EVENT_KEY_PRESS, keys[0]->state, keys[0]->keyval, 0 } };
+      gchar *label = nimfx_settings_key_label (keys[0], values[i]);
 
-      if (!g_ptr_array_find_with_equal_func (overlaps, note, g_str_equal, NULL))
-        g_ptr_array_add (overlaps, g_steal_pointer (&note));
+      g_ptr_array_add (labels, label);
+      if (nimfx_shortcut_action (&event, FALSE, last_two, next) != NIMFX_SHORTCUT_NONE)
+      {
+        NimfxShortcut action = nimfx_shortcut_action (&event, TRUE, last_two, next);
+        g_autofree gchar *note = g_strdup_printf ("%s → %s", label,
+          action == NIMFX_SHORTCUT_LAST_TWO ? _("Last two languages") : _("Language shortcut"));
+
+        if (!g_ptr_array_find_with_equal_func (overlaps, note, g_str_equal, NULL))
+          g_ptr_array_add (overlaps, g_steal_pointer (&note));
+      }
     }
+
+    nimfx_key_freev (keys);
   }
-  nimfx_key_freev (keys);
-  return values[0] ? g_strjoinv (", ", values) : g_strdup (_("None"));
+
+  if (labels->len == 0)
+    return g_strdup (_("None"));
+
+  g_ptr_array_add (labels, NULL);
+  return g_strjoinv (", ", (gchar **) labels->pdata);
 }
 
 static void
@@ -1152,10 +1194,10 @@ update_language_shortcuts (GtkGrid *grid)
 {
   GPtrArray *engines = g_object_get_data (G_OBJECT (grid), "engines");
   GSettings *general = g_object_get_data (G_OBJECT (grid), "general");
-  g_auto(GStrv) hotkeys = g_settings_get_strv (general, "hotkeys");
-  g_auto(GStrv) next_keys = g_settings_get_strv (general, "hotkeys-next");
-  NimfxKey **last_two = nimfx_key_newv ((const gchar **) hotkeys);
-  NimfxKey **next = nimfx_key_newv ((const gchar **) next_keys);
+  g_auto(GStrv) hotkeys = general ? g_settings_get_strv (general, "hotkeys") : NULL;
+  g_auto(GStrv) next_keys = general ? g_settings_get_strv (general, "hotkeys-next") : NULL;
+  NimfxKey **last_two = hotkeys ? nimfx_key_newv ((const gchar **) hotkeys) : NULL;
+  NimfxKey **next = next_keys ? nimfx_key_newv ((const gchar **) next_keys) : NULL;
   g_autoptr(GPtrArray) overlaps = g_ptr_array_new_with_free_func (g_free);
 
   for (guint i = 0; i < engines->len; i++)
@@ -1193,11 +1235,12 @@ build_language_shortcuts (void)
 {
   GtkGrid   *grid = GTK_GRID (gtk_grid_new ());
   GPtrArray *engines = nimfx_settings_list_engines ();
-  GSettings *general = g_settings_new ("org.nimfx");
+  GSettings *general = nimfx_settings_open ("org.nimfx");
   const gchar *headers[] = { _("Language"), _("Switch to language"), _("Return to system keyboard") };
 
   g_object_set_data_full (G_OBJECT (grid), "engines", engines, (GDestroyNotify) g_ptr_array_unref);
-  g_object_set_data_full (G_OBJECT (grid), "general", general, g_object_unref);
+  if (general != NULL)
+    g_object_set_data_full (G_OBJECT (grid), "general", general, g_object_unref);
   gtk_grid_set_column_spacing (grid, 16);
   gtk_grid_set_row_spacing (grid, 8);
   for (guint i = 0; i < G_N_ELEMENTS (headers); i++)
@@ -1224,10 +1267,13 @@ build_language_shortcuts (void)
                              G_CALLBACK (update_language_shortcuts), grid, G_CONNECT_SWAPPED);
   }
   gtk_grid_attach (grid, shortcut_label (NULL), 0, engines->len + 1, 4, 1);
-  g_signal_connect_object (general, "changed::hotkeys",
-                           G_CALLBACK (update_language_shortcuts), grid, G_CONNECT_SWAPPED);
-  g_signal_connect_object (general, "changed::hotkeys-next",
-                           G_CALLBACK (update_language_shortcuts), grid, G_CONNECT_SWAPPED);
+  if (general != NULL)
+  {
+    g_signal_connect_object (general, "changed::hotkeys",
+                             G_CALLBACK (update_language_shortcuts), grid, G_CONNECT_SWAPPED);
+    g_signal_connect_object (general, "changed::hotkeys-next",
+                             G_CALLBACK (update_language_shortcuts), grid, G_CONNECT_SWAPPED);
+  }
   update_language_shortcuts (grid);
   return GTK_WIDGET (grid);
 }
@@ -1393,6 +1439,9 @@ nimfx_settings_accel_init (GtkWindow *window)
 static void
 on_activate (GApplication *app, G_GNUC_UNUSED gpointer user_data)
 {
+  if (!gtk_is_initialized ())
+    gtk_init ();
+
   if (nimfx_settings_window == NULL)
   {
     g_application_hold (app);
@@ -1431,7 +1480,7 @@ main (int argc, char **argv)
   const gchar *wayland_display = g_getenv ("WAYLAND_DISPLAY");
 
   if (display_name && !wayland_display)
-    g_setenv ("GDK_BACKEND", "x11", TRUE);
+    g_setenv ("GDK_BACKEND", "x11", FALSE);
 
   /* Ensure GLib can find compiled schemas even when XDG_DATA_DIRS is misconfigured,
    * without overriding /usr/local or user schema directories when org.nimfx is already found. */
@@ -1453,8 +1502,6 @@ main (int argc, char **argv)
   textdomain (GETTEXT_PACKAGE);
   bind_textdomain_codeset (NIMFX_SETTINGS_XKB_DOMAIN, "UTF-8");
 #endif
-
-  gtk_init ();
 
   g_autoptr(GApplication) app = g_application_new ("org.nimfx.settings", G_APPLICATION_FLAGS_NONE);
   g_signal_connect (app, "activate", G_CALLBACK (on_activate), NULL);

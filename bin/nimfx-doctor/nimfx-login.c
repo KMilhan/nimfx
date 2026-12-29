@@ -25,7 +25,8 @@
 #include <string.h>
 #include <unistd.h>
 
-#define EXPORT_ENVIRONMENT "export $(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)"
+#define EXPORT_ENVIRONMENT        NIMFX_EXPORT_ENVIRONMENT
+#define LEGACY_EXPORT_ENVIRONMENT "export $(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)"
 /* The X11 login script of im-config understands this line. */
 #define RUN_NIMFX "run_im nimfx"
 
@@ -214,11 +215,35 @@ has_line (const gchar *path,
   return FALSE;
 }
 
+static gboolean
+contents_has_line (const gchar *contents,
+                   const gchar *expected)
+{
+  if (contents == NULL)
+    return FALSE;
+
+  g_auto(GStrv) lines = g_strsplit (contents, "\n", -1);
+
+  for (gint i = 0; lines[i] != NULL; i++)
+    if (is_line (lines[i], expected))
+      return TRUE;
+
+  return FALSE;
+}
+
+static gboolean
+is_export_line (const gchar *line)
+{
+  return is_line (line, EXPORT_ENVIRONMENT) || is_line (line, LEGACY_EXPORT_ENVIRONMENT);
+}
+
 typedef struct
 {
   const gchar *path;
   gboolean     created;
+  gboolean     replaced;
   gsize        length;
+  gchar       *original;
   GString     *expected;
 } ProfileChange;
 
@@ -234,12 +259,52 @@ add_export_line (const gchar   *path,
   gboolean                      success;
   gsize                         written = 0;
 
-  if (has_line (path, EXPORT_ENVIRONMENT))
-    return TRUE;
-
   if (!g_file_get_contents (path, &contents, &change->length, NULL) &&
       g_file_test (path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK))
     return FALSE;
+
+  if (contents_has_line (contents, EXPORT_ENVIRONMENT))
+    return TRUE;
+
+  if (contents_has_line (contents, LEGACY_EXPORT_ENVIRONMENT))
+  {
+    g_auto(GStrv)      lines = g_strsplit (contents, "\n", -1);
+    g_autoptr(GString) updated = g_string_new (NULL);
+    gboolean           upgraded = FALSE;
+
+    for (gint i = 0; lines[i] != NULL; i++)
+    {
+      if (is_line (lines[i], LEGACY_EXPORT_ENVIRONMENT))
+      {
+        if (!upgraded)
+        {
+          g_string_append (updated, EXPORT_ENVIRONMENT);
+          upgraded = TRUE;
+        }
+        else
+        {
+          continue;
+        }
+      }
+      else
+      {
+        g_string_append (updated, lines[i]);
+      }
+
+      if (lines[i + 1] != NULL)
+        g_string_append_c (updated, '\n');
+    }
+
+    if (!g_file_replace_contents (file, updated->str, updated->len, NULL, FALSE,
+                                  G_FILE_CREATE_NONE, NULL, NULL, NULL))
+      return FALSE;
+
+    change->path     = path;
+    change->replaced = TRUE;
+    change->original = g_steal_pointer (&contents);
+    change->expected = g_steal_pointer (&updated);
+    return TRUE;
+  }
 
   ends_in_line = contents != NULL && *contents != '\0' && !g_str_has_suffix (contents, "\n");
   text = g_strconcat (ends_in_line ? "\n" : "", EXPORT_ENVIRONMENT, "\n", NULL);
@@ -261,6 +326,7 @@ finish_profile (ProfileChange *change,
                 gboolean       success)
 {
   g_autoptr(GString) expected = change->expected;
+  g_autofree gchar  *original = change->original;
   g_autofree gchar  *current = NULL;
   gsize              length;
 
@@ -272,6 +338,15 @@ finish_profile (ProfileChange *change,
 
   if (change->created)
     g_unlink (change->path);
+  else if (change->replaced)
+  {
+    g_autoptr(GFile)  file = g_file_new_for_path (change->path);
+    g_autoptr(GError) error = NULL;
+
+    if (!g_file_replace_contents (file, original, change->length, NULL, FALSE,
+                                  G_FILE_CREATE_NONE, NULL, NULL, &error))
+      g_warning ("Failed to restore %s: %s", change->path, error->message);
+  }
   else if (truncate (change->path, change->length) != 0)
     g_warning ("Failed to restore %s: %s", change->path, g_strerror (errno));
 }
@@ -286,14 +361,15 @@ remove_export_line (const gchar *path)
   g_autoptr(GFile)   file = g_file_new_for_path (path);
   g_autoptr(GError)  error = NULL;
 
-  if (!has_line (path, EXPORT_ENVIRONMENT) || !g_file_get_contents (path, &contents, NULL, NULL))
+  if ((!has_line (path, EXPORT_ENVIRONMENT) && !has_line (path, LEGACY_EXPORT_ENVIRONMENT)) ||
+      !g_file_get_contents (path, &contents, NULL, NULL))
     return;
 
   lines = g_strsplit (contents, "\n", -1);
 
   for (gint i = 0; lines[i] != NULL; i++)
   {
-    if (is_line (lines[i], EXPORT_ENVIRONMENT))
+    if (is_export_line (lines[i]))
       continue;
 
     g_string_append (rest, lines[i]);

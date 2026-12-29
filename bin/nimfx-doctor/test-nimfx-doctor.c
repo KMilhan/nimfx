@@ -774,7 +774,7 @@ test_compositor (void)
   run_doctor (0);
   assert_result ("[note] X11 programs and Qt 5 programs do not use Nimfx.\n"
                  "    Add this line to ~/.profile, and log in again:\n"
-                 "    export $(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)");
+                 "    " NIMFX_EXPORT_ENVIRONMENT);
   assert_offer ("X11 programs and Qt 5 programs do not use Nimfx.", 0, NULL, NULL);
   write_file ("home/.profile", "umask 022\n");
   run_doctor (0);

@@ -15,13 +15,24 @@ static struct
   NimfxDoctorReport *report;
 } test;
 
+static void
+result_free (gpointer data)
+{
+  NimfxDoctorResult *result = data;
+
+  g_free (result->title);
+  g_free (result->advice);
+  g_free (result->file);
+  g_free (result);
+}
+
 static NimfxDoctorReport *
 report_new (void)
 {
   NimfxDoctorReport *report = g_new0 (NimfxDoctorReport, 1);
 
   report->session = g_strdup ("Nimfx 1.0, Test on X11");
-  report->results = g_ptr_array_new ();
+  report->results = g_ptr_array_new_with_free_func (result_free);
 
   return report;
 }

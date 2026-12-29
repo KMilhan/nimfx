@@ -165,6 +165,9 @@ static inline gchar *
 nimfx_settings_key_label (const NimfxKey *key,
                           const gchar    *value)
 {
+  if (key == NULL || key->keyval == 0)
+    return g_strdup (value);
+
   guint modifiers = key->state & ~(NIMFX_LOCK_MASK | NIMFX_MOD2_MASK);
 
   if (modifiers == 0)
@@ -182,7 +185,7 @@ nimfx_settings_key_label (const NimfxKey *key,
   if (modifiers & NIMFX_MOD4_MASK)
     modifiers |= GDK_SUPER_MASK;
 
-  return key->keyval != 0 ? gtk_accelerator_get_label (key->keyval, modifiers) : g_strdup (value);
+  return gtk_accelerator_get_label (key->keyval, modifiers);
 }
 
 static inline gchar *

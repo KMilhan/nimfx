@@ -25,6 +25,13 @@
 /* Has the variables that select Nimfx. The package installs it. */
 #define NIMFX_ENVIRONMENT_FILE "/etc/input.d/nimfx.conf"
 
+/* Loads systemd environment.d values safely in POSIX sh without word-splitting
+ * or pathname expansion on quoted values, and succeeds if the generator is absent. */
+#define NIMFX_EXPORT_ENVIRONMENT \
+  "if [ -x /usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator ]; then " \
+  "case $- in *a*) eval \"$(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)\";; " \
+  "*) set -a; eval \"$(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)\"; set +a;; esac; fi"
+
 /* The files in the home directory that select Nimfx for new login sessions.
  * system_root is the prefix of the system files: "" except in tests. */
 

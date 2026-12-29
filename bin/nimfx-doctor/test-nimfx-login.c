@@ -23,7 +23,7 @@
 #include <glib/gstdio.h>
 #include <unistd.h>
 
-#define EXPORT_LINE "export $(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)\n"
+#define EXPORT_LINE NIMFX_EXPORT_ENVIRONMENT "\n"
 
 static gboolean disk_is_full;
 
@@ -443,6 +443,32 @@ test_login_not_installed (void)
   remove_tree (root);
 }
 
+static void
+test_login_legacy_upgrade (void)
+{
+  g_autofree gchar *root = make_system_root ();
+  const gchar      *home = g_get_home_dir ();
+  const gchar      *legacy =
+    "export $(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)\n";
+
+  g_autofree gchar *initial = g_strconcat ("export FOO=1\n", legacy, NULL);
+  write_file (home, ".xprofile", initial);
+
+  /* Legacy unquoted export line is upgraded cleanly without duplication. */
+  g_assert_false (nimfx_login_is_selected (root));
+  g_assert_true (nimfx_login_select (root));
+  g_assert_true (nimfx_login_is_selected (root));
+  assert_file (home, ".xprofile", "export FOO=1\n" EXPORT_LINE);
+
+  /* Deselect on openSUSE removes legacy export line too. */
+  write_file (root, "usr/etc/X11/xinit/xinitrc.common", "");
+  write_file (home, ".xim", initial);
+  nimfx_login_deselect (root);
+  assert_file (home, ".xim", "export FOO=1\n");
+
+  remove_tree (root);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -458,6 +484,7 @@ main (int argc, char **argv)
   g_test_add_func ("/login/failure", test_login_failure);
   g_test_add_func ("/login/full_disk", test_login_full_disk);
   g_test_add_func ("/login/not_installed", test_login_not_installed);
+  g_test_add_func ("/login/legacy_upgrade", test_login_legacy_upgrade);
 
   return g_test_run ();
 }

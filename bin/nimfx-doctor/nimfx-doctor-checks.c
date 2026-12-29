@@ -39,7 +39,7 @@
 
 #define AUTOSTART_FILE   "nimfx-autostart.desktop"
 #define KWIN_FILE        "nimfx-kwin.desktop"
-#define LOAD_ENVIRONMENT "export $(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)"
+#define LOAD_ENVIRONMENT NIMFX_EXPORT_ENVIRONMENT
 
 #define ANSWER_TIMEOUT   (2 * G_TIME_SPAN_SECOND)
 #define START_TIMEOUT    (5 * G_TIME_SPAN_SECOND)
@@ -271,8 +271,13 @@ ask_server (gchar **version)
   if (fd < 0)
     return SERVER_IS_GONE;
 
-  if (g_strlcpy (address.sun_path, path, sizeof address.sun_path) >= sizeof address.sun_path ||
-      connect (fd, (struct sockaddr *) &address, sizeof address) != 0)
+  if (g_strlcpy (address.sun_path, path, sizeof address.sun_path) >= sizeof address.sun_path)
+  {
+    close (fd);
+    return SERVER_IS_GONE;
+  }
+
+  if (connect (fd, (struct sockaddr *) &address, sizeof address) != 0)
   {
     /* EAGAIN means that a server is there, but takes no more connections. */
     ServerState state = errno == EAGAIN ? SERVER_IS_SILENT : SERVER_IS_GONE;
@@ -338,7 +343,10 @@ check_server (Session *session)
 
   if (state == SERVER_IS_GONE && may_change (session, NIMFX_DOCTOR_START_SERVER))
   {
-    if (g_spawn_command_line_sync ("nimfx", NULL, NULL, NULL, NULL))
+    gint wait_status = 0;
+
+    if (g_spawn_command_line_sync ("nimfx", NULL, NULL, &wait_status, NULL) &&
+        g_spawn_check_wait_status (wait_status, NULL))
       state = wait_for_server (START_TIMEOUT, &version);
     started = TRUE;
   }
