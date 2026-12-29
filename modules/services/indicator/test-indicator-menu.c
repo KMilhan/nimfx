@@ -148,6 +148,30 @@ test_dbusmenu_tree_and_layout (void)
   g_object_unref (root_menu);
 }
 
+static void
+test_dbusmenu_label_escaping (void)
+{
+  GMenu     *root_menu = g_menu_new ();
+  GMenuItem *item      = g_menu_item_new ("hangul_2_bul", "indicator.engine");
+  GHashTable *id_map   = NULL;
+
+  g_menu_append_item (root_menu, item);
+  NimfxDbusMenuNode *tree = nimfx_dbus_menu_build_tree (G_MENU_MODEL (root_menu), &id_map);
+  g_assert_cmpuint (tree->children->len, ==, 1);
+
+  NimfxDbusMenuNode  *node  = g_ptr_array_index (tree->children, 0);
+  g_autoptr(GVariant) props = g_variant_ref_sink (nimfx_dbus_menu_node_props_variant (node, NULL));
+  const gchar        *label = NULL;
+
+  g_assert_true (g_variant_lookup (props, "label", "&s", &label));
+  g_assert_cmpstr (label, ==, "hangul__2__bul");
+
+  g_hash_table_unref (id_map);
+  nimfx_dbus_menu_node_free (tree);
+  g_object_unref (item);
+  g_object_unref (root_menu);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -155,5 +179,6 @@ main (int argc, char **argv)
   g_test_add_func ("/indicator/menu/parse_engine_method", test_parse_engine_method);
   g_test_add_func ("/indicator/menu/populate_groups", test_populate_method_submenu_groups);
   g_test_add_func ("/indicator/menu/dbusmenu_tree_and_layout", test_dbusmenu_tree_and_layout);
+  g_test_add_func ("/indicator/menu/dbusmenu_label_escaping", test_dbusmenu_label_escaping);
   return g_test_run ();
 }

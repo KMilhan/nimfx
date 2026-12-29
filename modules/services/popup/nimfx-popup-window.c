@@ -166,8 +166,11 @@ place_x11_popup (GtkWidget      *window,
 
   if (NIMFX_SERVICE_IC_GET_CLASS (ic)->has_device_pixels)
   {
-    cursor.x /= scale;
-    cursor.y /= scale;
+    cursor.x      /= scale;
+    cursor.y      /= scale;
+    cursor.width  /= scale;
+    if (cursor.height > 0)
+      cursor.height = MAX (1, cursor.height / scale);
   }
 
   if (!get_monitor_geometry (window, cursor.x, cursor.y, &monitor))
@@ -176,7 +179,8 @@ place_x11_popup (GtkWidget      *window,
   nimfx_popup_compute_position (&cursor, &monitor, width, height, &x, &y);
 
   /* Xlib counts in device pixels. */
-  XMoveResizeWindow (display, xid, x * scale, y * scale, width * scale, height * scale);
+  XMoveResizeWindow (display, xid, x * scale, y * scale,
+                     MAX (1, width * scale), MAX (1, height * scale));
   XRaiseWindow (display, xid);
   XFlush (display);
 }
@@ -254,7 +258,14 @@ static void
 update_candidates (NimfxPopupWindow *window)
 {
   NimfxCandidates *candidates = nimfx_service_ic_get_candidates (window->ic);
-  guint            length     = nimfx_candidates_get_length (candidates);
+
+  if (candidates == NULL)
+  {
+    gtk_widget_set_visible (window->list_box, FALSE);
+    return;
+  }
+
+  guint          length   = nimfx_candidates_get_length (candidates);
   guint            n_pages    = MAX (nimfx_candidates_get_n_pages (candidates), 1);
   gint             selected   = nimfx_candidates_get_selected (candidates);
   GtkListBoxRow   *row;
@@ -271,8 +282,25 @@ update_candidates (NimfxPopupWindow *window)
   gtk_list_box_select_row (window->list, selected < 0 ? NULL :
                            gtk_list_box_get_row_at_index (window->list, selected));
 
-  /* The popup keeps its size on the last page. */
-  gtk_widget_set_size_request (GTK_WIDGET (window->list), LIST_WIDTH, ROW_HEIGHT *
+  /* Keep the popup height stable on shorter last pages, using the measured row
+   * height when font scaling makes rows taller than ROW_HEIGHT. */
+  gint row_height = ROW_HEIGHT;
+
+  for (guint i = 0; i < length; i++)
+  {
+    GtkListBoxRow *visible_row = gtk_list_box_get_row_at_index (window->list, i);
+    gint           nat_height  = 0;
+
+    if (visible_row != NULL)
+    {
+      gtk_widget_measure (GTK_WIDGET (visible_row), GTK_ORIENTATION_VERTICAL, -1,
+                          NULL, &nat_height, NULL, NULL);
+      if (nat_height > row_height)
+        row_height = nat_height;
+    }
+  }
+
+  gtk_widget_set_size_request (GTK_WIDGET (window->list), LIST_WIDTH, row_height *
                                (gint) MAX (nimfx_candidates_get_page_size (candidates), length));
 
   g_signal_handlers_block_by_func (window->pages, on_page_changed, window);
@@ -348,8 +376,15 @@ on_page_changed (GtkAdjustment    *pages,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  if (window->ic)
-    nimfx_service_ic_go_to_page (window->ic, gtk_adjustment_get_value (pages));
+  if (window->ic == NULL)
+    return;
+
+  NimfxCandidates *candidates = nimfx_service_ic_get_candidates (window->ic);
+  gdouble          value      = gtk_adjustment_get_value (pages);
+  guint            page       = value > 0.5 ? (guint) (value + 0.5) : 1;
+
+  if (candidates == NULL || page != nimfx_candidates_get_page (candidates))
+    nimfx_service_ic_go_to_page (window->ic, page);
 }
 
 static const gchar *
@@ -453,8 +488,10 @@ nimfx_popup_window_stop (NimfxService *service)
 
   g_clear_weak_pointer (&window->ic);
   gtk_window_destroy (GTK_WINDOW (g_steal_pointer (&window->window)));
-  gtk_style_context_remove_provider_for_display (gdk_display_get_default (),
-                                                 GTK_STYLE_PROVIDER (window->css_provider));
+  GdkDisplay *display = gdk_display_get_default ();
+  if (display)
+    gtk_style_context_remove_provider_for_display (display,
+                                                   GTK_STYLE_PROVIDER (window->css_provider));
   g_clear_object (&window->css_provider);
 }
 

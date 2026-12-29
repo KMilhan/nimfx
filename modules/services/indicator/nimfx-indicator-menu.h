@@ -231,6 +231,24 @@ nimfx_dbus_menu_want_prop (const gchar *const *property_names,
   return g_strv_contains (property_names, name);
 }
 
+static inline gchar *
+nimfx_dbus_menu_escape_label (const gchar *label)
+{
+  if (strchr (label, '_') == NULL)
+    return NULL;
+
+  GString *escaped = g_string_sized_new (strlen (label) + 4);
+
+  for (const gchar *p = label; *p; p++)
+  {
+    g_string_append_c (escaped, *p);
+    if (*p == '_')
+      g_string_append_c (escaped, '_');
+  }
+
+  return g_string_free (escaped, FALSE);
+}
+
 static inline GVariant *
 nimfx_dbus_menu_node_props_variant (const NimfxDbusMenuNode *node,
                                     const gchar *const      *property_names)
@@ -257,8 +275,11 @@ nimfx_dbus_menu_node_props_variant (const NimfxDbusMenuNode *node,
   }
 
   if (node->label != NULL && nimfx_dbus_menu_want_prop (property_names, "label"))
+  {
+    g_autofree gchar *escaped = nimfx_dbus_menu_escape_label (node->label);
     g_variant_builder_add (&builder, "{sv}", "label",
-                           g_variant_new_string (node->label));
+                           g_variant_new_string (escaped ? escaped : node->label));
+  }
 
   if (node->icon_name != NULL && nimfx_dbus_menu_want_prop (property_names, "icon-name"))
     g_variant_builder_add (&builder, "{sv}", "icon-name",

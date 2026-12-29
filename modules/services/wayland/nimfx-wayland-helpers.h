@@ -97,17 +97,17 @@ nimfx_wayland_get_delete_lengths (const gchar *text,
 
 typedef struct
 {
-  xkb_mod_mask_t shift_mask;
-  xkb_mod_mask_t lock_mask;
-  xkb_mod_mask_t control_mask;
-  xkb_mod_mask_t mod1_mask;
-  xkb_mod_mask_t mod2_mask;
-  xkb_mod_mask_t mod3_mask;
-  xkb_mod_mask_t mod4_mask;
-  xkb_mod_mask_t mod5_mask;
-  xkb_mod_mask_t super_mask;
-  xkb_mod_mask_t hyper_mask;
-  xkb_mod_mask_t meta_mask;
+  xkb_mod_mask_t  shift_mask;
+  xkb_mod_mask_t  lock_mask;
+  xkb_mod_mask_t  control_mask;
+  xkb_mod_mask_t  mod1_mask;
+  xkb_mod_mask_t  mod2_mask;
+  xkb_mod_mask_t  mod3_mask;
+  xkb_mod_mask_t  mod4_mask;
+  xkb_mod_mask_t  mod5_mask;
+  xkb_mod_index_t super_index;
+  xkb_mod_index_t hyper_index;
+  xkb_mod_index_t meta_index;
 } NimfxWaylandModMasks;
 
 static inline xkb_mod_mask_t
@@ -121,7 +121,11 @@ static inline void
 nimfx_wayland_mod_masks_init (NimfxWaylandModMasks *masks,
                               struct xkb_keymap    *keymap)
 {
-  *masks = (NimfxWaylandModMasks) {0};
+  *masks = (NimfxWaylandModMasks) {
+    .super_index = XKB_MOD_INVALID,
+    .hyper_index = XKB_MOD_INVALID,
+    .meta_index  = XKB_MOD_INVALID
+  };
   if (keymap == NULL)
     return;
 
@@ -133,15 +137,20 @@ nimfx_wayland_mod_masks_init (NimfxWaylandModMasks *masks,
   masks->mod3_mask    = nimfx_wayland_modifier_mask (keymap, "Mod3");
   masks->mod4_mask    = nimfx_wayland_modifier_mask (keymap, "Mod4");
   masks->mod5_mask    = nimfx_wayland_modifier_mask (keymap, "Mod5");
-  masks->super_mask   = nimfx_wayland_modifier_mask (keymap, "Super");
-  masks->hyper_mask   = nimfx_wayland_modifier_mask (keymap, "Hyper");
-  masks->meta_mask    = nimfx_wayland_modifier_mask (keymap, "Meta");
+  /* Super, Hyper, and Meta are virtual modifiers (>= index 8) and are not
+   * represented in the 8-bit real modifier mask returned by serialize_mods(). */
+  masks->super_index  = xkb_keymap_mod_get_index (keymap, "Super");
+  masks->hyper_index  = xkb_keymap_mod_get_index (keymap, "Hyper");
+  masks->meta_index   = xkb_keymap_mod_get_index (keymap, "Meta");
 }
 
 static inline NimfxModifierType
 nimfx_wayland_modifiers_from_xkb_state (struct xkb_state            *state,
                                         const NimfxWaylandModMasks  *masks)
 {
+  enum xkb_state_component components = XKB_STATE_MODS_DEPRESSED |
+                                        XKB_STATE_MODS_LATCHED |
+                                        XKB_STATE_MODS_LOCKED;
   xkb_mod_mask_t mask;
   NimfxModifierType modifiers = 0;
 
@@ -149,10 +158,7 @@ nimfx_wayland_modifiers_from_xkb_state (struct xkb_state            *state,
     return 0;
 
   /* Include locked modifiers so CapsLock and NumLock are preserved. */
-  mask = xkb_state_serialize_mods (state,
-                                   XKB_STATE_MODS_DEPRESSED |
-                                   XKB_STATE_MODS_LATCHED |
-                                   XKB_STATE_MODS_LOCKED);
+  mask = xkb_state_serialize_mods (state, components);
   if (mask & masks->shift_mask)
     modifiers |= NIMFX_SHIFT_MASK;
   if (mask & masks->lock_mask)
@@ -169,11 +175,14 @@ nimfx_wayland_modifiers_from_xkb_state (struct xkb_state            *state,
     modifiers |= NIMFX_MOD4_MASK;
   if (mask & masks->mod5_mask)
     modifiers |= NIMFX_MOD5_MASK;
-  if (mask & masks->super_mask)
+  if (masks->super_index != XKB_MOD_INVALID &&
+      xkb_state_mod_index_is_active (state, masks->super_index, components) > 0)
     modifiers |= NIMFX_SUPER_MASK;
-  if (mask & masks->hyper_mask)
+  if (masks->hyper_index != XKB_MOD_INVALID &&
+      xkb_state_mod_index_is_active (state, masks->hyper_index, components) > 0)
     modifiers |= NIMFX_HYPER_MASK;
-  if (mask & masks->meta_mask)
+  if (masks->meta_index != XKB_MOD_INVALID &&
+      xkb_state_mod_index_is_active (state, masks->meta_index, components) > 0)
     modifiers |= NIMFX_META_MASK;
 
   return modifiers;

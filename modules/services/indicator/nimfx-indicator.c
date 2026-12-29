@@ -50,7 +50,7 @@ static const gchar sni_introspection_xml[] =
   "    <property name='Id' type='s' access='read'/>"
   "    <property name='Title' type='s' access='read'/>"
   "    <property name='Status' type='s' access='read'/>"
-  "    <property name='WindowId' type='u' access='read'/>"
+  "    <property name='WindowId' type='i' access='read'/>"
   "    <property name='IconName' type='s' access='read'/>"
   "    <property name='IconPixmap' type='a(iiay)' access='read'/>"
   "    <property name='OverlayIconName' type='s' access='read'/>"
@@ -305,16 +305,17 @@ nimfx_indicator_build_section1 (G_GNUC_UNUSED NimfxIndicator *indicator,
     {
       NimfxMethodInfo **infos = get_method_infos ();
 
-      if (infos != NULL)
+      if (infos != NULL && infos[0] != NULL)
       {
         GMenu *submenu1 = g_menu_new ();
-        engine_menu = g_menu_item_new (schema_name, "indicator.engine");
+        engine_menu = g_menu_item_new (schema_name, NULL);
         g_menu_item_set_submenu (engine_menu, G_MENU_MODEL (submenu1));
         nimfx_indicator_populate_method_submenu (submenu1, engine_ids[i],
                                                  infos, gnome_is_running ());
-        nimfx_method_info_freev (infos);
         g_object_unref (submenu1);
       }
+
+      nimfx_method_info_freev (infos);
     }
 
     if (engine_menu == NULL)
@@ -453,7 +454,7 @@ sni_handle_get_property (G_GNUC_UNUSED GDBusConnection *connection,
   if (g_strcmp0 (property_name, "Status") == 0)
     return g_variant_new_string ("Active");
   if (g_strcmp0 (property_name, "WindowId") == 0)
-    return g_variant_new_uint32 (0);
+    return g_variant_new_int32 (0);
   if (g_strcmp0 (property_name, "IconName") == 0)
     return g_variant_new_string (indicator->icon_name);
   if (g_strcmp0 (property_name, "OverlayIconName") == 0 ||
@@ -530,14 +531,31 @@ dbusmenu_handle_method_call (G_GNUC_UNUSED GDBusConnection *connection,
 
     g_variant_get (parameters, "(ai^a&s)", &ids_iter, &prop_names);
     g_variant_builder_init (&out, G_VARIANT_TYPE ("a(ia{sv})"));
-    while (g_variant_iter_loop (ids_iter, "i", &id))
+    if (g_variant_iter_n_children (ids_iter) == 0)
     {
-      NimfxDbusMenuNode *node = g_hash_table_lookup (indicator->menu_id_map,
-                                                     GINT_TO_POINTER (id));
-      if (node != NULL)
-        g_variant_builder_add (&out, "(i@a{sv})", id,
+      GHashTableIter map_iter;
+      gpointer       key, value;
+
+      g_hash_table_iter_init (&map_iter, indicator->menu_id_map);
+      while (g_hash_table_iter_next (&map_iter, &key, &value))
+      {
+        NimfxDbusMenuNode *node = value;
+        g_variant_builder_add (&out, "(i@a{sv})", node->id,
                                nimfx_dbus_menu_node_props_variant (node,
                                                                    (const gchar *const *) prop_names));
+      }
+    }
+    else
+    {
+      while (g_variant_iter_loop (ids_iter, "i", &id))
+      {
+        NimfxDbusMenuNode *node = g_hash_table_lookup (indicator->menu_id_map,
+                                                       GINT_TO_POINTER (id));
+        if (node != NULL)
+          g_variant_builder_add (&out, "(i@a{sv})", id,
+                                 nimfx_dbus_menu_node_props_variant (node,
+                                                                     (const gchar *const *) prop_names));
+      }
     }
     g_variant_iter_free (ids_iter);
     g_free (prop_names);
@@ -641,8 +659,24 @@ dbusmenu_handle_method_call (G_GNUC_UNUSED GDBusConnection *connection,
   }
   else if (g_strcmp0 (method_name, "AboutToShowGroup") == 0)
   {
+    GVariantIter   *ids_iter = NULL;
+    gint32          id;
+    GVariantBuilder updates;
+    GVariantBuilder errors;
+
+    g_variant_get (parameters, "(ai)", &ids_iter);
+    g_variant_builder_init (&updates, G_VARIANT_TYPE ("ai"));
+    g_variant_builder_init (&errors, G_VARIANT_TYPE ("ai"));
+    while (g_variant_iter_loop (ids_iter, "i", &id))
+    {
+      if (g_hash_table_lookup (indicator->menu_id_map, GINT_TO_POINTER (id)) == NULL)
+        g_variant_builder_add (&errors, "i", id);
+    }
+    g_variant_iter_free (ids_iter);
     g_dbus_method_invocation_return_value (invocation,
-                                           g_variant_new ("(aiai)", NULL, NULL));
+                                           g_variant_new ("(@ai@ai)",
+                                                          g_variant_builder_end (&updates),
+                                                          g_variant_builder_end (&errors)));
   }
   else
   {
@@ -772,14 +806,17 @@ on_bus_ready (G_GNUC_UNUSED GObject *source_object,
     g_clear_error (&error);
   }
 
-  indicator->sni_watcher_id = g_bus_watch_name_on_connection (
-    indicator->bus,
-    SNI_WATCHER_BUS,
-    G_BUS_NAME_WATCHER_FLAGS_NONE,
-    on_sni_watcher_appeared,
-    NULL,
-    indicator,
-    NULL);
+  if (indicator->sni_reg_id != 0)
+  {
+    indicator->sni_watcher_id = g_bus_watch_name_on_connection (
+      indicator->bus,
+      SNI_WATCHER_BUS,
+      G_BUS_NAME_WATCHER_FLAGS_NONE,
+      on_sni_watcher_appeared,
+      NULL,
+      indicator,
+      NULL);
+  }
 }
 
 static void

@@ -51,6 +51,34 @@ nimfx_wayland_ic_set_surrounding (NimfxWaylandIC *wic,
   wic->surrounding_cursor = new_text ? cursor : 0;
 }
 
+/* Wayland input-method strings are limited to 4000 bytes (including NUL). */
+#define MAX_WAYLAND_STRING_BYTES 3999
+
+static gsize
+wayland_chunk_length (const gchar *text,
+                      gsize        remaining)
+{
+  if (remaining <= MAX_WAYLAND_STRING_BYTES)
+    return remaining;
+
+  const gchar *end = g_utf8_find_prev_char (text, text + MAX_WAYLAND_STRING_BYTES + 1);
+
+  return end && end > text ? (gsize) (end - text) : 0;
+}
+
+static gchar *
+truncate_wayland_string (const gchar *text)
+{
+  gsize len = strlen (text);
+
+  if (len <= MAX_WAYLAND_STRING_BYTES)
+    return NULL;
+
+  g_warning ("Wayland preedit exceeded %d bytes; truncating", MAX_WAYLAND_STRING_BYTES);
+
+  return g_strndup (text, wayland_chunk_length (text, len));
+}
+
 /* With this protocol, a commit applies all requests before it at once. */
 static void
 send_v2 (NimfxWaylandIC *wic)
@@ -62,14 +90,34 @@ send_v2 (NimfxWaylandIC *wic)
                                                  wic->delete_after);
 
   if (wic->commit_text->len > 0)
-    zwp_input_method_v2_commit_string (input_method, wic->commit_text->str);
+  {
+    const gchar *p         = wic->commit_text->str;
+    gsize        remaining = wic->commit_text->len;
+
+    while (remaining > MAX_WAYLAND_STRING_BYTES)
+    {
+      gsize chunk_len = wayland_chunk_length (p, remaining);
+      if (chunk_len == 0)
+        break;
+      g_autofree gchar *chunk = g_strndup (p, chunk_len);
+      zwp_input_method_v2_commit_string (input_method, chunk);
+      zwp_input_method_v2_commit (input_method, wic->wayland->serial);
+      p         += chunk_len;
+      remaining -= chunk_len;
+    }
+
+    if (remaining > 0 && remaining <= MAX_WAYLAND_STRING_BYTES)
+      zwp_input_method_v2_commit_string (input_method, p);
+  }
 
   if (*wic->preedit_string)
   {
-    glong   n_chars = g_utf8_strlen (wic->preedit_string, -1);
-    int32_t cursor  = byte_offset_int (wic->preedit_string, n_chars, wic->preedit_cursor);
+    g_autofree gchar *cut     = truncate_wayland_string (wic->preedit_string);
+    const gchar      *preedit = cut ? cut : wic->preedit_string;
+    glong             n_chars = g_utf8_strlen (preedit, -1);
+    int32_t           cursor  = byte_offset_int (preedit, n_chars, wic->preedit_cursor);
 
-    zwp_input_method_v2_set_preedit_string (input_method, wic->preedit_string, cursor, cursor);
+    zwp_input_method_v2_set_preedit_string (input_method, preedit, cursor, cursor);
   }
 
   zwp_input_method_v2_commit (input_method, wic->wayland->serial);
@@ -79,8 +127,9 @@ static void
 send_preedit_v1 (NimfxWaylandIC *wic)
 {
   struct zwp_input_method_context_v1 *context = wic->wayland->context;
-  const gchar *text    = wic->preedit_string;
-  glong        n_chars = g_utf8_strlen (text, -1);
+  g_autofree gchar *cut     = truncate_wayland_string (wic->preedit_string);
+  const gchar      *text    = cut ? cut : wic->preedit_string;
+  glong             n_chars = g_utf8_strlen (text, -1);
 
   for (gint i = 0; wic->preedit_attrs && wic->preedit_attrs[i]; i++)
   {
@@ -112,8 +161,29 @@ send_v1 (NimfxWaylandIC *wic)
 
   /* The program also deletes the text with this. */
   if (has_commit)
-    zwp_input_method_context_v1_commit_string (context, wic->wayland->serial,
-                                               wic->commit_text->str);
+  {
+    if (wic->commit_text->len <= MAX_WAYLAND_STRING_BYTES)
+    {
+      zwp_input_method_context_v1_commit_string (context, wic->wayland->serial,
+                                                 wic->commit_text->str);
+    }
+    else
+    {
+      const gchar *p         = wic->commit_text->str;
+      gsize        remaining = wic->commit_text->len;
+
+      while (remaining > 0)
+      {
+        gsize chunk_len = wayland_chunk_length (p, remaining);
+        if (chunk_len == 0)
+          break;
+        g_autofree gchar *chunk = g_strndup (p, chunk_len);
+        zwp_input_method_context_v1_commit_string (context, wic->wayland->serial, chunk);
+        p         += chunk_len;
+        remaining -= chunk_len;
+      }
+    }
+  }
 
   if (!has_commit || *wic->preedit_string)
     send_preedit_v1 (wic);

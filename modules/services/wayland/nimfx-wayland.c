@@ -148,7 +148,13 @@ nimfx_wayland_release_forwarded_keys (NimfxWayland *wayland)
   g_hash_table_iter_init (&iter, wayland->forwarded_keys);
   while (g_hash_table_iter_next (&iter, &key, &time))
   {
-    if (wayland->virtual_keyboard != NULL)
+    if (wayland->context != NULL)
+      zwp_input_method_context_v1_key (wayland->context,
+                                       0,
+                                       GPOINTER_TO_UINT (time),
+                                       GPOINTER_TO_UINT (key),
+                                       WL_KEYBOARD_KEY_STATE_RELEASED);
+    else if (wayland->virtual_keyboard != NULL)
       zwp_virtual_keyboard_v1_key (wayland->virtual_keyboard,
                                    GPOINTER_TO_UINT (time),
                                    GPOINTER_TO_UINT (key),
@@ -163,7 +169,7 @@ nimfx_wayland_reset_keymap (NimfxWayland *wayland)
   nimfx_wayland_stop_repeat (wayland);
   g_clear_pointer (&wayland->state, xkb_state_unref);
   g_clear_pointer (&wayland->keymap, xkb_keymap_unref);
-  wayland->mod_masks = (NimfxWaylandModMasks) {0};
+  nimfx_wayland_mod_masks_init (&wayland->mod_masks, NULL);
 }
 
 static void
@@ -179,6 +185,15 @@ static void
 nimfx_wayland_clear_context (NimfxWayland *wayland)
 {
   nimfx_wayland_release_forwarded_keys (wayland);
+  /* Clear depressed/latched modifiers on the persistent virtual keyboard so they
+   * do not remain stuck in the compositor after deactivation. */
+  if (wayland->virtual_keyboard != NULL && wayland->vk_has_keymap &&
+      wayland->sent_modifiers.is_known &&
+      (wayland->sent_modifiers.depressed != 0 || wayland->sent_modifiers.latched != 0))
+    zwp_virtual_keyboard_v1_modifiers (wayland->virtual_keyboard,
+                                       0, 0,
+                                       wayland->sent_modifiers.locked,
+                                       wayland->sent_modifiers.group);
   g_clear_pointer (&wayland->keyboard, wl_keyboard_destroy);
   g_clear_pointer (&wayland->context, zwp_input_method_context_v1_destroy);
   g_clear_pointer (&wayland->keyboard_grab_v2, zwp_input_method_keyboard_grab_v2_release);
@@ -394,7 +409,7 @@ nimfx_wayland_load_keymap (NimfxWayland *wayland,
     return FALSE;
   }
 
-  map_str = mmap (NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+  map_str = mmap (NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
   if (map_str == MAP_FAILED)
   {
     nimfx_wayland_reset_keymap (wayland);
@@ -874,6 +889,9 @@ v2_deactivate_now (NimfxWayland *wayland)
   if (!wayland->v2_active)
     return;
 
+  /* Clear active state before focus_out so draining pending keys cannot flush
+   * the old context's commit/preedit into the next text input. */
+  wayland->v2_active = FALSE;
   nimfx_service_ic_focus_out (NIMFX_SERVICE_IC (wayland->wic));
   /* The text input is gone. This text must not land in the next one. */
   nimfx_wayland_ic_discard (wayland->wic);
@@ -896,10 +914,11 @@ v2_handle_done (void *data,
 
   wayland->pending_activate = FALSE;
   nimfx_wayland_clear_pending_v2 (wayland);
-  wayland->serial++;
 
   if (want_active && wayland->v2_active && saw_activate)
     v2_deactivate_now (wayland);
+
+  wayland->serial++;
 
   if (want_active && !wayland->v2_active)
   {
@@ -930,6 +949,8 @@ v2_handle_done (void *data,
   {
     if (has_surrounding)
       nimfx_wayland_ic_set_surrounding (wayland->wic, surrounding, surrounding_cursor);
+    else if (change_cause == NIMFX_WAYLAND_CHANGE_CAUSE_OTHER)
+      nimfx_wayland_ic_set_surrounding (wayland->wic, NULL, 0);
 
     /* The client keeps showing the preedit until the input method replaces it,
      * so let the engine commit its text and clear the preedit. */
@@ -1272,7 +1293,19 @@ nimfx_wayland_start (NimfxService *service)
   if (type && g_strcmp0 (type, "wayland"))
     return FALSE;
 
-  wayland->display = wl_display_connect (NULL);
+  static gboolean wayland_socket_consumed = FALSE;
+  const gchar    *socket_env = !wayland_socket_consumed ? g_getenv ("NIMFX_WAYLAND_SOCKET") : NULL;
+  guint64         socket_fd;
+
+  if (socket_env && g_ascii_string_to_unsigned (socket_env, 10, 0, G_MAXINT, &socket_fd, NULL))
+  {
+    wayland_socket_consumed = TRUE;
+    wayland->display = wl_display_connect_to_fd ((int) socket_fd);
+  }
+  else
+  {
+    wayland->display = wl_display_connect (NULL);
+  }
   if (wayland->display == NULL)
   {
     g_warning (G_STRLOC ": %s: wl_display_connect() failed", G_STRFUNC);

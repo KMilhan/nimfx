@@ -289,6 +289,8 @@ static const struct wl_buffer_listener buffer_listener = {
   .release = on_buffer_release,
 };
 
+static void destroy_surface (NimfxWaylandPopup *popup);
+
 /* Returns memory that the compositor can read too, or NULL. */
 static void *
 create_buffer (NimfxWaylandPopup  *popup,
@@ -297,6 +299,9 @@ create_buffer (NimfxWaylandPopup  *popup,
                gint                stride,
                struct wl_buffer  **buffer)
 {
+  if (stride <= 0 || height <= 0 || width <= 0 || popup->shm == NULL)
+    return NULL;
+
   gsize  size   = (gsize) stride * height;
   gint   fd     = memfd_create ("nimfx-popup", MFD_CLOEXEC);
   void  *pixels = MAP_FAILED;
@@ -312,10 +317,21 @@ create_buffer (NimfxWaylandPopup  *popup,
   {
     struct wl_shm_pool *pool = wl_shm_create_pool (popup->shm, fd, size);
 
-    *buffer = wl_shm_pool_create_buffer (pool, 0, width, height, stride, WL_SHM_FORMAT_ARGB8888);
-    wl_shm_pool_destroy (pool);
-    wl_buffer_add_listener (*buffer, &buffer_listener, popup);
-    g_ptr_array_add (popup->buffers, *buffer);
+    *buffer = pool ? wl_shm_pool_create_buffer (pool, 0, width, height, stride,
+                                                WL_SHM_FORMAT_ARGB8888) : NULL;
+    if (pool)
+      wl_shm_pool_destroy (pool);
+
+    if (*buffer == NULL)
+    {
+      munmap (pixels, size);
+      pixels = MAP_FAILED;
+    }
+    else
+    {
+      wl_buffer_add_listener (*buffer, &buffer_listener, popup);
+      g_ptr_array_add (popup->buffers, *buffer);
+    }
   }
 
   if (fd >= 0)
@@ -355,12 +371,23 @@ draw (NimfxWaylandPopup *popup,
   gint              height   = rows_end + (n_pages > 1 ? FOOTER_HEIGHT : 0) + BORDER;
   gint              stride   = cairo_format_stride_for_width (CAIRO_FORMAT_ARGB32,
                                                               popup->width * scale);
+  if (stride <= 0 || height <= 0)
+  {
+    destroy_surface (popup);
+    return;
+  }
+
   struct wl_buffer *buffer;
   void             *pixels   = create_buffer (popup, popup->width * scale, height * scale,
                                               stride, &buffer);
 
   if (pixels == NULL)
+  {
+    /* Avoid leaving an uncommitted surface whose draw timer would permanently
+     * disable Wayland popups after a transient buffer allocation failure. */
+    destroy_surface (popup);
     return;
+  }
 
   cairo_surface_t *picture = cairo_image_surface_create_for_data (pixels, CAIRO_FORMAT_ARGB32,
                                                                   popup->width * scale,
@@ -521,18 +548,26 @@ set_pointer_image (NimfxWaylandPopup *popup,
     popup->pointer_theme = wl_cursor_theme_load (g_getenv ("XCURSOR_THEME"),
                                                  size && atoi (size) > 0 ? atoi (size) : 24,
                                                  popup->shm);
-    popup->pointer_image = wl_compositor_create_surface (popup->compositor);
   }
 
-  struct wl_cursor *cursor = popup->pointer_theme ?
-    wl_cursor_theme_get_cursor (popup->pointer_theme, "left_ptr") : NULL;
-
-  if (cursor == NULL)
+  if (popup->pointer_theme == NULL)
     return;
 
-  struct wl_cursor_image *image = cursor->images[0];
+  if (popup->pointer_image == NULL)
+    popup->pointer_image = wl_compositor_create_surface (popup->compositor);
 
-  wl_surface_attach (popup->pointer_image, wl_cursor_image_get_buffer (image), 0, 0);
+  struct wl_cursor *cursor = wl_cursor_theme_get_cursor (popup->pointer_theme, "left_ptr");
+
+  if (cursor == NULL || cursor->image_count == 0 || popup->pointer_image == NULL)
+    return;
+
+  struct wl_cursor_image *image  = cursor->images[0];
+  struct wl_buffer       *buffer = wl_cursor_image_get_buffer (image);
+
+  if (buffer == NULL)
+    return;
+
+  wl_surface_attach (popup->pointer_image, buffer, 0, 0);
   wl_surface_damage (popup->pointer_image, 0, 0, image->width, image->height);
   wl_surface_commit (popup->pointer_image);
   wl_pointer_set_cursor (popup->pointer, serial, popup->pointer_image,
