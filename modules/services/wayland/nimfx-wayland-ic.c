@@ -53,30 +53,35 @@ nimfx_wayland_ic_set_surrounding (NimfxWaylandIC *wic,
 
 /* Wayland input-method strings are limited to 4000 bytes (including NUL). */
 #define MAX_WAYLAND_STRING_BYTES 3999
+/* zwp_input_method_context_v1.preedit_string sends both text and commit strings
+ * in one 4096-byte Wayland message, so each copy must fit within half. */
+#define MAX_WAYLAND_V1_PREEDIT_BYTES 1999
 
 static gsize
 wayland_chunk_length (const gchar *text,
-                      gsize        remaining)
+                      gsize        remaining,
+                      gsize        max_bytes)
 {
-  if (remaining <= MAX_WAYLAND_STRING_BYTES)
+  if (remaining <= max_bytes)
     return remaining;
 
-  const gchar *end = g_utf8_find_prev_char (text, text + MAX_WAYLAND_STRING_BYTES + 1);
+  const gchar *end = g_utf8_find_prev_char (text, text + max_bytes + 1);
 
   return end && end > text ? (gsize) (end - text) : 0;
 }
 
 static gchar *
-truncate_wayland_string (const gchar *text)
+truncate_wayland_string (const gchar *text,
+                         gsize        max_bytes)
 {
   gsize len = strlen (text);
 
-  if (len <= MAX_WAYLAND_STRING_BYTES)
+  if (len <= max_bytes)
     return NULL;
 
-  g_warning ("Wayland preedit exceeded %d bytes; truncating", MAX_WAYLAND_STRING_BYTES);
+  g_warning ("Wayland preedit exceeded %" G_GSIZE_FORMAT " bytes; truncating", max_bytes);
 
-  return g_strndup (text, wayland_chunk_length (text, len));
+  return g_strndup (text, wayland_chunk_length (text, len, max_bytes));
 }
 
 /* With this protocol, a commit applies all requests before it at once. */
@@ -96,7 +101,7 @@ send_v2 (NimfxWaylandIC *wic)
 
     while (remaining > MAX_WAYLAND_STRING_BYTES)
     {
-      gsize chunk_len = wayland_chunk_length (p, remaining);
+      gsize chunk_len = wayland_chunk_length (p, remaining, MAX_WAYLAND_STRING_BYTES);
       if (chunk_len == 0)
         break;
       g_autofree gchar *chunk = g_strndup (p, chunk_len);
@@ -112,7 +117,8 @@ send_v2 (NimfxWaylandIC *wic)
 
   if (*wic->preedit_string)
   {
-    g_autofree gchar *cut     = truncate_wayland_string (wic->preedit_string);
+    g_autofree gchar *cut     = truncate_wayland_string (wic->preedit_string,
+                                                         MAX_WAYLAND_STRING_BYTES);
     const gchar      *preedit = cut ? cut : wic->preedit_string;
     glong             n_chars = g_utf8_strlen (preedit, -1);
     int32_t           cursor  = byte_offset_int (preedit, n_chars, wic->preedit_cursor);
@@ -127,7 +133,8 @@ static void
 send_preedit_v1 (NimfxWaylandIC *wic)
 {
   struct zwp_input_method_context_v1 *context = wic->wayland->context;
-  g_autofree gchar *cut     = truncate_wayland_string (wic->preedit_string);
+  g_autofree gchar *cut     = truncate_wayland_string (wic->preedit_string,
+                                                       MAX_WAYLAND_V1_PREEDIT_BYTES);
   const gchar      *text    = cut ? cut : wic->preedit_string;
   glong             n_chars = g_utf8_strlen (text, -1);
 
@@ -174,7 +181,7 @@ send_v1 (NimfxWaylandIC *wic)
 
       while (remaining > 0)
       {
-        gsize chunk_len = wayland_chunk_length (p, remaining);
+        gsize chunk_len = wayland_chunk_length (p, remaining, MAX_WAYLAND_STRING_BYTES);
         if (chunk_len == 0)
           break;
         g_autofree gchar *chunk = g_strndup (p, chunk_len);
