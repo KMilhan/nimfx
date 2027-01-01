@@ -25,6 +25,7 @@
 #include <gtk/gtkimmodule.h>
 #include <glib/gi18n.h>
 #include <nimfx.h>
+#include "../nimfx-key-state.h"
 #include "nimfx-gtk-preedit.h"
 #include "nimfx-gtk-terminal.h"
 #include <X11/XKBlib.h>
@@ -83,6 +84,7 @@ struct _NimfxGtkIMContext
   gboolean      has_focus;
   gboolean      has_event_filter;
   gboolean      is_destroying;
+  GHashTable   *keys_down;
   HookedKeyEvent hooked_unhandled[MAX_HOOKED_UNHANDLED];
   guint          hooked_unhandled_len;
 };
@@ -93,25 +95,6 @@ struct _NimfxGtkIMContextClass
 };
 
 G_DEFINE_DYNAMIC_TYPE (NimfxGtkIMContext, nimfx_gtk_im_context, GTK_TYPE_IM_CONTEXT);
-
-static NimfxEvent *
-translate_gdk_event_key (GdkEventKey *event)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxEvent *nimfx_event = nimfx_event_new (NIMFX_EVENT_NOTHING);
-
-  if (event->type == GDK_KEY_PRESS)
-    nimfx_event->key.type = NIMFX_EVENT_KEY_PRESS;
-  else
-    nimfx_event->key.type = NIMFX_EVENT_KEY_RELEASE;
-
-  nimfx_event->key.state  = event->state;
-  nimfx_event->key.keyval = event->keyval;
-  nimfx_event->key.hardware_keycode = event->hardware_keycode;
-
-  return nimfx_event;
-}
 
 static NimfxEvent *
 translate_raw_xkey (GdkDisplay    *display,
@@ -131,7 +114,7 @@ translate_raw_xkey (GdkDisplay    *display,
   if (keymap)
   {
     /* Keep consumed modifiers in event->key.state: engines such as libhangul
-     * read NIMFX_SHIFT_MASK from state, matching translate_gdk_event_key. */
+     * read NIMFX_SHIFT_MASK from state. */
     gdk_keymap_translate_keyboard_state (keymap,
                                          nimfx_event->key.hardware_keycode,
                                          nimfx_event->key.state,
@@ -144,19 +127,16 @@ translate_raw_xkey (GdkDisplay    *display,
 }
 
 static NimfxEvent *
-translate_xkey_event (GdkDisplay *display,
-                      XEvent     *xevent)
+translate_xkey_event (GdkDisplay    *display,
+                      XEvent        *xevent,
+                      NimfxEventType type)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   GdkKeymap *keymap = gdk_keymap_get_for_display (display ? display : gdk_display_get_default ());
   gint       group  = keymap ? gdk_x11_keymap_get_group_for_state (keymap, xevent->xkey.state) : 0;
 
-  return translate_raw_xkey (display,
-                             xevent->type == KeyPress ? NIMFX_EVENT_KEY_PRESS : NIMFX_EVENT_KEY_RELEASE,
-                             xevent->xkey.state,
-                             xevent->xkey.keycode,
-                             group);
+  return translate_raw_xkey (display, type, xevent->xkey.state, xevent->xkey.keycode, group);
 }
 
 #ifdef HAVE_XINPUT2
@@ -286,16 +266,21 @@ nimfx_gtk_im_context_filter_keypress (GtkIMContext *context,
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (context));
   gboolean had_focus     = a_context->has_focus;
   gboolean already_tried = take_hooked_unhandled (a_context, event);
+  NimfxEventType type = NIMFX_EVENT_NOTHING;
 
-  if (!already_tried && event->type == GDK_KEY_PRESS)
-    nimfx_gtk_im_context_update_password_mode (a_context);
+  if (!already_tried)
+  {
+    type = nimfx_key_event_type (&a_context->keys_down, event->hardware_keycode,
+                                 event->type == GDK_KEY_PRESS);
+    if (event->type == GDK_KEY_PRESS)
+      nimfx_gtk_im_context_update_password_mode (a_context);
+  }
   if (a_context->is_destroying || (had_focus && !a_context->has_focus))
     return FALSE;
   if (!already_tried && a_context->im && a_context->compose != NIMFX_GTK_COMPOSE_ACTIVE)
   {
-    NimfxEvent *nimfx_event = translate_gdk_event_key (event);
-    gboolean handled = nimfx_im_filter_event (a_context->im, nimfx_event);
-    nimfx_event_free (nimfx_event);
+    NimfxEvent key = { .key = { type, event->state, event->keyval, event->hardware_keycode } };
+    gboolean handled = nimfx_im_filter_event (a_context->im, &key);
 
     if (handled || a_context->is_destroying || (had_focus && !a_context->has_focus))
       return handled;
@@ -356,11 +341,13 @@ on_gdk_x_event (XEvent           *xevent,
     case KeyRelease:
       if (context->is_hook_gdk_event_key && context->compose != NIMFX_GTK_COMPOSE_ACTIVE)
       {
+        NimfxEventType type = nimfx_key_event_type (&context->keys_down, xevent->xkey.keycode,
+                                                    xevent->type == KeyPress);
         if (xevent->type == KeyPress)
           nimfx_gtk_im_context_update_password_mode (context);
         if (context->is_destroying || !context->has_focus || !context->im)
           return GDK_FILTER_CONTINUE;
-        NimfxEvent *nimfx_event = translate_xkey_event (display, xevent);
+        NimfxEvent *nimfx_event = translate_xkey_event (display, xevent, type);
         retval = nimfx_im_filter_event (context->im, nimfx_event);
         nimfx_event_free (nimfx_event);
         if (!retval && !context->is_destroying)
@@ -548,7 +535,11 @@ nimfx_gtk_im_context_set_client_window (GtkIMContext *context,
 
   NimfxGtkIMContext *a_context = NIMFX_GTK_IM_CONTEXT (context);
 
-  g_set_object (&a_context->client_window, window);
+  if (g_set_object (&a_context->client_window, window))
+  {
+    g_clear_pointer (&a_context->keys_down, g_hash_table_unref);
+    a_context->hooked_unhandled_len = 0;
+  }
   nimfx_gtk_im_context_clear_cursor_origin (a_context);
 }
 
@@ -612,6 +603,7 @@ nimfx_gtk_im_context_focus_out (GtkIMContext *context)
 
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (context));
   a_context->has_focus = FALSE;
+  g_clear_pointer (&a_context->keys_down, g_hash_table_unref);
   a_context->hooked_unhandled_len = 0;
   if (a_context->im)
     nimfx_im_focus_out (a_context->im);
@@ -899,6 +891,7 @@ on_changed_hook_gdk_event_key (G_GNUC_UNUSED GSettings        *settings,
 
   context->is_hook_gdk_event_key =
     g_settings_get_boolean (context->settings, key);
+  g_clear_pointer (&context->keys_down, g_hash_table_unref);
 
   nimfx_gtk_im_context_update_event_filter (context);
 }
@@ -983,6 +976,7 @@ nimfx_gtk_im_context_dispose (GObject *object)
   context->is_destroying = TRUE;
   context->compose = NIMFX_GTK_COMPOSE_IDLE;
   context->has_focus = FALSE;
+  g_clear_pointer (&context->keys_down, g_hash_table_unref);
   context->hooked_unhandled_len = 0;
 
   /* STEP 2: Disconnect all signals */

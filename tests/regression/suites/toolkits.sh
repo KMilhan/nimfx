@@ -55,6 +55,24 @@ case_click_beside_entry() {
     expect_text '한' "${1}a click beside the entry commits the syllable"
 }
 
+# Releasing Shift first changes the modifiers of later Space repeats on X11.
+case_held_hotkey() {
+    clear_entry || { fail "$1: cannot clear the entry"; return; }
+    inject down $KEY_LEFTSHIFT
+    inject down $KEY_SPACE
+    sleep 1.3
+    inject up $KEY_LEFTSHIFT
+    sleep 0.75
+    inject up $KEY_SPACE
+    inject tap $KEY_G $KEY_K $KEY_S $KEY_SPACE
+    expect_text 'gks ' "$1: held Shift+Space switches once without inserting spaces"
+    inject down $KEY_LEFTSHIFT
+    inject tap $KEY_SPACE
+    inject up $KEY_LEFTSHIFT
+    inject tap $KEY_G $KEY_K $KEY_S $KEY_SPACE
+    expect_text 'gks 한 ' "$1: the next Shift+Space switches back"
+}
+
 # The input modules of the toolkits leave the list of candidates to the daemon. A
 # Wayland program cannot tell where its window is, so there the list opens at the
 # bottom of the screen.
@@ -87,6 +105,9 @@ check() {
         if [[ $name == Qt* ]]; then
             case_repeated_consonant "$name: "
             case_click_beside_entry "$name: "
+        fi
+        if [[ $name == GTK* ]]; then
+            case_held_hotkey "$name"
         fi
         cp "$probe_log" "$results/$(tr -c '[:alnum:]\n' '-' <<< "$name").log"
     fi

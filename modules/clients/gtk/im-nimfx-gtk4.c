@@ -25,6 +25,7 @@
 #include <glib/gi18n.h>
 #include <nimfx.h>
 #include <gio/gio.h>
+#include "../nimfx-key-state.h"
 #include "nimfx-gtk-preedit.h"
 #include "nimfx-gtk-terminal.h"
 
@@ -73,6 +74,7 @@ struct _NimfxGtk4IMContext
   gint          cursor_surface_height;
   gint64        cursor_base_time;
   GtkEventController *key_controller;
+  GHashTable         *keys_down;
   NimfxGtkEventDedup  unhandled_event;
   gboolean            unhandled_event_retval;
   gboolean      has_focus;
@@ -209,26 +211,6 @@ on_beep (G_GNUC_UNUSED NimfxIM *im, NimfxGtk4IMContext *context)
     gdk_display_beep (display);
 }
 
-/* Key event handling */
-static NimfxEvent *
-translate_gdk_event_key (GdkEvent *event)
-{
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
-  NimfxEvent *nimfx_event = nimfx_event_new (NIMFX_EVENT_NOTHING);
-
-  if (gdk_event_get_event_type (event) == GDK_KEY_PRESS)
-    nimfx_event->key.type = NIMFX_EVENT_KEY_PRESS;
-  else
-    nimfx_event->key.type = NIMFX_EVENT_KEY_RELEASE;
-
-  nimfx_event->key.state = gdk_event_get_modifier_state (event);
-  nimfx_event->key.keyval = gdk_key_event_get_keyval (event);
-  nimfx_event->key.hardware_keycode = gdk_key_event_get_keycode (event);
-
-  return nimfx_event;
-}
-
 static void
 nimfx_gtk4_im_context_clear_unhandled_event (NimfxGtk4IMContext *context)
 {
@@ -305,6 +287,9 @@ nimfx_gtk4_im_context_dispatch_event (NimfxGtk4IMContext *context,
   g_autoptr(GObject) self_ref = g_object_ref (G_OBJECT (context));
   gboolean had_focus = context->has_focus;
   gboolean retval = FALSE;
+  guint code = gdk_key_event_get_keycode (event);
+  NimfxEventType type = nimfx_key_event_type (&context->keys_down, code,
+                                              event_type == GDK_KEY_PRESS);
 
   if (event_type == GDK_KEY_PRESS)
     nimfx_gtk4_im_context_update_password_mode (context);
@@ -314,9 +299,9 @@ nimfx_gtk4_im_context_dispatch_event (NimfxGtk4IMContext *context,
   if ((!had_focus || context->has_focus) &&
       context->compose != NIMFX_GTK_COMPOSE_ACTIVE)
   {
-    NimfxEvent *nimfx_event = translate_gdk_event_key (event);
-    retval = nimfx_im_filter_event (context->im, nimfx_event);
-    nimfx_event_free (nimfx_event);
+    NimfxEvent key = { .key = { type, gdk_event_get_modifier_state (event),
+                                gdk_key_event_get_keyval (event), code } };
+    retval = nimfx_im_filter_event (context->im, &key);
 
     g_debug ("GTK4 IM: nimfx_im_filter_event returned %s", retval ? "TRUE" : "FALSE");
 
@@ -521,6 +506,8 @@ nimfx_gtk4_im_context_set_client_widget (GtkIMContext *context, GtkWidget *widge
 
   NimfxGtk4IMContext *nimfx_context = NIMFX_GTK4_IM_CONTEXT (context);
 
+  if (nimfx_context->client_widget != widget)
+    g_clear_pointer (&nimfx_context->keys_down, g_hash_table_unref);
   nimfx_gtk4_im_context_clear_unhandled_event (nimfx_context);
   nimfx_gtk4_im_context_disconnect_client_widget (nimfx_context);
   nimfx_context->client_widget = widget;
@@ -655,6 +642,7 @@ nimfx_gtk4_im_context_focus_out (GtkIMContext *context)
   g_autoptr(GObject)  retained      = g_object_ref (G_OBJECT (context));
 
   nimfx_context->has_focus = FALSE;
+  g_clear_pointer (&nimfx_context->keys_down, g_hash_table_unref);
   nimfx_gtk4_im_context_clear_unhandled_event (nimfx_context);
   if (nimfx_context->im)
     nimfx_im_focus_out (nimfx_context->im);
@@ -927,6 +915,7 @@ nimfx_gtk4_im_context_dispose (GObject *object)
     g_signal_handlers_disconnect_by_data (context->simple, context);
 
   nimfx_gtk4_im_context_clear_unhandled_event (context);
+  g_clear_pointer (&context->keys_down, g_hash_table_unref);
   nimfx_gtk4_im_context_disconnect_client_widget (context);
 
   /* STEP 3: Clean up key controller */

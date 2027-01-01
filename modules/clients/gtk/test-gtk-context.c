@@ -150,8 +150,13 @@ send_key (GtkIMContext    *context,
                                     device, GDK_CURRENT_TIME, keys[0].keycode,
                                     state, keys[0].group);
 #else
+  GdkKeymap *keymap = gdk_keymap_get_for_display (display);
+  g_autofree GdkKeymapKey *keys = NULL;
+  gint n_keys;
   GdkEvent *event = gdk_event_new (press ? GDK_KEY_PRESS : GDK_KEY_RELEASE);
 
+  g_assert_true (gdk_keymap_get_entries_for_keyval (keymap, keyval, &keys, &n_keys));
+  event->key.hardware_keycode = keys[0].keycode;
   event->key.window = g_object_ref (gtk_widget_get_window (window));
   event->key.state  = state;
   event->key.keyval = keyval;
@@ -476,6 +481,35 @@ test_post_dispose_notify_input_purpose (gconstpointer im_context_type)
 }
 
 static void
+test_key_repeat (gconstpointer im_context_type)
+{
+  TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+  GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+  GtkWidget    *window  = open_window (context);
+
+  gtk_im_context_focus_in (context);
+  send_key (context, window, GDK_KEY_space, GDK_SHIFT_MASK, TRUE);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_PRESS);
+  send_key (context, window, GDK_KEY_Shift_L, GDK_SHIFT_MASK, FALSE);
+  send_key (context, window, GDK_KEY_space, 0, TRUE);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_REPEAT);
+  send_key (context, window, GDK_KEY_space, 0, FALSE);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_RELEASE);
+  send_key (context, window, GDK_KEY_space, 0, TRUE);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_PRESS);
+
+  /* Another widget may get the release. */
+  gtk_im_context_focus_out (context);
+  gtk_im_context_focus_in (context);
+  send_key (context, window, GDK_KEY_space, GDK_SHIFT_MASK, TRUE);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_PRESS);
+
+  g_object_unref (context);
+  close_window (window);
+  test_server_stop (server);
+}
+
+static void
 test_password_mode_only_on_key_press (gconstpointer im_context_type)
 {
   TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
@@ -650,6 +684,11 @@ test_gtk3_xevent_and_xi2_filter (gconstpointer im_context_type)
   xev.xkey.keycode = XKeysymToKeycode (xdisp, XK_a);
   g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_REMOVE);
   test_server_assert_requests (server, "A.key(a)", TRUE);
+  g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_REMOVE);
+  test_server_assert_requests (server, "A.repeat(a)", TRUE);
+  xev.type = KeyRelease;
+  g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_REMOVE);
+  test_server_assert_requests (server, "A.key(a)", TRUE);
 
 #ifdef HAVE_XINPUT2
   int xi_op = get_xi2_opcode (gdk_window_get_display (gdk_win));
@@ -719,10 +758,19 @@ test_gtk3_disposed_and_destroyed_window_guards (gconstpointer im_context_type)
   GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
   GtkWidget    *window  = open_window (context);
   GdkRectangle  area    = { 10, 20, 4, 20 };
+  NimfxGtkIMContext *ctx = NIMFX_GTK_IM_CONTEXT (context);
+  XEvent xevent = { .xkey = { .type = KeyPress, .keycode = 38 } };
+  GdkEventKey event = { .type = GDK_KEY_PRESS, .hardware_keycode = 38 };
+
+  ctx->is_hook_gdk_event_key = TRUE;
+  g_assert_cmpint (on_gdk_x_event (&xevent, NULL, ctx), ==, GDK_FILTER_CONTINUE);
+  g_assert_null (ctx->keys_down);
 
   close_window (window);
   gtk_im_context_set_cursor_location (context, &area);
   g_object_run_dispose (G_OBJECT (context));
+  g_assert_false (nimfx_gtk_im_context_filter_keypress (context, &event));
+  g_assert_null (ctx->keys_down);
   gtk_im_context_set_cursor_location (context, &area);
   g_object_unref (context);
   test_server_stop (server);
@@ -819,6 +867,7 @@ main (int argc, char **argv)
                           test_beep_with_window_and_destroyed);
     g_test_add_data_func ("/gtk/context/post-dispose-notify-input-purpose", GSIZE_TO_POINTER (type),
                           test_post_dispose_notify_input_purpose);
+    g_test_add_data_func ("/gtk/context/key-repeat", GSIZE_TO_POINTER (type), test_key_repeat);
     g_test_add_data_func ("/gtk/context/password-mode-only-on-key-press", GSIZE_TO_POINTER (type),
                           test_password_mode_only_on_key_press);
     g_test_add_data_func ("/gtk/context/disposed-get-preedit", GSIZE_TO_POINTER (type),
