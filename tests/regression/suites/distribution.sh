@@ -26,6 +26,14 @@ lib=$stage/usr/lib
 ) > "$results/distribution.log" 2>&1
 pass 'the release archive builds out-of-tree and installs with both symbol lists'
 
+if [[ -s $stage/usr/share/im-config/data/23_nimfx.conf &&
+      -s $stage/usr/share/im-config/data/23_nimfx.rc &&
+      -s $stage/etc/X11/xinit/xinput.d/nimfx.conf ]]; then
+    pass 'both optional input method configurations are installed when requested'
+else
+    fail 'im-config or imsettings files missing from the staged installation'
+fi
+
 for library in libnimfx.so.2 libnimfx-server.so.1; do
     if readelf -d "$lib/$library" | grep -F '(SONAME)' | grep -F "[$library]"; then
         pass "the loader sees $library"
@@ -55,17 +63,19 @@ else
     fail 'DESTDIR uninstall of data/icons removed icon-theme.cache'
 fi
 
-# Verify configure options in lightweight out-of-tree dirs.
+without_stage=$session/stage-without
 mkdir "$session/cfg-without"
 (
     cd "$session/cfg-without"
-    "../$archive/configure" --without-im-config-data --without-imsettings-data
+    "../$archive/configure" --prefix=/usr --without-im-config-data --without-imsettings-data
+    make -j4 -C data DESTDIR="$without_stage" install
 ) >> "$results/distribution.log" 2>&1
-if grep -q '^WITH_IM_CONFIG_DATA_TRUE = #' "$session/cfg-without/data/Makefile" &&
-   grep -q '^WITH_IMSETTINGS_DATA_TRUE = #' "$session/cfg-without/data/Makefile"; then
-    pass '--without-im-config-data and --without-imsettings-data disable data installation'
+if [[ -s $without_stage/etc/input.d/nimfx.conf &&
+      ! -e $without_stage/usr/share/im-config &&
+      ! -e $without_stage/etc/X11/xinit/xinput.d/nimfx.conf ]]; then
+    pass 'disabling both options keeps the common configuration only'
 else
-    fail '--without-im-config-data or --without-imsettings-data remained enabled'
+    fail 'unexpected configuration files with --without-im-config-data and --without-imsettings-data'
 fi
 
 custom_prefix=$session/custom
@@ -74,24 +84,39 @@ mkdir "$session/cfg-custom"
 (
     cd "$session/cfg-custom"
     "../$archive/configure" --prefix="$custom_prefix" \
-        --with-im-config-data --with-imsettings-data
-    make -C data DESTDIR="$custom_stage" install
+        --without-im-config-data --with-imsettings-data
+    make -j4 -C data DESTDIR="$custom_stage" install
 ) >> "$results/distribution.log" 2>&1
-outside=$(find "$custom_stage" -type f ! -path "$custom_stage$custom_prefix/*" 2>/dev/null || true)
-if grep -q '^sysconfdir = \${prefix}/etc$' "$session/cfg-custom/Makefile" && [[ -z $outside ]]; then
-    pass 'custom --prefix installs data under prefix/etc'
+outside=$(find "$custom_stage" -type f ! -path "$custom_stage$custom_prefix/*")
+custom_root=$custom_stage$custom_prefix
+if [[ -z $outside && -s $custom_root/etc/input.d/nimfx.conf && ! -e $custom_root/share/im-config ]] &&
+   grep -Fxq "XIM_PROGRAM=$custom_prefix/bin/nimfx" "$custom_root/etc/X11/xinit/xinput.d/nimfx.conf"; then
+    pass 'imsettings alone uses the custom prefix for configuration and commands'
 else
-    fail "custom --prefix leaked files outside prefix: $outside"
+    fail "incorrect imsettings installation under custom prefix, files outside it: $outside"
 fi
 
+nox11_stage=$session/stage-nox11
 mkdir "$session/cfg-nox11"
 (
     cd "$session/cfg-nox11"
-    "../$archive/configure" --disable-x11
+    "../$archive/configure" --prefix=/usr --disable-x11 --with-im-config-data --without-imsettings-data
+    make -j4 -C data DESTDIR="$nox11_stage" install
+    make -j4 -C libnimfx
+    make -j4 -C libnimfx-server
+    make -j4 -C modules/services
 ) >> "$results/distribution.log" 2>&1
-if grep -E '^SUBDIRS =.*\bindicator\b' "$session/cfg-nox11/modules/services/Makefile" > /dev/null &&
-   ! grep -E '^SUBDIRS =.*\bxim\b' "$session/cfg-nox11/modules/services/Makefile" > /dev/null; then
+if [[ -s $nox11_stage/usr/share/im-config/data/23_nimfx.conf &&
+      -s $nox11_stage/usr/share/im-config/data/23_nimfx.rc &&
+      ! -e $nox11_stage/etc/X11/xinit/xinput.d/nimfx.conf ]]; then
+    pass 'im-config can be installed without imsettings'
+else
+    fail 'unexpected configuration files with --with-im-config-data and --without-imsettings-data'
+fi
+
+services=$session/cfg-nox11/modules/services
+if [[ -s $services/indicator/.libs/libnimfx-indicator.so && ! -e $services/xim/.libs/libnimfx-xim.so ]]; then
     pass '--disable-x11 keeps indicator and omits xim'
 else
-    fail '--disable-x11 SUBDIRS mismatch in modules/services/Makefile'
+    fail 'unexpected service modules with --disable-x11'
 fi
