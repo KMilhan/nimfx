@@ -58,6 +58,7 @@ struct _NimfxServiceICPrivate
   gboolean        use_preedit;
   gboolean        password_mode;
   GArray         *held_shortcuts;
+  guint64         released_shortcut;
   NimfxKey        pending_shift;
   gint64          shift_pressed_at;
   gboolean        preedit_started;
@@ -312,6 +313,7 @@ static void
 cancel_events (NimfxServiceIC *ic)
 {
   ic->priv->pending_shift.keyval = 0;
+  ic->priv->released_shortcut = 0;
   while (!g_queue_is_empty (&ic->priv->events))
     finish_first_event (ic, TRUE);
 }
@@ -380,6 +382,7 @@ nimfx_service_ic_focus_out (NimfxServiceIC *ic)
   nimfx_service_ic_reset (ic);
   ic->priv->focused = FALSE;
   g_array_set_size (ic->priv->held_shortcuts, 0);
+  ic->priv->released_shortcut = 0;
   queue_popup_update (ic);
 
   /* The tray can still change the language of this context. */
@@ -546,6 +549,16 @@ filter_shortcut (NimfxServiceIC   *ic,
 
   GArray *held = ic->priv->held_shortcuts;
 
+  /* Core X11 reports a release before each repeat. The client can identify
+   * the pair only when the press arrives, after we have handled the release. */
+  guint64 released = ic->priv->released_shortcut;
+  ic->priv->released_shortcut = 0;
+  if (released && code == released && event->key.type == NIMFX_EVENT_KEY_REPEAT)
+  {
+    g_array_append_val (held, code);
+    return TRUE;
+  }
+
   for (guint i = 0; i < held->len; i++)
   {
     if (g_array_index (held, guint64, i) != code)
@@ -553,6 +566,8 @@ filter_shortcut (NimfxServiceIC   *ic,
 
     if (event->key.type != NIMFX_EVENT_KEY_REPEAT)
       g_array_remove_index_fast (held, i);
+    if (event->key.type == NIMFX_EVENT_KEY_RELEASE)
+      ic->priv->released_shortcut = code;
     if (event->key.type != NIMFX_EVENT_KEY_PRESS)
       return TRUE;
     break; /* A new press replaces a lost release. */

@@ -569,6 +569,36 @@ test_held_shortcuts (Fixture                    *f,
 }
 
 static void
+test_shortcut_release_pairs (G_GNUC_UNUSED Fixture      *f,
+                             G_GNUC_UNUSED gconstpointer data)
+{
+  NimfxTestIC    *test = new_program (KOREAN);
+  NimfxServiceIC *ic = NIMFX_SERVICE_IC (test);
+
+  g_assert_true (SWITCH_LANGUAGE (test));
+  for (guint i = 0; i < 3; i++)
+  {
+    guint state = i == 0 ? NIMFX_SHIFT_MASK : 0;
+    g_assert_true (filter_key (test, NIMFX_EVENT_KEY_RELEASE, NIMFX_KEY_space, state));
+    g_assert_true (filter_key (test, NIMFX_EVENT_KEY_REPEAT, NIMFX_KEY_space, state));
+    assert_language (test, SYSTEM);
+  }
+  g_assert_true (filter_key (test, NIMFX_EVENT_KEY_RELEASE, NIMFX_KEY_space, 0));
+  g_assert_false (nimfx_test_ic_press (test, NIMFX_KEY_space, 0));
+  release_key (test, NIMFX_KEY_space, 0);
+  g_assert_false (filter_key (test, NIMFX_EVENT_KEY_REPEAT, NIMFX_KEY_space, NIMFX_SHIFT_MASK));
+  assert_language (test, SYSTEM);
+
+  g_assert_true (SWITCH_LANGUAGE (test));
+  g_assert_true (filter_key (test, NIMFX_EVENT_KEY_RELEASE, NIMFX_KEY_space, 0));
+  nimfx_service_ic_focus_out (ic);
+  nimfx_service_ic_focus_in (ic);
+  g_assert_false (filter_key (test, NIMFX_EVENT_KEY_REPEAT, NIMFX_KEY_space, 0));
+  assert_language (test, KOREAN);
+  nimfx_test_ic_free (test);
+}
+
+static void
 test_shift_shortcut (Fixture                    *f,
                      G_GNUC_UNUSED gconstpointer data)
 {
@@ -1741,6 +1771,7 @@ main (int argc, char **argv)
   ADD ("/server/overlapping-shortcuts", test_overlapping_shortcuts);
   ADD ("/server/space-before-shift", test_space_before_shift);
   ADD ("/server/held-shortcuts", test_held_shortcuts);
+  ADD ("/server/shortcut-release-pairs", test_shortcut_release_pairs);
   ADD ("/server/shift-shortcut", test_shift_shortcut);
   ADD ("/server/first-hotkey", test_first_hotkey);
   ADD ("/server/hotkey-for-the-next", test_hotkey_for_the_next);
