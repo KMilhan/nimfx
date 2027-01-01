@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 RESULTS, SESSION = map(Path, sys.argv[1:3])
@@ -49,22 +50,26 @@ class Program:
         self.name = name
         self.lines = []
         self.arrived = queue.Queue()
-        log = open(RESULTS / f'program-{name}.log', 'a', encoding='utf-8')
         self.errors = RESULTS / f'program-{name}-stderr.log'
-        self.process = subprocess.Popen(
-            ['nimfx-im-probe'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=open(self.errors, 'a', encoding='utf-8'), text=True, bufsize=1)
-        threading.Thread(target=self._read, args=(log,), daemon=True).start()
+        with self.errors.open('w', encoding='utf-8') as errors:
+            self.process = subprocess.Popen(
+                ['nimfx-im-probe'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=errors, text=True, bufsize=1)
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
         self.start_ms = self.wait_done('start', 20)
         for command in commands:
             self.run(command)
 
-    def _read(self, log):
-        for line in self.process.stdout:
-            log.write(line)
-            log.flush()
-            self.arrived.put(line.rstrip('\n'))
-        self.arrived.put(None)
+    def _read(self):
+        try:
+            with (RESULTS / f'program-{self.name}.log').open('a', encoding='utf-8') as log:
+                for line in self.process.stdout:
+                    log.write(line)
+                    log.flush()
+                    self.arrived.put(line.rstrip('\n'))
+        finally:
+            self.arrived.put(None)
 
     def send(self, command):
         self.process.stdin.write(command + '\n')
@@ -111,6 +116,12 @@ class Program:
                 self.process.wait(10)
             except subprocess.TimeoutExpired:
                 self.process.kill()
+                self.process.wait()
+        self.process.stdin.close()
+        self.reader.join(5)
+        if self.reader.is_alive():
+            raise TimeoutError(f'{self.name}: stdout is still open after exit')
+        self.process.stdout.close()
 
 
 @contextlib.contextmanager
@@ -134,8 +145,8 @@ def daemon(name, **environment):
             process.wait()
             check(f'{name}: the daemon stops cleanly', False, 'it had to be killed')
         SOCKET.unlink(missing_ok=True)
-        critical = [line for line in open(log, encoding='utf-8', errors='replace')
-                    if 'CRITICAL' in line or 'ERROR' in line]
+        with log.open(encoding='utf-8', errors='replace') as lines:
+            critical = [line for line in lines if 'CRITICAL' in line or 'ERROR' in line]
         check(f'{name}: the daemon logs no critical message', not critical,
               ''.join(critical[:3]))
 
@@ -482,51 +493,69 @@ def protocol_versions():
         meet_other_daemon(name, answer)
 
 
-def meet_other_daemon(name, answer):
+def meet_other_daemon(name: str, answer: bytes) -> None:
     """Runs a program with a daemon that sends only the given answer."""
     SOCKET.parent.mkdir(mode=0o700, exist_ok=True)
     SOCKET.unlink(missing_ok=True)
-    greetings = []
+    stopped = threading.Event()
 
-    def serve(server):
-        while True:
+    def serve(server: socket.socket) -> tuple[int, int]:
+        greetings = probes = 0
+        while not stopped.is_set():
             try:
                 connection, _ = server.accept()
-            except OSError:
-                return
+            except TimeoutError:
+                continue
             with connection:
-                greetings.append(connection.recv(4096))
-                connection.sendall(answer)
+                connection.settimeout(5)
+                if connection.recv(4096):
+                    greetings += 1
+                    if answer:
+                        connection.sendall(answer)
+                else:
+                    # After an early close, the client checks whether the daemon still listens.
+                    probes += 1
+        return greetings, probes
 
-    with socket.socket(socket.AF_UNIX) as server:
+    with socket.socket(socket.AF_UNIX) as server, ThreadPoolExecutor(max_workers=1) as worker:
         server.bind(str(SOCKET))
         SOCKET.chmod(0o600)
         server.listen()
-        threading.Thread(target=serve, args=(server,), daemon=True).start()
-        program = Program(name.replace(' ', '-'), 'focus')
-        milliseconds = program.run('key a i a', 8)
-        check(f'versions: {name}: keys pass at once',
-              milliseconds is not None and milliseconds < PROMPT_MS, f'{milliseconds} ms')
-        if milliseconds is None:
-            program.process.kill()
-        else:
-            program.run('unfocus')
-            program.run('focus')
-            time.sleep(0.5)
-            check(f'versions: {name}: the program gets all its keys', program.text() == 'aia')
-            check(f'versions: {name}: the program does not try again and again',
-                  len(greetings) <= 2, f'{len(greetings)} connections')
-            message = program.errors.read_text(encoding='utf-8')
-            check(f'versions: {name}: the program says once what is wrong',
-                  message.count('log out') == 1, message)
+        server.settimeout(0.1)
+        result = worker.submit(serve, server)
+        try:
+            program = Program(name.replace(' ', '-'), 'focus')
+            milliseconds = program.run('key a i a', 8)
+            check(f'versions: {name}: keys pass at once',
+                  milliseconds is not None and milliseconds < PROMPT_MS, f'{milliseconds} ms')
+            if milliseconds is None:
+                program.process.kill()
+                program.process.wait()
+            else:
+                program.run('unfocus')
+                program.run('focus')
+                time.sleep(0.5)
+                check(f'versions: {name}: the program gets all its keys', program.text() == 'aia')
+                message = program.errors.read_text(encoding='utf-8')
+                check(f'versions: {name}: the program says once what is wrong',
+                      message.count('log out') == 1, message)
             program.close()
-        server.shutdown(socket.SHUT_RDWR)
+        finally:
+            stopped.set()
+            greetings, probes = result.result()
+        check(f'versions: {name}: the program sends one greeting',
+              greetings == 1, f'{greetings} greetings')
+        check(f'versions: {name}: the program checks for a listener only after an early close',
+              probes == (0 if answer else 1), f'{probes} probes')
     SOCKET.unlink(missing_ok=True)
 
 
 cases = [composition, slow_program, handlers, surrounding_text, stopped_daemon, stopped_helper,
          hotkeys, language_keys, changed_settings, tray_menu, protocol_versions]
 wanted = sys.argv[3:]
+unknown = set(wanted).difference(case.__name__ for case in cases)
+if unknown:
+    sys.exit(f'FAIL clients: unknown cases: {", ".join(sorted(unknown))}')
 for case in cases:
     if not wanted or case.__name__ in wanted:
         select_language(KOREAN)
