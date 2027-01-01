@@ -664,8 +664,8 @@ on_incoming (G_GNUC_UNUSED gint         fd,
   return G_SOURCE_CONTINUE;
 }
 
-/* Sends HELLO and does not wait for the answer. Returns FALSE if no server is
- * there. */
+/* Sends HELLO without waiting for the answer. FALSE means the caller may
+ * need to start a server. */
 static gboolean
 connect_to_server (void)
 {
@@ -680,7 +680,10 @@ connect_to_server (void)
     return FALSE;
 
   if (g_strlcpy (address.sun_path, connection.path, sizeof address.sun_path) >=
-      sizeof address.sun_path || stat (connection.path, &info) != 0)
+      sizeof address.sun_path)
+    return TRUE;
+
+  if (stat (connection.path, &info) != 0)
     return FALSE;
 
   if (!is_own_socket (&info))

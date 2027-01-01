@@ -950,10 +950,8 @@ test_crash_during_greeting_does_not_refuse_stale_socket (void)
 }
 
 static void
-test_no_spawn_in_foreign_runtime_dir (void)
+test_spawn_server (gconstpointer mode)
 {
-  const gchar *foreign_mode = g_getenv ("NIMFX_TEST_RUNTIME_MODE");
-
   if (g_test_subprocess ())
   {
     g_autofree gchar *base    = g_dir_make_tmp ("nimfx-spawn-XXXXXX", NULL);
@@ -962,15 +960,16 @@ test_no_spawn_in_foreign_runtime_dir (void)
     g_autofree gchar *fake    = g_build_filename (bin, "nimfx", NULL);
     g_autofree gchar *script  = g_strdup_printf ("#!/bin/sh\n: > '%s'\n", marker);
     g_autofree gchar *foreign = NULL;
-    g_autofree gchar *own     = g_build_filename (base, "own-rt", NULL);
-    gboolean          is_foreign = g_strcmp0 (foreign_mode, "foreign") == 0;
+    g_autofree gchar *padding = g_strnfill (G_SIZEOF_MEMBER (struct sockaddr_un, sun_path), 'x');
+    const gchar      *name    = g_str_equal (mode, "long") ? padding : "own-rt";
+    g_autofree gchar *own     = g_build_filename (base, name, NULL);
 
     g_assert_cmpint (g_mkdir (bin, 0700), ==, 0);
     g_assert_true (g_file_set_contents (fake, script, -1, NULL));
     g_assert_cmpint (g_chmod (fake, 0755), ==, 0);
     g_setenv ("PATH", bin, TRUE);
 
-    if (is_foreign)
+    if (g_str_equal (mode, "foreign"))
     {
       if (geteuid () == 0)
       {
@@ -991,11 +990,10 @@ test_no_spawn_in_foreign_runtime_dir (void)
     }
 
     NimfxIM *im = nimfx_im_new ();
-    g_usleep (100 * G_TIME_SPAN_MILLISECOND);
-    if (is_foreign)
-      g_assert_false (g_file_test (marker, G_FILE_TEST_EXISTS));
-    else
+    if (g_str_equal (mode, "own"))
       g_assert_true (g_file_test (marker, G_FILE_TEST_EXISTS));
+    else
+      g_assert_false (g_file_test (marker, G_FILE_TEST_EXISTS));
     g_object_unref (im);
 
     g_unlink (marker);
@@ -1010,15 +1008,9 @@ test_no_spawn_in_foreign_runtime_dir (void)
 
   g_autofree gchar *saved_path = g_strdup (g_getenv ("PATH"));
   g_setenv ("PATH", original_path, TRUE);
-  g_setenv ("NIMFX_TEST_RUNTIME_MODE", "foreign", TRUE);
-  g_test_trap_subprocess (NULL, 0, 0);
-  g_test_trap_assert_passed ();
-
-  g_setenv ("NIMFX_TEST_RUNTIME_MODE", "own", TRUE);
-  g_test_trap_subprocess (NULL, 0, 0);
+  g_test_trap_subprocess (NULL, 10 * G_TIME_SPAN_SECOND, 0);
   g_setenv ("PATH", saved_path, TRUE);
   g_test_trap_assert_passed ();
-  g_unsetenv ("NIMFX_TEST_RUNTIME_MODE");
 }
 
 int
@@ -1054,8 +1046,9 @@ main (int argc, char **argv)
                    test_reset_during_commit_threads_and_nesting);
   g_test_add_func ("/im/crash-during-greeting",
                    test_crash_during_greeting_does_not_refuse_stale_socket);
-  g_test_add_func ("/im/no-spawn-in-foreign-runtime-dir",
-                   test_no_spawn_in_foreign_runtime_dir);
+  g_test_add_data_func ("/im/no-spawn-in-foreign-runtime-dir", "foreign", test_spawn_server);
+  g_test_add_data_func ("/im/spawn-in-own-runtime-dir", "own", test_spawn_server);
+  g_test_add_data_func ("/im/no-spawn-with-long-socket-path", "long", test_spawn_server);
   gint status = g_test_run ();
 
   test_server_exit ();

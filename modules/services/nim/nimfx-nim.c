@@ -10,7 +10,9 @@
 #include <fcntl.h>
 #include <gio/gunixsocketaddress.h>
 #include <glib/gstdio.h>
+#include <string.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 G_DEFINE_DYNAMIC_TYPE (NimfxNim, nimfx_nim, NIMFX_TYPE_SERVICE);
@@ -81,7 +83,15 @@ nimfx_nim_start (NimfxService *service)
   if (nim->service)
     return TRUE;
 
-  g_autofree gchar         *path    = nimfx_get_socket_path ();
+  g_autofree gchar *path = nimfx_get_socket_path ();
+
+  /* Clients need room for the terminating NUL in sun_path. */
+  if (strlen (path) >= G_SIZEOF_MEMBER (struct sockaddr_un, sun_path))
+  {
+    g_critical ("The socket path is too long: %s", path);
+    return FALSE;
+  }
+
   g_autoptr(GSocketAddress) address = g_unix_socket_address_new (path);
   g_autoptr(GError)         error   = NULL;
 
