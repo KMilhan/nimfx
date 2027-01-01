@@ -160,19 +160,48 @@ nimfx_dbus_menu_node_free (gpointer data)
 }
 
 static inline NimfxDbusMenuNode *
-nimfx_dbus_menu_node_new (gint32 id)
+nimfx_dbus_menu_node_new (void)
 {
   NimfxDbusMenuNode *node = g_new0 (NimfxDbusMenuNode, 1);
 
-  node->id = id;
   node->children = g_ptr_array_new_with_free_func (nimfx_dbus_menu_node_free);
   return node;
+}
+
+/* Panels can send a click from an earlier layout. Keep action IDs across
+ * rebuilds, but resolve clicks only against the current tree. */
+static inline void
+nimfx_dbus_menu_add_child (NimfxDbusMenuNode *parent,
+                           NimfxDbusMenuNode *node,
+                           GHashTable        *ids,
+                           GHashTable        *id_map)
+{
+  g_autofree gchar *name = node->action
+    ? g_strconcat (node->action, "/", node->target, NULL)
+    : g_strdup_printf ("/%d/%s", parent->id, node->label ? node->label : "");
+
+  /* Separators and repeated actions need an ID for each occurrence. */
+  for (guint i = 0; ; i++)
+  {
+    g_autofree gchar *key = g_strdup_printf ("%u:%s", i, name);
+    node->id = GPOINTER_TO_INT (g_hash_table_lookup (ids, key));
+    if (!node->id)
+    {
+      node->id = g_hash_table_size (ids) + 1;
+      g_hash_table_insert (ids, g_steal_pointer (&key), GINT_TO_POINTER (node->id));
+      break;
+    }
+    if (!g_hash_table_contains (id_map, GINT_TO_POINTER (node->id)))
+      break;
+  }
+  g_ptr_array_add (parent->children, node);
+  g_hash_table_insert (id_map, GINT_TO_POINTER (node->id), node);
 }
 
 static inline void
 nimfx_dbus_menu_append_model (NimfxDbusMenuNode *parent,
                               GMenuModel        *model,
-                              gint32            *next_id,
+                              GHashTable        *ids,
                               GHashTable        *id_map)
 {
   gint n_items;
@@ -189,17 +218,15 @@ nimfx_dbus_menu_append_model (NimfxDbusMenuNode *parent,
     {
       if (parent->children->len > 0 && g_menu_model_get_n_items (section) > 0)
       {
-        NimfxDbusMenuNode *sep = nimfx_dbus_menu_node_new ((*next_id)++);
+        NimfxDbusMenuNode *sep = nimfx_dbus_menu_node_new ();
         sep->is_separator = TRUE;
-        g_ptr_array_add (parent->children, sep);
-        if (id_map != NULL)
-          g_hash_table_insert (id_map, GINT_TO_POINTER (sep->id), sep);
+        nimfx_dbus_menu_add_child (parent, sep, ids, id_map);
       }
-      nimfx_dbus_menu_append_model (parent, section, next_id, id_map);
+      nimfx_dbus_menu_append_model (parent, section, ids, id_map);
       continue;
     }
 
-    NimfxDbusMenuNode *node = nimfx_dbus_menu_node_new ((*next_id)++);
+    NimfxDbusMenuNode *node = nimfx_dbus_menu_node_new ();
     g_menu_model_get_item_attribute (model, i, G_MENU_ATTRIBUTE_LABEL, "s", &node->label);
     g_menu_model_get_item_attribute (model, i, G_MENU_ATTRIBUTE_ACTION, "s", &node->action);
     g_menu_model_get_item_attribute (model, i, G_MENU_ATTRIBUTE_TARGET, "s", &node->target);
@@ -218,26 +245,24 @@ nimfx_dbus_menu_append_model (NimfxDbusMenuNode *parent,
       }
     }
 
-    g_ptr_array_add (parent->children, node);
-    if (id_map != NULL)
-      g_hash_table_insert (id_map, GINT_TO_POINTER (node->id), node);
+    nimfx_dbus_menu_add_child (parent, node, ids, id_map);
 
     g_autoptr(GMenuModel) submenu = g_menu_model_get_item_link (model, i, G_MENU_LINK_SUBMENU);
     if (submenu != NULL)
-      nimfx_dbus_menu_append_model (node, submenu, next_id, id_map);
+      nimfx_dbus_menu_append_model (node, submenu, ids, id_map);
   }
 }
 
 static inline NimfxDbusMenuNode *
 nimfx_dbus_menu_build_tree (GMenuModel  *model,
+                            GHashTable  *ids,
                             GHashTable **id_map_out)
 {
-  NimfxDbusMenuNode *root = nimfx_dbus_menu_node_new (0);
+  NimfxDbusMenuNode *root = nimfx_dbus_menu_node_new ();
   GHashTable        *id_map = g_hash_table_new (g_direct_hash, g_direct_equal);
-  gint32             next_id = 1;
 
   g_hash_table_insert (id_map, GINT_TO_POINTER (0), root);
-  nimfx_dbus_menu_append_model (root, model, &next_id, id_map);
+  nimfx_dbus_menu_append_model (root, model, ids, id_map);
 
   if (id_map_out != NULL)
     *id_map_out = id_map;

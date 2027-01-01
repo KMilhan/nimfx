@@ -177,6 +177,7 @@ struct _NimfxIndicator
 
   GMenu              *menu;
   NimfxDbusMenuNode  *menu_tree;
+  GHashTable         *menu_ids;
   GHashTable         *menu_id_map;
   guint32             menu_revision;
 };
@@ -362,6 +363,7 @@ nimfx_indicator_rebuild_menu_tree (NimfxIndicator *indicator)
   g_clear_pointer (&indicator->menu_id_map, g_hash_table_unref);
   g_clear_pointer (&indicator->menu_tree, nimfx_dbus_menu_node_free);
   indicator->menu_tree = nimfx_dbus_menu_build_tree (G_MENU_MODEL (indicator->menu),
+                                                     indicator->menu_ids,
                                                      &indicator->menu_id_map);
   indicator->menu_revision++;
 
@@ -991,6 +993,7 @@ nimfx_indicator_init (NimfxIndicator *indicator)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
+  indicator->menu_ids = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
   nimfx_indicator_set_icon (indicator, NULL);
 }
 
@@ -1004,6 +1007,7 @@ nimfx_indicator_finalize (GObject *object)
   if (indicator->active)
     nimfx_indicator_stop (NIMFX_SERVICE (indicator));
 
+  g_hash_table_unref (indicator->menu_ids);
   g_free (indicator->icon_name);
 
   G_OBJECT_CLASS (nimfx_indicator_parent_class)->finalize (object);

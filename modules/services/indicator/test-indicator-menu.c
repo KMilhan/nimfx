@@ -110,8 +110,9 @@ test_dbusmenu_tree_and_layout (void)
   g_menu_append_section (root_menu, NULL, G_MENU_MODEL (section1));
   g_menu_append_section (root_menu, NULL, G_MENU_MODEL (section2));
 
+  g_autoptr(GHashTable) ids = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
   GHashTable *id_map = NULL;
-  NimfxDbusMenuNode *tree = nimfx_dbus_menu_build_tree (G_MENU_MODEL (root_menu), &id_map);
+  NimfxDbusMenuNode *tree = nimfx_dbus_menu_build_tree (G_MENU_MODEL (root_menu), ids, &id_map);
   g_assert_nonnull (tree);
   g_assert_nonnull (id_map);
 
@@ -149,6 +150,66 @@ test_dbusmenu_tree_and_layout (void)
 }
 
 static void
+test_dbusmenu_repeated_action (void)
+{
+  g_autoptr(GMenu) menu = g_menu_new ();
+  g_autoptr(GHashTable) ids = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+  g_autoptr(GHashTable) id_map = NULL;
+
+  g_menu_append (menu, "First", "indicator.settings");
+  g_menu_append (menu, "Second", "indicator.settings");
+  NimfxDbusMenuNode *tree = nimfx_dbus_menu_build_tree (G_MENU_MODEL (menu), ids, &id_map);
+  NimfxDbusMenuNode *first = g_ptr_array_index (tree->children, 0);
+  NimfxDbusMenuNode *second = g_ptr_array_index (tree->children, 1);
+  g_assert_cmpint (first->id, !=, second->id);
+  g_assert_cmpuint (g_hash_table_size (id_map), ==, 3);
+  nimfx_dbus_menu_node_free (tree);
+}
+
+static void
+test_dbusmenu_cached_click (void)
+{
+  NimfxMethodInfo first  = { "39", "Sebeolsik 390", NULL };
+  NimfxMethodInfo second = { "3f", "Sebeolsik Final", NULL };
+  NimfxMethodInfo *methods[] = { &first, &second, NULL };
+  g_autoptr(GMenu) menu = g_menu_new ();
+  g_autoptr(GMenuItem) japanese =
+    nimfx_indicator_build_engine_menu_item ("Japanese", "nimfx-mozc", NULL, TRUE);
+  g_autoptr(GMenuItem) korean =
+    nimfx_indicator_build_engine_menu_item ("Korean", "nimfx-libhangul", methods, TRUE);
+
+  g_menu_append_item (menu, japanese);
+  g_menu_append_item (menu, korean);
+  g_menu_append (menu, "Settings", "indicator.settings");
+  g_autoptr(GHashTable) ids = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+  GHashTable *id_map = NULL;
+  NimfxDbusMenuNode *tree = nimfx_dbus_menu_build_tree (G_MENU_MODEL (menu), ids, &id_map);
+  NimfxDbusMenuNode *submenu = g_ptr_array_index (tree->children, 1);
+  NimfxDbusMenuNode *language = g_ptr_array_index (tree->children, 0);
+  NimfxDbusMenuNode *method = g_ptr_array_index (submenu->children, 0);
+  NimfxDbusMenuNode *preferences = g_ptr_array_index (tree->children, 2);
+  gint32 removed = language->id;
+  gint32 cached = method->id;
+  gint32 settings = preferences->id;
+
+  g_hash_table_unref (id_map);
+  nimfx_dbus_menu_node_free (tree);
+  g_menu_remove (menu, 0);
+  tree = nimfx_dbus_menu_build_tree (G_MENU_MODEL (menu), ids, &id_map);
+
+  /* A panel may send the click before it receives LayoutUpdated. */
+  NimfxDbusMenuNode *clicked = g_hash_table_lookup (id_map, GINT_TO_POINTER (cached));
+  g_assert_nonnull (clicked);
+  g_assert_cmpstr (clicked->target, ==, "nimfx-libhangul,39");
+  g_assert_false (g_hash_table_contains (id_map, GINT_TO_POINTER (removed)));
+  clicked = g_hash_table_lookup (id_map, GINT_TO_POINTER (settings));
+  g_assert_nonnull (clicked);
+  g_assert_cmpstr (clicked->action, ==, "indicator.settings");
+  g_hash_table_unref (id_map);
+  nimfx_dbus_menu_node_free (tree);
+}
+
+static void
 test_dbusmenu_label_escaping (void)
 {
   const struct {
@@ -167,7 +228,8 @@ test_dbusmenu_label_escaping (void)
     GHashTable *id_map   = NULL;
 
     g_menu_append_item (root_menu, item);
-    NimfxDbusMenuNode *tree = nimfx_dbus_menu_build_tree (G_MENU_MODEL (root_menu), &id_map);
+    g_autoptr(GHashTable) ids = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+    NimfxDbusMenuNode *tree = nimfx_dbus_menu_build_tree (G_MENU_MODEL (root_menu), ids, &id_map);
     g_assert_cmpuint (tree->children->len, ==, 1);
 
     NimfxDbusMenuNode  *node  = g_ptr_array_index (tree->children, 0);
@@ -223,6 +285,8 @@ main (int argc, char **argv)
   g_test_add_func ("/indicator/menu/parse_engine_method", test_parse_engine_method);
   g_test_add_func ("/indicator/menu/populate_groups", test_populate_method_submenu_groups);
   g_test_add_func ("/indicator/menu/dbusmenu_tree_and_layout", test_dbusmenu_tree_and_layout);
+  g_test_add_func ("/indicator/menu/dbusmenu_cached_click", test_dbusmenu_cached_click);
+  g_test_add_func ("/indicator/menu/dbusmenu_repeated_action", test_dbusmenu_repeated_action);
   g_test_add_func ("/indicator/menu/dbusmenu_label_escaping", test_dbusmenu_label_escaping);
   g_test_add_func ("/indicator/menu/engine_menu_item_empty_and_methods",
                    test_engine_menu_item_empty_and_methods);
