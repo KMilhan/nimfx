@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #define EXPORT_LINE NIMFX_EXPORT_ENVIRONMENT "\n"
+#define LEGACY_LINE "export $(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)\n"
 
 static gboolean disk_is_full;
 
@@ -446,12 +447,10 @@ test_login_not_installed (void)
 static void
 test_login_legacy_upgrade (void)
 {
-  g_autofree gchar *root = make_system_root ();
-  const gchar      *home = g_get_home_dir ();
-  const gchar      *legacy =
-    "export $(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)\n";
+  g_autofree gchar *root    = make_system_root ();
+  const gchar      *home    = g_get_home_dir ();
+  const gchar      *initial = "export FOO=1\n" LEGACY_LINE;
 
-  g_autofree gchar *initial = g_strconcat ("export FOO=1\n", legacy, NULL);
   write_file (home, ".xprofile", initial);
 
   /* Legacy unquoted export line is upgraded cleanly without duplication. */
@@ -465,6 +464,28 @@ test_login_legacy_upgrade (void)
   write_file (home, ".xim", initial);
   nimfx_login_deselect (root);
   assert_file (home, ".xim", "export FOO=1\n");
+
+  remove_tree (root);
+}
+
+static void
+test_login_mixed_exports (void)
+{
+  g_autofree gchar *root = make_system_root ();
+  const gchar      *home = g_get_home_dir ();
+
+  write_file (root, "usr/etc/X11/xinit/xinitrc.common", "");
+  g_assert_true (nimfx_login_select (root));
+  write_file (home, ".xprofile", LEGACY_LINE "export FOO=1\n" EXPORT_LINE);
+  g_assert_false (nimfx_login_is_selected (root));
+  g_assert_true (nimfx_login_select (root));
+  assert_file (home, ".xprofile", "export FOO=1\n" EXPORT_LINE);
+
+  write_file (home, ".xim", EXPORT_LINE "export BAR=2\n" LEGACY_LINE);
+  g_assert_false (nimfx_login_is_selected (root));
+  g_assert_true (nimfx_login_select (root));
+  g_assert_true (nimfx_login_is_selected (root));
+  assert_file (home, ".xim", EXPORT_LINE "export BAR=2\n");
 
   remove_tree (root);
 }
@@ -566,10 +587,8 @@ test_login_legacy_dedup_rollback_and_xim (void)
 {
   g_autofree gchar *root    = make_system_root ();
   const gchar      *home    = g_get_home_dir ();
-  const gchar      *legacy  =
-    "export $(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)\n";
-  g_autofree gchar *duped   = g_strconcat ("export FOO=1\n", legacy, "export BAR=2\n", legacy, NULL);
-  g_autofree gchar *single  = g_strconcat ("export FOO=1\n", legacy, NULL);
+  const gchar      *duped   = "export FOO=1\n" LEGACY_LINE "export BAR=2\n" LEGACY_LINE;
+  const gchar      *single  = "export FOO=1\n" LEGACY_LINE;
   g_autofree gchar *program = g_build_filename (root, "bin", "im-config", NULL);
 
   /* Duplicate legacy lines are upgraded and deduplicated to one EXPORT_LINE. */
@@ -597,7 +616,7 @@ test_login_legacy_dedup_rollback_and_xim (void)
 
   /* openSUSE .xim containing only the legacy line is removed on deselect. */
   write_file (root, "usr/etc/X11/xinit/xinitrc.common", "");
-  write_file (home, ".xim", legacy);
+  write_file (home, ".xim", LEGACY_LINE);
   nimfx_login_deselect (root);
   assert_file (home, ".xim", NULL);
 
@@ -621,6 +640,7 @@ main (int argc, char **argv)
   g_test_add_func ("/login/full_disk", test_login_full_disk);
   g_test_add_func ("/login/not_installed", test_login_not_installed);
   g_test_add_func ("/login/legacy_upgrade", test_login_legacy_upgrade);
+  g_test_add_func ("/login/mixed_exports", test_login_mixed_exports);
   g_test_add_func ("/login/export_environment_snippet", test_export_environment_snippet);
   g_test_add_func ("/login/legacy_dedup_rollback_and_xim", test_login_legacy_dedup_rollback_and_xim);
 

@@ -195,27 +195,6 @@ is_line (const gchar *line,
 }
 
 static gboolean
-has_line (const gchar *path,
-          const gchar *expected)
-{
-  g_autofree gchar *contents = NULL;
-  g_auto(GStrv)     lines = NULL;
-
-  if (!g_file_get_contents (path, &contents, NULL, NULL))
-    return FALSE;
-
-  lines = g_strsplit (contents, "\n", -1);
-
-  for (gint i = 0; lines[i] != NULL; i++)
-  {
-    if (is_line (lines[i], expected))
-      return TRUE;
-  }
-
-  return FALSE;
-}
-
-static gboolean
 contents_has_line (const gchar *contents,
                    const gchar *expected)
 {
@@ -229,6 +208,26 @@ contents_has_line (const gchar *contents,
       return TRUE;
 
   return FALSE;
+}
+
+static gboolean
+has_line (const gchar *path,
+          const gchar *expected)
+{
+  g_autofree gchar *contents = NULL;
+
+  return g_file_get_contents (path, &contents, NULL, NULL) &&
+         contents_has_line (contents, expected);
+}
+
+static gboolean
+has_current_export (const gchar *path)
+{
+  g_autofree gchar *contents = NULL;
+
+  return g_file_get_contents (path, &contents, NULL, NULL) &&
+         contents_has_line (contents, EXPORT_ENVIRONMENT) &&
+         !contents_has_line (contents, LEGACY_EXPORT_ENVIRONMENT);
 }
 
 static gboolean
@@ -263,28 +262,22 @@ add_export_line (const gchar   *path,
       g_file_test (path, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK))
     return FALSE;
 
-  if (contents_has_line (contents, EXPORT_ENVIRONMENT))
-    return TRUE;
+  gboolean has_export = contents_has_line (contents, EXPORT_ENVIRONMENT);
 
   if (contents_has_line (contents, LEGACY_EXPORT_ENVIRONMENT))
   {
     g_auto(GStrv)      lines = g_strsplit (contents, "\n", -1);
     g_autoptr(GString) updated = g_string_new (NULL);
-    gboolean           upgraded = FALSE;
 
     for (gint i = 0; lines[i] != NULL; i++)
     {
       if (is_line (lines[i], LEGACY_EXPORT_ENVIRONMENT))
       {
-        if (!upgraded)
-        {
-          g_string_append (updated, EXPORT_ENVIRONMENT);
-          upgraded = TRUE;
-        }
-        else
-        {
+        /* Keep an existing export in place relative to the user's commands. */
+        if (has_export)
           continue;
-        }
+        g_string_append (updated, EXPORT_ENVIRONMENT);
+        has_export = TRUE;
       }
       else
       {
@@ -305,6 +298,9 @@ add_export_line (const gchar   *path,
     change->expected = g_steal_pointer (&updated);
     return TRUE;
   }
+
+  if (has_export)
+    return TRUE;
 
   ends_in_line = contents != NULL && *contents != '\0' && !g_str_has_suffix (contents, "\n");
   text = g_strconcat (ends_in_line ? "\n" : "", EXPORT_ENVIRONMENT, "\n", NULL);
@@ -361,8 +357,9 @@ remove_export_line (const gchar *path)
   g_autoptr(GFile)   file = g_file_new_for_path (path);
   g_autoptr(GError)  error = NULL;
 
-  if ((!has_line (path, EXPORT_ENVIRONMENT) && !has_line (path, LEGACY_EXPORT_ENVIRONMENT)) ||
-      !g_file_get_contents (path, &contents, NULL, NULL))
+  if (!g_file_get_contents (path, &contents, NULL, NULL) ||
+      (!contents_has_line (contents, EXPORT_ENVIRONMENT) &&
+       !contents_has_line (contents, LEGACY_EXPORT_ENVIRONMENT)))
     return;
 
   lines = g_strsplit (contents, "\n", -1);
@@ -467,8 +464,8 @@ nimfx_login_is_selected (const gchar *system_root)
   g_autoptr(LoginFiles) files = login_files_new (system_root);
 
   return is_link_to (files->environment_link, files->environment_target) &&
-         has_line (files->xprofile, EXPORT_ENVIRONMENT) &&
-         (files->xim == NULL || has_line (files->xim, EXPORT_ENVIRONMENT)) &&
+         has_current_export (files->xprofile) &&
+         (files->xim == NULL || has_current_export (files->xim)) &&
          (files->imsettings_link == NULL ||
           is_link_to (files->imsettings_link, files->imsettings_target)) &&
          (files->xinputrc == NULL || has_line (files->xinputrc, RUN_NIMFX));
