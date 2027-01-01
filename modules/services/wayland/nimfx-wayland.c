@@ -47,8 +47,9 @@
 #define NIMFX_WAYLAND_REPEAT_RATE  25
 #define NIMFX_WAYLAND_REPEAT_DELAY 600
 
-/* In milliseconds */
-#define NIMFX_WAYLAND_END_TIMEOUT 200
+/* Leave time for shutdown before a client gives up on its 1500 ms greeting. */
+#define NIMFX_WAYLAND_REGISTRY_TIMEOUT 1000
+#define NIMFX_WAYLAND_END_TIMEOUT       200
 
 /* WL_KEYBOARD_KEY_STATE_REPEATED, which needs libwayland 1.24. */
 #define NIMFX_WAYLAND_KEY_STATE_REPEATED 2
@@ -1269,6 +1270,63 @@ static const struct wl_registry_listener registry_listener = {
   registry_handle_global_remove
 };
 
+static void
+on_registry_ready (void                            *data,
+                   G_GNUC_UNUSED struct wl_callback *callback,
+                   G_GNUC_UNUSED uint32_t            serial)
+{
+  *(gboolean *) data = TRUE;
+}
+
+/* wl_display_roundtrip() can wait forever. Poll only this connection during
+ * startup so the main loop cannot dispatch callbacks for other services. */
+static gboolean
+wait_for_registry (NimfxWayland *wayland)
+{
+  static const struct wl_callback_listener listener = { .done = on_registry_ready };
+  NimfxWaylandEventSource *source   = (NimfxWaylandEventSource *) wayland->event_source;
+  struct wl_callback      *sync     = wl_display_sync (wayland->display);
+  gboolean                 ready    = FALSE;
+  gint64                   deadline = g_get_monotonic_time () +
+                                       NIMFX_WAYLAND_REGISTRY_TIMEOUT * G_TIME_SPAN_MILLISECOND;
+
+  if (sync == NULL)
+    return FALSE;
+
+  if (wl_callback_add_listener (sync, &listener, &ready) < 0)
+  {
+    wl_callback_destroy (sync);
+    return FALSE;
+  }
+
+  while (!ready)
+  {
+    gint64 left = deadline - g_get_monotonic_time ();
+    gint   timeout;
+
+    if (left <= 0)
+      break;
+
+    if (!nimfx_wayland_source_prepare (wayland->event_source, &timeout))
+    {
+      gint result = g_poll (&source->poll_fd, 1, (left + 999) / 1000);
+
+      if (result < 0 && errno == EINTR)
+        continue;
+      if (result <= 0)
+        break;
+      if (!nimfx_wayland_source_check (wayland->event_source))
+        continue;
+    }
+
+    if (source->fatal || wl_display_dispatch_pending (wayland->display) < 0)
+      break;
+  }
+
+  wl_callback_destroy (sync);
+  return ready && wl_display_get_error (wayland->display) == 0;
+}
+
 static gboolean
 nimfx_wayland_is_active (NimfxService *service)
 {
@@ -1312,10 +1370,17 @@ nimfx_wayland_start (NimfxService *service)
     return FALSE;
   }
 
-  wayland->popup    = nimfx_wayland_popup_new ();
-  wayland->registry = wl_display_get_registry (wayland->display);
-  wl_registry_add_listener (wayland->registry, &registry_listener, wayland);
-  wl_display_roundtrip (wayland->display);
+  wayland->popup        = nimfx_wayland_popup_new ();
+  wayland->registry     = wl_display_get_registry (wayland->display);
+  wayland->event_source = nimfx_wayland_source_new (wayland);
+  if (wayland->registry == NULL ||
+      wl_registry_add_listener (wayland->registry, &registry_listener, wayland) < 0 ||
+      !wait_for_registry (wayland))
+  {
+    g_warning ("Cannot read the Wayland registry");
+    nimfx_wayland_stop (service);
+    return FALSE;
+  }
 
   if (wayland->im_manager_v2 != NULL && wayland->seat != NULL &&
       wayland->vk_manager != NULL)
@@ -1361,7 +1426,6 @@ nimfx_wayland_start (NimfxService *service)
   wayland->repeat_rate  = NIMFX_WAYLAND_REPEAT_RATE;
   wayland->repeat_delay = NIMFX_WAYLAND_REPEAT_DELAY;
   wayland->wic = nimfx_wayland_ic_new (wayland);
-  wayland->event_source = nimfx_wayland_source_new (wayland);
   g_source_attach (wayland->event_source, NULL);
 
   return TRUE;

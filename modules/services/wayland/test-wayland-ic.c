@@ -2966,17 +2966,58 @@ test_v1_deactivate_releases_keys (void)
   v1_reactivate ();
 }
 
-typedef struct
+static gboolean
+unexpected_dispatch (G_GNUC_UNUSED gpointer data)
 {
-  MockCompositor *comp;
-  int             client_fd;
-} AttachClientData;
+  g_assert_not_reached ();
+}
+
+static void
+test_wayland_socket_no_registry (gconstpointer data)
+{
+  if (g_test_subprocess ())
+  {
+    gboolean disconnected = GPOINTER_TO_INT (data);
+    int      fds[2];
+
+    g_assert_cmpint (socketpair (AF_UNIX, SOCK_STREAM, 0, fds), ==, 0);
+    if (disconnected)
+      close (fds[1]);
+
+    g_autofree gchar *fd_str = g_strdup_printf ("%d", fds[0]);
+    g_setenv ("XDG_SESSION_TYPE", "wayland", TRUE);
+    g_setenv ("NIMFX_WAYLAND_SOCKET", fd_str, TRUE);
+
+    NimfxService *service = g_object_new (nimfx_test_register_engine (module_register_type,
+                                                                      module_get_type), NULL);
+
+    guint idle = g_idle_add (unexpected_dispatch, NULL);
+
+    g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*Wayland registry*");
+    g_assert_false (nimfx_service_start (service));
+    g_test_assert_expected_messages ();
+    g_assert_false (nimfx_service_is_active (service));
+    g_assert_null (NIMFX_WAYLAND (service)->display);
+    g_assert_null (NIMFX_WAYLAND (service)->event_source);
+    g_assert_true (g_source_remove (idle));
+    g_object_unref (service);
+    if (!disconnected)
+      close (fds[1]);
+    return;
+  }
+
+  g_test_trap_subprocess (NULL, 5 * G_TIME_SPAN_SECOND, 0);
+  g_test_trap_assert_passed ();
+}
 
 static gpointer
 serve_single_fd (gpointer data)
 {
   MockCompositor *comp = data;
   struct wl_event_loop *loop = wl_display_get_event_loop (comp->display);
+
+  /* The compositor may still be starting when it passes the socket. */
+  g_usleep (100 * G_TIME_SPAN_MILLISECOND);
   while (!g_atomic_int_get (&comp->stop))
   {
     wl_display_flush_clients (comp->display);
@@ -3008,10 +3049,10 @@ test_wayland_socket_fd_consumed_once (void)
     int fds[2];
     g_assert_cmpint (socketpair (AF_UNIX, SOCK_STREAM, 0, fds), ==, 0);
     g_assert_nonnull (wl_client_create (comp.display, fds[1]));
-    GThread *thread = g_thread_new ("single-fd-comp", serve_single_fd, &comp);
-
     g_autofree gchar *fd_str = g_strdup_printf ("%d", fds[0]);
     g_setenv ("NIMFX_WAYLAND_SOCKET", fd_str, TRUE);
+
+    GThread *thread = g_thread_new ("single-fd-comp", serve_single_fd, &comp);
 
     NimfxService *svc = g_object_new (nimfx_test_register_engine (module_register_type,
                                                                   module_get_type), NULL);
@@ -3034,7 +3075,7 @@ test_wayland_socket_fd_consumed_once (void)
     return;
   }
 
-  g_test_trap_subprocess (NULL, 0, 0);
+  g_test_trap_subprocess (NULL, 5 * G_TIME_SPAN_SECOND, 0);
   g_test_trap_assert_passed ();
 }
 #endif
@@ -3101,6 +3142,10 @@ main (int argc, char **argv)
   g_test_add_func ("/wayland/v1/popup", test_v1_popup);
   g_test_add_func ("/wayland/v1/compositor_ends", test_v1_compositor_ends);
   g_test_add_func ("/wayland/none/start_fails", test_none_start_fails);
+  g_test_add_data_func ("/wayland/socket/no_registry", GINT_TO_POINTER (FALSE),
+                        test_wayland_socket_no_registry);
+  g_test_add_data_func ("/wayland/socket/disconnect_during_start", GINT_TO_POINTER (TRUE),
+                        test_wayland_socket_no_registry);
   g_test_add_func ("/wayland/socket/consumed_once", test_wayland_socket_fd_consumed_once);
 
   gint status = g_test_run ();
