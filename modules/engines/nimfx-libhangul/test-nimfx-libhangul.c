@@ -19,6 +19,7 @@
 
 
 #include <gio/gio.h>
+#include <xkbcommon/xkbcommon-keysyms.h>
 #include "nimfx-test-ic.h"
 
 #define ENGINE_ID "nimfx-libhangul"
@@ -219,6 +220,34 @@ test_editing_keys (void)
 }
 
 static void
+test_media_keys (void)
+{
+  NimfxTestIC *program = program_new ();
+
+  nimfx_test_ic_type (program, "gk");
+  g_assert_false (nimfx_test_ic_press (program, XKB_KEY_XF86AudioRaiseVolume, 0));
+  g_assert_false (nimfx_test_ic_press (program, XKB_KEY_XF86MonBrightnessDown, 0));
+  nimfx_test_ic_type (program, "s");
+  g_assert_cmpstr (program->preedit, ==, "한");
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Hangul_Hanja, 0));
+  g_assert_false (nimfx_test_ic_press (program, XKB_KEY_XF86AudioMute, 0));
+  g_assert_false (nimfx_test_ic_press (program, XKB_KEY_XF86TouchpadToggle, 0));
+  g_assert_false (nimfx_test_ic_press (program, NIMFX_KEY_Print, 0));
+  g_assert_cmpuint (count_candidates (program), >, 0);
+  g_assert_cmpstr (program->preedit, ==, "한");
+
+  g_assert_false (nimfx_test_ic_press (program, XKB_KEY_XF86Paste, 0));
+  g_assert_cmpuint (count_candidates (program), ==, 0);
+  g_assert_cmpstr (program->text->str, ==, "한");
+  nimfx_test_ic_type (program, "rk");
+  g_assert_false (nimfx_test_ic_press (program, XKB_KEY_XF86Back, 0));
+  g_assert_cmpstr (program->preedit, ==, "");
+  g_assert_cmpstr (program->text->str, ==, "한가");
+
+  nimfx_test_ic_free (program);
+}
+
+static void
 test_double_consonant_rule (void)
 {
   NimfxTestIC *program = program_new ();
@@ -262,6 +291,25 @@ test_double_consonant_rule (void)
   }
   g_settings_reset (settings, "double-consonant-rule");
 
+  nimfx_test_ic_free (program);
+}
+
+static void
+test_reset_when_splitting_a_syllable (void)
+{
+  NimfxTestIC *program = program_new ();
+
+  nimfx_test_ic_type (program, "rkr");
+  g_assert_cmpstr (program->preedit, ==, "각");
+
+  program->on_next_commit = nimfx_service_ic_reset;
+  nimfx_test_ic_type (program, "r");
+  g_assert_null (program->on_next_commit);
+  g_assert_cmpstr (program->text->str, ==, "각ㄱ");
+  g_assert_cmpstr (program->preedit, ==, "");
+
+  nimfx_test_ic_type (program, "k");
+  g_assert_cmpstr (program->preedit, ==, "ㅏ");
   nimfx_test_ic_free (program);
 }
 
@@ -479,7 +527,9 @@ main (int argc, char **argv)
   g_test_add_func ("/libhangul/delimiter-joins-the-syllable", test_delimiter_joins_the_syllable);
   g_test_add_func ("/libhangul/shortcuts-reach-the-program", test_shortcuts_reach_the_program);
   g_test_add_func ("/libhangul/editing-keys", test_editing_keys);
+  g_test_add_func ("/libhangul/media-keys", test_media_keys);
   g_test_add_func ("/libhangul/double-consonant-rule", test_double_consonant_rule);
+  g_test_add_func ("/libhangul/reset-when-splitting", test_reset_when_splitting_a_syllable);
   g_test_add_func ("/libhangul/layout-changes", test_layout_changes);
   g_test_add_func ("/libhangul/unknown-layout-fallback", test_unknown_layout_fallback);
   g_test_add_func ("/libhangul/hanja/composition", test_hanja_replaces_the_composition);

@@ -91,7 +91,7 @@ AC_ARG_ENABLE([nimfx-libhangul],
   [AS_HELP_STRING([--disable-nimfx-libhangul], [Disable nimfx-libhangul])])
 
 AS_IF([test "x$enable_nimfx_libhangul" != "xno"],
-      [PKG_CHECK_MODULES([NIMFX_LIBHANGUL_DEPS], [libhangul >= 0.1.0 $LIBNIMFX_REQUIRES])
+      [PKG_CHECK_MODULES([NIMFX_LIBHANGUL_DEPS], [libhangul >= 0.1.0 xkbcommon $LIBNIMFX_REQUIRES])
        saved_CPPFLAGS="$CPPFLAGS"
        CPPFLAGS="$CPPFLAGS $NIMFX_LIBHANGUL_DEPS_CFLAGS"
        AC_CHECK_DECLS([HANGUL_IC_OPTION_COMBI_ON_DOUBLE_STROKE], [], [],

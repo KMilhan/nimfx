@@ -12,4 +12,6 @@ if ENABLE_NIMFX_RIME
   SUBDIRS += nimfx-rime
 endif
 
+noinst_HEADERS = nimfx-engine-keys.h
+
 DISTCLEANFILES = Makefile.in

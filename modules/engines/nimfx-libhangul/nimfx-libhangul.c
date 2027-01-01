@@ -2,9 +2,11 @@
 
 #include "config.h"
 #include "nimfx-profile-private.h"
+#include "../nimfx-engine-keys.h"
 #include <hangul.h>
 #include <nimfx-modules.h>
 #include <string.h>
+#include <xkbcommon/xkbcommon-keysyms.h>
 
 #define NIMFX_TYPE_LIBHANGUL             (nimfx_libhangul_get_type ())
 #define NIMFX_LIBHANGUL(obj)             (G_TYPE_CHECK_INSTANCE_CAST ((obj), NIMFX_TYPE_LIBHANGUL, NimfxLibhangul))
@@ -335,36 +337,45 @@ separate_consonants (NimfxLibhangul *hangul,
   if (!match)
     return FALSE;
 
-  commit_ucs4 (hangul, preedit);
+  /* A reset during commit must flush the new consonant only. */
+  const ucschar completed[] = { preedit[0], 0 };
+
   hangul_ic_reset (hangul->context);
   hangul_ic_process (hangul->context, keyval);
+  commit_ucs4 (hangul, completed);
   update_preedit (hangul);
 
   return TRUE;
 }
 
 static gboolean
-is_modifier_key (guint32 keyval)
+is_device_key (guint32 keyval)
 {
   switch (keyval)
   {
-    case NIMFX_KEY_Shift_L:
-    case NIMFX_KEY_Shift_R:
-    case NIMFX_KEY_Control_L:
-    case NIMFX_KEY_Control_R:
-    case NIMFX_KEY_Caps_Lock:
-    case NIMFX_KEY_Shift_Lock:
-    case NIMFX_KEY_Meta_L:
-    case NIMFX_KEY_Meta_R:
-    case NIMFX_KEY_Alt_L:
-    case NIMFX_KEY_Alt_R:
-    case NIMFX_KEY_Super_L:
-    case NIMFX_KEY_Super_R:
-    case NIMFX_KEY_ISO_Level3_Shift:
-    case NIMFX_KEY_Scroll_Lock:
-    case 0xff7f: /* Num_Lock */
-    case 0xffed: /* Hyper_L */
-    case 0xffee: /* Hyper_R */
+    case NIMFX_KEY_Print:
+    case XKB_KEY_XF86MonBrightnessUp:
+    case XKB_KEY_XF86MonBrightnessDown:
+    case XKB_KEY_XF86MonBrightnessCycle:
+    case XKB_KEY_XF86KbdLightOnOff:
+    case XKB_KEY_XF86KbdBrightnessUp:
+    case XKB_KEY_XF86KbdBrightnessDown:
+    case XKB_KEY_XF86AudioLowerVolume:
+    case XKB_KEY_XF86AudioMute:
+    case XKB_KEY_XF86AudioRaiseVolume:
+    case XKB_KEY_XF86AudioMicMute:
+    case XKB_KEY_XF86AudioPlay:
+    case XKB_KEY_XF86AudioPause:
+    case XKB_KEY_XF86AudioStop:
+    case XKB_KEY_XF86AudioPrev:
+    case XKB_KEY_XF86AudioNext:
+    case XKB_KEY_XF86AudioRewind:
+    case XKB_KEY_XF86AudioForward:
+    case XKB_KEY_XF86AudioRepeat:
+    case XKB_KEY_XF86AudioRandomPlay:
+    case XKB_KEY_XF86TouchpadToggle:
+    case XKB_KEY_XF86TouchpadOn:
+    case XKB_KEY_XF86TouchpadOff:
       return TRUE;
     default:
       return FALSE;
@@ -457,12 +468,11 @@ nimfx_libhangul_filter_event (NimfxEngine      *engine,
     return NIMFX_EVENT_HANDLED;
   }
 
-  /* Ignore pure modifier/lock presses so they do not split Hangul syllables
-   * or get swallowed while the Hanja candidate list is visible. */
-  if (is_modifier_key (event->key.keyval))
+  if (nimfx_is_modifier_key (event->key.keyval) || is_device_key (event->key.keyval))
     return NIMFX_EVENT_NOT_HANDLED;
 
-  if (event->key.state & SHORTCUT_MASK)
+  /* XF86Paste and navigation keys need the current syllable first. */
+  if ((event->key.state & SHORTCUT_MASK) || nimfx_is_xf86_key (event->key.keyval))
   {
     nimfx_libhangul_reset (engine);
     return NIMFX_EVENT_NOT_HANDLED;
