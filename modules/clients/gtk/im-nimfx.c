@@ -59,6 +59,7 @@ struct _NimfxGtkIMContext
   GtkIMContext *simple;
   NimfxGtkCompose compose;
   GdkWindow    *client_window;
+  GSignalGroup *entry_clicks;
   /* Root coordinates of client_window (0, 0). Reusing them skips an X round
    * trip while the geometry below stays the way GDK already tracks it. */
   GdkWindow    *cursor_window;
@@ -527,6 +528,46 @@ nimfx_gtk_im_context_set_cursor_origin (NimfxGtkIMContext *context,
   context->cursor_toplevel_height = gdk_window_get_height (toplevel);
 }
 
+/* GtkEntry misses the presses consumed by the X filter and can move the
+ * cursor without resetting the preedit. Finish it before the entry moves. */
+static gboolean
+on_entry_button_press (G_GNUC_UNUSED GtkEntry *entry,
+                       GdkEventButton         *event,
+                       NimfxGtkIMContext      *context)
+{
+  if (context->has_focus && context->im && event->window == context->client_window &&
+      event->type == GDK_BUTTON_PRESS && event->button == GDK_BUTTON_PRIMARY)
+  {
+    g_autofree gchar *text = NULL;
+    nimfx_im_get_preedit_string (context->im, &text, NULL, NULL);
+    if (text && *text)
+      nimfx_gtk_im_context_reset (GTK_IM_CONTEXT (context));
+  }
+  return GDK_EVENT_PROPAGATE;
+}
+
+static void
+update_entry_clicks (NimfxGtkIMContext *context)
+{
+  gpointer widget = NULL;
+  if (context->is_hook_gdk_event_key && !context->is_reset_on_gdk_button_press_event &&
+      context->client_window && GDK_IS_X11_WINDOW (context->client_window))
+    gdk_window_get_user_data (context->client_window, &widget);
+
+  if (!GTK_IS_ENTRY (widget))
+  {
+    g_clear_object (&context->entry_clicks);
+    return;
+  }
+  if (!context->entry_clicks)
+  {
+    context->entry_clicks = g_signal_group_new (GTK_TYPE_ENTRY);
+    g_signal_group_connect_object (context->entry_clicks, "button-press-event",
+                                   G_CALLBACK (on_entry_button_press), context, 0);
+  }
+  g_signal_group_set_target (context->entry_clicks, widget);
+}
+
 static void
 nimfx_gtk_im_context_set_client_window (GtkIMContext *context,
                                         GdkWindow    *window)
@@ -539,6 +580,7 @@ nimfx_gtk_im_context_set_client_window (GtkIMContext *context,
   {
     g_clear_pointer (&a_context->keys_down, g_hash_table_unref);
     a_context->hooked_unhandled_len = 0;
+    update_entry_clicks (a_context);
   }
   nimfx_gtk_im_context_clear_cursor_origin (a_context);
 }
@@ -850,6 +892,7 @@ nimfx_gtk_im_context_update_event_filter (NimfxGtkIMContext *context)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
+  update_entry_clicks (context);
   if (context->is_reset_on_gdk_button_press_event ||
       context->is_hook_gdk_event_key)
   {
@@ -990,6 +1033,7 @@ nimfx_gtk_im_context_dispose (GObject *object)
     g_signal_handlers_disconnect_by_data (context->settings, context);
 
   /* STEP 3: Remove event filter */
+  g_clear_object (&context->entry_clicks);
   if (context->has_event_filter)
   {
     gdk_window_remove_filter (NULL, (GdkFilterFunc) on_gdk_x_event, context);

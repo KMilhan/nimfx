@@ -726,6 +726,53 @@ test_gtk3_xevent_and_xi2_filter (gconstpointer im_context_type)
 }
 
 static void
+test_gtk3_hooked_entry_click (gconstpointer im_context_type)
+{
+  TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+  GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+  GtkWidget    *window  = open_window (context);
+  GtkWidget    *entry   = gtk_entry_new ();
+  GdkWindow    *parent  = gtk_widget_get_window (window);
+  GdkWindowAttr attr = { .window_type = GDK_WINDOW_CHILD, .wclass = GDK_INPUT_ONLY,
+                         .width = 100, .height = 20 };
+  GdkWindow *area = gdk_window_new (parent, &attr, 0);
+  GdkEventButton press = { .type = GDK_BUTTON_PRESS, .window = parent,
+                           .button = GDK_BUTTON_PRIMARY };
+  gboolean handled;
+
+  gtk_container_add (GTK_CONTAINER (window), entry);
+  gtk_widget_show (entry);
+  gtk_widget_register_window (entry, area);
+  NimfxGtkIMContext *ctx = NIMFX_GTK_IM_CONTEXT (context);
+  ctx->is_hook_gdk_event_key = TRUE;
+  ctx->is_reset_on_gdk_button_press_event = FALSE;
+  gtk_im_context_set_client_window (context, area);
+  /* Stop the synthetic event before the entry runs its own pointer gestures. */
+  g_signal_connect (entry, "button-press-event", G_CALLBACK (gtk_true), NULL);
+  gtk_im_context_focus_in (context);
+  send_key (context, window, GDK_KEY_a, 0, TRUE);
+  test_server_assert_requests (server, "hello A.create A.focus-in A.key(a)", TRUE);
+
+  g_signal_emit_by_name (entry, "button-press-event", &press, &handled);
+  press.window = area;
+  press.button = 4;
+  g_signal_emit_by_name (entry, "button-press-event", &press, &handled);
+  test_server_assert_requests (server, "", TRUE);
+  press.button = GDK_BUTTON_PRIMARY;
+  g_signal_emit_by_name (entry, "button-press-event", &press, &handled);
+  test_server_assert_requests (server, "A.reset", TRUE);
+  g_signal_emit_by_name (entry, "button-press-event", &press, &handled);
+  test_server_assert_requests (server, "", TRUE);
+
+  gtk_im_context_set_client_window (context, NULL);
+  gtk_widget_unregister_window (entry, area);
+  gdk_window_destroy (area);
+  g_object_unref (context);
+  close_window (window);
+  test_server_stop (server);
+}
+
+static void
 test_gtk3_hooked_unhandled_dedup (gconstpointer im_context_type)
 {
   TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
@@ -883,6 +930,8 @@ main (int argc, char **argv)
 #else
     g_test_add_data_func ("/gtk/context/gtk3-xevent-and-xi2-filter", GSIZE_TO_POINTER (type),
                           test_gtk3_xevent_and_xi2_filter);
+    g_test_add_data_func ("/gtk/context/gtk3-hooked-entry-click", GSIZE_TO_POINTER (type),
+                          test_gtk3_hooked_entry_click);
     g_test_add_data_func ("/gtk/context/gtk3-hooked-unhandled-dedup", GSIZE_TO_POINTER (type),
                           test_gtk3_hooked_unhandled_dedup);
     g_test_add_data_func ("/gtk/context/gtk3-disposed-and-destroyed-window-guards",

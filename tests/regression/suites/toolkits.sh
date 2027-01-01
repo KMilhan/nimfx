@@ -119,6 +119,9 @@ check 'GTK4 on Wayland' nimfx-entry-probe GTK_IM_MODULE=nimfx GDK_BACKEND=waylan
 check 'GTK4 on X11' nimfx-entry-probe GTK_IM_MODULE=nimfx GDK_BACKEND=x11
 check 'GTK3 on Wayland' nimfx-entry-probe-gtk3 GTK_IM_MODULE=nimfx GDK_BACKEND=wayland
 check 'GTK3 on X11' nimfx-entry-probe-gtk3 GTK_IM_MODULE=nimfx GDK_BACKEND=x11
+gsettings set org.nimfx.clients.gtk hook-gdk-event-key true || exit 1
+check 'GTK3 on X11 with the key hook' nimfx-entry-probe-gtk3 GTK_IM_MODULE=nimfx GDK_BACKEND=x11
+gsettings reset org.nimfx.clients.gtk hook-gdk-event-key || exit 1
 check 'GTK3 through XIM' nimfx-entry-probe-gtk3 GTK_IM_MODULE=xim GDK_BACKEND=x11 XMODIFIERS=@im=nimfx
 check 'Qt5 on X11' nimfx-entry-probe-qt5 QT_IM_MODULE=nimfx QT_QPA_PLATFORM=xcb
 check 'Qt5 on Wayland' nimfx-entry-probe-qt5 QT_IM_MODULE=nimfx QT_QPA_PLATFORM=wayland
