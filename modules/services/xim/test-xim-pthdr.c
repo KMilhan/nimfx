@@ -167,6 +167,80 @@ test_truncated_payloads_all_opcodes (void)
 }
 
 static void
+query_extensions (NimfxXim *xim, const char *names, CARD16 len)
+{
+  CARD16 header[] = { 3, len };
+  size_t total = sizeof header + len + IMPAD (len);
+  g_autofree unsigned char *payload = g_malloc0 (total);
+
+  if (test_need_swap)
+  {
+    header[0] = bswap16 (header[0]);
+    header[1] = bswap16 (header[1]);
+  }
+  memcpy (payload, header, sizeof header);
+  if (len)
+    memcpy (payload + sizeof header, names, len);
+
+  dispatch_msg (xim, XIM_QUERY_EXTENSION, 0, payload, total);
+  if (last_sent_opcode == XIM_QUERY_EXTENSION_REPLY)
+  {
+    g_assert_cmpint (last_sent_length, >=, 4);
+    CARD16 reply_len = (CARD16) (last_sent_length - 4);
+    header[1] = test_need_swap ? bswap16 (reply_len) : reply_len;
+    g_assert_cmpmem (last_sent_data, sizeof header, header, sizeof header);
+  }
+}
+
+static void
+test_query_extension (void)
+{
+  NimfxXim xim;
+  setup_state (&xim);
+  _Xi18nInitExtension (&xim);
+  g_assert_cmpint (xim.address.ext_num, ==, COMMON_EXTENSIONS_NUM);
+
+  for (int swap = 0; swap <= 1; swap++)
+  {
+    test_need_swap = swap;
+    query_extensions (&xim, NULL, 0);
+    g_assert_cmpint (last_sent_opcode, ==, XIM_QUERY_EXTENSION_REPLY);
+    size_t off = 4;
+    for (int i = 0; i < COMMON_EXTENSIONS_NUM; i++)
+    {
+      XIMExt *ext = &xim.address.extension[i];
+      CARD16 length = swap ? bswap16 (ext->length) : ext->length;
+      g_assert_cmpuint (last_sent_length, >=, off + 4 + ext->length);
+      g_assert_cmpuint (last_sent_data[off], ==, ext->major_opcode);
+      g_assert_cmpuint (last_sent_data[off + 1], ==, ext->minor_opcode);
+      g_assert_cmpmem (last_sent_data + off + 2, sizeof length, &length, sizeof length);
+      g_assert_cmpmem (last_sent_data + off + 4, ext->length, ext->name, ext->length);
+      off += 4 + ext->length + IMPAD (ext->length);
+    }
+    g_assert_cmpuint (last_sent_length, ==, off);
+
+    const char repeated[] = "\x0cXIM_EXT_MOVE\x01?\x0cXIM_EXT_MOVE";
+    query_extensions (&xim, repeated, sizeof repeated - 1);
+    g_assert_cmpint (last_sent_opcode, ==, XIM_QUERY_EXTENSION_REPLY);
+    g_assert_cmpint (last_sent_length, ==, 20);
+    g_assert_cmpuint (last_sent_data[5], ==, XIM_EXT_MOVE);
+
+    /* The name length includes the trailing NUL, so this is a different name. */
+    const char unknown[] = "\x0dXIM_EXT_MOVE";
+    query_extensions (&xim, unknown, sizeof unknown);
+    g_assert_cmpint (last_sent_opcode, ==, XIM_QUERY_EXTENSION_REPLY);
+    g_assert_cmpint (last_sent_length, ==, 4);
+
+    const char truncated[] = "\x0cXIM_EXT_MOVE\x02?";
+    query_extensions (&xim, truncated, sizeof truncated - 1);
+    g_assert_cmpint (last_sent_opcode, ==, XIM_ERROR);
+    query_extensions (&xim, "\x02?", 2);
+    g_assert_cmpint (last_sent_opcode, ==, XIM_ERROR);
+  }
+  g_clear_pointer (&last_sent_data, g_free);
+}
+
+static void
 test_destroy_and_reset_ic_callback_failure (void)
 {
   NimfxXim xim;
@@ -348,6 +422,7 @@ main (int argc, char **argv)
   g_test_init (&argc, &argv, NULL);
   g_test_add_func ("/xim/pthdr/truncated_payloads_all_opcodes",
                    test_truncated_payloads_all_opcodes);
+  g_test_add_func ("/xim/pthdr/query_extension", test_query_extension);
   g_test_add_func ("/xim/pthdr/destroy_and_reset_ic_callback_failure",
                    test_destroy_and_reset_ic_callback_failure);
   g_test_add_func ("/xim/pthdr/sync_reply_native_and_swapped",

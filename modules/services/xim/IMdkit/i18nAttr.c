@@ -85,6 +85,8 @@ IMExtList Default_Extension[] =
     {(char *) NULL, 0, 0}
 };
 
+G_STATIC_ASSERT (G_N_ELEMENTS (Default_Extension) == COMMON_EXTENSIONS_NUM + 1);
+
 static void CountAttrList(IMListOfAttr *attr, int *total_count)
 {
     *total_count = 0;

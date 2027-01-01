@@ -325,264 +325,93 @@ static void CloseMessageProc (NimfxXim *xim,
     XFree (reply);
 }
 
-static XIMExt *MakeExtensionList (NimfxXim *xim,
-                                  XIMStr *lib_extension,
-                                  int number,
-                                  int *reply_number)
-{
-    XIMExt *ext_list;
-    XIMExt *im_ext = (XIMExt *) xim->address.extension;
-    int im_ext_len = xim->address.ext_num;
-    int i;
-    int j;
-
-    *reply_number = 0;
-
-    if (number == 0)
-    {
-        /* query all extensions */
-        *reply_number = im_ext_len;
-    }
-    else
-    {
-        for (i = 0;  i < im_ext_len;  i++)
-        {
-            for (j = 0;  j < (int) number;  j++)
-            {
-                if (strcmp (lib_extension[j].name, im_ext[i].name) == 0)
-                {
-                    (*reply_number)++;
-                    break;
-                }
-                /*endif*/
-            }
-            /*endfor*/
-        }
-        /*endfor*/
-    }
-    /*endif*/
-
-    if (!(*reply_number))
-        return NULL;
-    /*endif*/
-    ext_list = g_new0 (XIMExt, *reply_number);
-    if (!ext_list)
-        return NULL;
-    /*endif*/
-    memset (ext_list, 0, sizeof (XIMExt)*(*reply_number));
-
-    if (number == 0)
-    {
-        /* query all extensions */
-        for (i = 0;  i < im_ext_len;  i++)
-        {
-            ext_list[i].major_opcode = im_ext[i].major_opcode;
-            ext_list[i].minor_opcode = im_ext[i].minor_opcode;
-            ext_list[i].length = im_ext[i].length;
-            ext_list[i].name = malloc (im_ext[i].length + 1);
-            strcpy (ext_list[i].name, im_ext[i].name);
-        }
-        /*endfor*/
-    }
-    else
-    {
-        int n = 0;
-
-        for (i = 0;  i < im_ext_len;  i++)
-        {
-            for (j = 0;  j < (int)number;  j++)
-            {
-                if (strcmp (lib_extension[j].name, im_ext[i].name) == 0)
-                {
-                    ext_list[n].major_opcode = im_ext[i].major_opcode;
-                    ext_list[n].minor_opcode = im_ext[i].minor_opcode;
-                    ext_list[n].length = im_ext[i].length;
-                    ext_list[n].name = malloc (im_ext[i].length + 1);
-                    strcpy (ext_list[n].name, im_ext[i].name);
-                    n++;
-                    break;
-                }
-                /*endif*/
-            }
-            /*endfor*/
-        }
-        /*endfor*/
-    }
-    /*endif*/
-    return ext_list;
-}
-
 static void QueryExtensionMessageProc (NimfxXim *xim,
                                        IMProtocol *call_data,
                                        unsigned char *p,
                                        size_t payload_len)
 {
-    FrameMgr fm;
-    FmStatus status;
     extern XimFrameRec query_extension_fr[];
     extern XimFrameRec query_extension_reply_fr[];
-    unsigned char *reply = NULL;
-    int str_size;
-    register int i;
-    register int number;
-    register int total_size;
-    CARD16 byte_length = 0;
-    size_t remaining;
-    size_t cap = 0;
-    int reply_number = 0;
-    XIMExt *ext_list;
-    IMQueryExtensionStruct *query_ext =
-        (IMQueryExtensionStruct *) &call_data->queryext;
     CARD16 connect_id = call_data->any.connect_id;
     CARD16 input_method_ID = 0;
+    CARD16 byte_length = 0;
+    Bool requested[COMMON_EXTENSIONS_NUM] = { False };
+    XIMExt *ext_list[COMMON_EXTENSIONS_NUM];
+    int reply_number = 0;
+    int ext_num = xim->address.ext_num;
+    int i, total_size;
+    unsigned char *reply;
+    size_t remaining;
+    FrameMgr fm;
+    Bool swap = _Xi18nNeedSwap (xim, connect_id);
 
-    if (payload_len < sizeof (CARD16) * 2)
-    {
-        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
-        return;
-    }
-
-    fm = FrameMgrInit (query_extension_fr,
-                       (char *) p,
-                       _Xi18nNeedSwap (xim, connect_id));
+    fm = FrameMgrInit (query_extension_fr, (char *) p, swap);
     FrameMgrSetTotalSize (fm, (int) payload_len);
-
-    if (FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
+    if (ext_num < 0 || ext_num > COMMON_EXTENSIONS_NUM ||
+        payload_len < 2 * sizeof (CARD16) ||
+        FrameMgrGetToken (fm, input_method_ID) != FmSuccess ||
         FrameMgrGetToken (fm, byte_length) != FmSuccess ||
-        (size_t) byte_length > payload_len - sizeof (CARD16) * 2)
-    {
-        FrameMgrFree (fm);
-        _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
-        return;
-    }
+        (size_t) byte_length > payload_len - 2 * sizeof (CARD16))
+        goto error;
+
+    /* Match counted names in place. The reply lists each supported extension
+     * at most once, in server order, even when the request repeats a name. */
     remaining = byte_length;
-    query_ext->extension = NULL;
-    number = 0;
-    while (FrameMgrIsIterLoopEnd (fm, &status) == False)
+    while (remaining > 0)
     {
+        FmStatus status;
+        CARD8 length = 0;
         char *name = NULL;
-        int str_length = 0;
-        XIMStr *tmp;
 
-        if (remaining < 1)
-            break;
-        if (FrameMgrGetToken (fm, str_length) != FmSuccess ||
-            str_length < 0 || (size_t) str_length > remaining - 1)
-            break;
-        remaining -= 1 + (size_t) str_length;
+        if (FrameMgrIsIterLoopEnd (fm, &status) ||
+            FrameMgrGetToken (fm, length) != FmSuccess ||
+            length > remaining - 1 ||
+            FrameMgrSetSize (fm, length) != FmSuccess ||
+            FrameMgrGetToken (fm, name) != FmSuccess)
+            goto error;
+        remaining -= 1 + length;
 
-        if (number >= (int) cap)
+        for (i = 0; i < ext_num; i++)
         {
-            size_t new_cap = cap ? cap * 2 : 16;
-            tmp = (XIMStr *) realloc (query_ext->extension,
-                                      sizeof (XIMStr) * new_cap);
-            if (!tmp)
-            {
-                for (i = 0; i < number; i++)
-                    XFree (query_ext->extension[i].name);
-                XFree (query_ext->extension);
-                query_ext->extension = NULL;
-                FrameMgrFree (fm);
-                _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
-                return;
-            }
-            memset (tmp + cap, 0, sizeof (XIMStr) * (new_cap - cap));
-            query_ext->extension = tmp;
-            cap = new_cap;
-        }
+            XIMExt *ext = &xim->address.extension[i];
 
-        FrameMgrSetSize (fm, str_length);
-        if (FrameMgrGetToken (fm, name) != FmSuccess)
-            break;
-        query_ext->extension[number].length = str_length;
-        query_ext->extension[number].name = malloc ((size_t) str_length + 1);
-        if (!query_ext->extension[number].name)
-        {
-            for (i = 0; i < number; i++)
-                XFree (query_ext->extension[i].name);
-            XFree (query_ext->extension);
-            query_ext->extension = NULL;
-            FrameMgrFree (fm);
-            _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
-            return;
+            if (length > 0 && length == ext->length &&
+                memcmp (name, ext->name, length) == 0)
+                requested[i] = True;
         }
-        if (str_length > 0 && name != NULL)
-            strncpy (query_ext->extension[number].name, name, str_length);
-        query_ext->extension[number].name[str_length] = (char) 0;
-        number++;
     }
-    /*endwhile*/
-    query_ext->number = number;
-
     FrameMgrFree (fm);
 
-    ext_list = MakeExtensionList (xim,
-                                  query_ext->extension,
-                                  number,
-                                  &reply_number);
-    if (ext_list == NULL)
-        reply_number = 0;
+    /* An empty list requests every extension. */
+    for (i = 0; i < ext_num; i++)
+        if (byte_length == 0 || requested[i])
+            ext_list[reply_number++] = &xim->address.extension[i];
 
-    for (i = 0;  i < number;  i++)
-        XFree (query_ext->extension[i].name);
-    /*endfor*/
-    XFree (query_ext->extension);
-
-    fm = FrameMgrInit (query_extension_reply_fr,
-                       NULL,
-                       _Xi18nNeedSwap (xim, connect_id));
-
-    /* set iteration count for list of extensions */
+    fm = FrameMgrInit (query_extension_reply_fr, NULL, swap);
     FrameMgrSetIterCount (fm, reply_number);
-
-    /* set length of BARRAY item in ext_fr */
-    for (i = 0;  i < reply_number;  i++)
-    {
-        str_size = strlen (ext_list[i].name);
-        FrameMgrSetSize (fm, str_size);
-    }
-    /*endfor*/
+    for (i = 0; i < reply_number; i++)
+        FrameMgrSetSize (fm, ext_list[i]->length);
 
     total_size = FrameMgrGetTotalSize (fm);
     reply = g_malloc0 (total_size);
-    if (!reply)
-    {
-        _Xi18nSendMessage (xim,
-                           connect_id,
-                           XIM_ERROR,
-                           0,
-                           0,
-                           0);
-        return;
-    }
-    /*endif*/
-    memset (reply, 0, total_size);
     FrameMgrSetBuffer (fm, reply);
-
     FrameMgrPutToken (fm, input_method_ID);
-
-    for (i = 0;  i < reply_number;  i++)
+    for (i = 0; i < reply_number; i++)
     {
-        str_size = FrameMgrGetSize (fm);
-        FrameMgrPutToken (fm, ext_list[i].major_opcode);
-        FrameMgrPutToken (fm, ext_list[i].minor_opcode);
-        FrameMgrPutToken (fm, str_size);
-        FrameMgrPutToken (fm, ext_list[i].name);
+        FrameMgrPutToken (fm, ext_list[i]->major_opcode);
+        FrameMgrPutToken (fm, ext_list[i]->minor_opcode);
+        FrameMgrPutToken (fm, ext_list[i]->length);
+        FrameMgrPutToken (fm, ext_list[i]->name);
     }
-    /*endfor*/
-    _Xi18nSendMessage (xim,
-                       connect_id,
-                       XIM_QUERY_EXTENSION_REPLY,
-                       0,
-                       reply,
-                       total_size);
+    _Xi18nSendMessage (xim, connect_id, XIM_QUERY_EXTENSION_REPLY, 0,
+                       reply, total_size);
     FrameMgrFree (fm);
-    XFree (reply);
+    g_free (reply);
+    return;
 
-    for (i = 0;  i < reply_number;  i++)
-        XFree (ext_list[i].name);
-    /*endfor*/
-    XFree ((char *) ext_list);
+error:
+    FrameMgrFree (fm);
+    _Xi18nSendMessage (xim, connect_id, XIM_ERROR, 0, 0, 0);
 }
 
 static void SyncMessageProc (NimfxXim *xim,
