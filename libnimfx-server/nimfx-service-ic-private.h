@@ -31,6 +31,7 @@ void         nimfx_service_ic_change_engine         (NimfxServiceIC *ic,
                                                      const gchar    *method_id);
 void         nimfx_service_ic_remove_engine         (NimfxServiceIC *ic,
                                                      const gchar    *engine_id);
+void         nimfx_service_ic_popup_shown           (NimfxServiceIC *ic);
 
 /* For the engines of the context. Only the selected one has an effect. */
 void         nimfx_service_ic_preedit_changed       (NimfxServiceIC *ic,

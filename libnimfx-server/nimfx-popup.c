@@ -18,6 +18,7 @@
  */
 
 #include "nimfx-popup.h"
+#include "nimfx-service-ic-private.h"
 
 G_DEFINE_INTERFACE (NimfxPopup, nimfx_popup, G_TYPE_OBJECT)
 
@@ -48,6 +49,7 @@ nimfx_popup_show (NimfxPopup     *popup,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
+  nimfx_service_ic_popup_shown (ic);
   NIMFX_POPUP_GET_IFACE (popup)->show (popup, ic);
 }
 

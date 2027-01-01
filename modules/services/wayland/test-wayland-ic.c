@@ -1444,6 +1444,15 @@ scroll_down (MockCompositor *comp)
                         wl_fixed_from_int (15));
 }
 
+static void
+scroll_then_click (MockCompositor *comp)
+{
+  wl_pointer_send_enter (comp->pointer_resource, 1, comp->popup_surface,
+                         wl_fixed_from_int (50), wl_fixed_from_int (10));
+  scroll_down (comp);
+  click (comp);
+}
+
 static void low_scale  (MockCompositor *comp) { wl_output_send_scale (comp->output_resource, 1); }
 static void high_scale (MockCompositor *comp) { wl_output_send_scale (comp->output_resource, 2); }
 
@@ -2143,6 +2152,25 @@ test_v2_popup (void)
   on_compositor (deactivate);
   g_assert_true (wait_logged ("popup gone", 2));
   v2_reactivate ();
+}
+
+static void
+test_v2_click_before_redraw (void)
+{
+  v2_begin ();
+  on_compositor (press_f8);
+  on_compositor (release_f8);
+  g_assert_true (wait_logged ("popup 400x248 scale 2", 1));
+  clear_log ();
+
+  /* Both events arrive before the main loop draws the second page. */
+  on_compositor (scroll_then_click);
+  g_assert_true (wait_logged ("popup 400x248 scale 2", 1));
+  g_assert_cmpuint (count_committed (), ==, 0);
+  on_compositor (click);
+  g_assert_true (wait_logged ("text 다라", 1));
+  g_assert_true (wait_logged ("popup gone", 1));
+  g_assert_cmpuint (count_logged ("text 다라"), ==, 1);
 }
 
 /* The user sets another scale, or takes the best monitor away. */
@@ -3122,6 +3150,7 @@ main (int argc, char **argv)
   g_test_add_func ("/wayland/v2/password_mode_of_the_last_program",
                    test_v2_password_mode_of_the_last_program);
   g_test_add_func ("/wayland/v2/popup", test_v2_popup);
+  g_test_add_func ("/wayland/v2/click_before_redraw", test_v2_click_before_redraw);
   g_test_add_func ("/wayland/v2/popup_scale", test_v2_popup_scale);
   g_test_add_func ("/wayland/v2/popup_oversized_page", test_v2_popup_oversized_page);
   g_test_add_func ("/wayland/v2/ignored_popup", test_v2_ignored_popup);

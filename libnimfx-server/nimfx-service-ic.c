@@ -76,6 +76,8 @@ struct _NimfxServiceICPrivate
   guint64         last_event_id;
   guint           popup_source;
   gboolean        popup_shown;
+  guint           popup_page; /* Zero until this context has shown a popup. */
+  guint           popup_rows; /* Rows still belonging to the displayed list. */
   gboolean        disposed;
 };
 
@@ -145,11 +147,26 @@ queue_popup_update (NimfxServiceIC *ic)
 }
 
 void
+nimfx_service_ic_popup_shown (NimfxServiceIC *ic)
+{
+  NimfxCandidates *list = nimfx_service_ic_get_candidates (ic);
+
+  ic->priv->popup_page = list ? nimfx_candidates_get_page (list) : 0;
+  ic->priv->popup_rows = list ? nimfx_candidates_get_length (list) : 0;
+}
+
+void
 nimfx_service_ic_popup_changed (NimfxServiceIC *ic,
                                 NimfxEngine    *engine)
 {
   if (engine == ic->priv->engine)
+  {
+    /* Rows are appended or cleared. After a clear, no visible row still
+     * refers to the same candidate, even if the new page has the same size. */
+    if (nimfx_candidates_get_length (nimfx_engine_get_candidates (engine)) == 0)
+      ic->priv->popup_rows = 0;
     queue_popup_update (ic);
+  }
 }
 
 /* Shows the engine that gets the keys, for example in the tray. */
@@ -432,6 +449,7 @@ select_engine (NimfxServiceIC *ic,
     if (ic->priv->server == NULL || !g_ptr_array_find (ic->priv->engines, target, NULL))
       return;
 
+    ic->priv->popup_rows = 0;
     ic->priv->engine = target;
     update_preedit (ic);
     if (ic->priv->server)
@@ -491,6 +509,7 @@ nimfx_service_ic_remove_engine (NimfxServiceIC *ic,
       nimfx_service_ic_reset (ic);
       if (ic->priv->server == NULL)
         return;
+      ic->priv->popup_rows = 0;
       ic->priv->engine = find_engine (ic, nimfx_server_get_default_engine (ic->priv->server));
       update_preedit (ic);
       announce_engine (ic);
@@ -973,10 +992,18 @@ nimfx_service_ic_select_candidate (NimfxServiceIC *ic,
 
   g_return_if_fail (NIMFX_IS_SERVICE_IC (ic));
 
+  if (ic->priv->engine == NULL)
+    return;
+
+  /* The engine can change the list before the idle callback redraws it. */
+  if (ic->priv->popup_page &&
+      (index >= ic->priv->popup_rows ||
+       ic->priv->popup_page != nimfx_candidates_get_page (nimfx_service_ic_get_candidates (ic))))
+    return;
+
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (ic));
 
-  if (ic->priv->engine)
-    nimfx_engine_select_candidate (ic->priv->engine, index);
+  nimfx_engine_select_candidate (ic->priv->engine, index);
 }
 
 /**

@@ -250,10 +250,24 @@ check_scale (gint scale)
                  gtk_list_box_get_row_at_index (window->list, 1));
   g_assert_false (gtk_widget_get_visible (window->entry));
 
-  /* The mouse */
+  /* Moving the highlight leaves the rows available for a click. */
+  nimfx_candidates_select (candidates, 0);
   gtk_widget_activate (GTK_WIDGET (gtk_list_box_get_row_at_index (window->list, 2)));
   gtk_adjustment_set_value (window->pages, 3);
   run_main_loop (300);
+  g_assert_cmpstr (calls->str, ==, "select(2) page(3) ");
+
+  /* The user can still click the old rows until the next idle callback. */
+  GtkWidget *first = GTK_WIDGET (gtk_list_box_get_row_at_index (window->list, 0));
+
+  nimfx_candidates_set_page (candidates, 2, 3, 5);
+  gtk_widget_activate (first);
+  nimfx_candidates_clear (candidates);
+  nimfx_candidates_append (candidates, "漢字", "new reading");
+  gtk_widget_activate (first);
+  nimfx_candidates_clear (candidates);
+  nimfx_candidates_append (candidates, "字", NULL);
+  gtk_widget_activate (first);
   g_assert_cmpstr (calls->str, ==, "select(2) page(3) ");
 
   /* The last page has fewer rows, but the popup does not shrink. */
