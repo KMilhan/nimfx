@@ -111,7 +111,7 @@ set_focus (NimfxXim   *xim,
     return;
 
   if (xim->focused_ic)
-    memset (xim->focused_ic->keys_down, 0, sizeof xim->focused_ic->keys_down);
+    nimfx_key_state_clear (&xim->focused_ic->keys);
   xim->focused_ic = xic;
   watch_windows (xim);
 }
@@ -129,7 +129,7 @@ set_windows (NimfxXimIC *xic,
   xic->client_window = client;
   xic->focus_window  = focus;
   if (nimfx_xim_ic_get_window (xic) != previous)
-    memset (xic->keys_down, 0, sizeof xic->keys_down);
+    nimfx_key_state_clear (&xic->keys);
   if (xic == xic->xim->focused_ic)
     watch_windows (xic->xim);
 }
@@ -341,14 +341,8 @@ nimfx_xim_forward_event (NimfxXim             *xim,
   if (xic == NULL)
     return FALSE;
 
-  /* With detectable auto-repeat, XKB sends more presses until the key is
-   * released. Its symbol and modifiers may change while it stays down. */
   KeyCode        code = key->keycode;
-  NimfxEventType type = NIMFX_EVENT_KEY_RELEASE;
-
-  if (key->type == KeyPress)
-    type = xic->keys_down[code] ? NIMFX_EVENT_KEY_REPEAT : NIMFX_EVENT_KEY_PRESS;
-  xic->keys_down[code] = key->type == KeyPress;
+  NimfxEventType type = nimfx_key_event_type (&xic->keys, code, key->type == KeyPress, key->time);
 
   /* The engines need all modifiers, also those that are already in the symbol. */
   XkbLookupKeySym (xim->display, code, key->state, NULL, &keysym);
@@ -419,7 +413,7 @@ nimfx_xim_unset_ic_focus (NimfxXim            *xim,
   if (xic == xim->focused_ic)
     set_focus (xim, NULL);
   else
-    memset (xic->keys_down, 0, sizeof xic->keys_down);
+    nimfx_key_state_clear (&xic->keys);
   nimfx_service_ic_focus_out (NIMFX_SERVICE_IC (xic));
 
   return TRUE;

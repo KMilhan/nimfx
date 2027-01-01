@@ -189,12 +189,20 @@ nimfx_xim_ic_init (G_GNUC_UNUSED NimfxXimIC *xic)
 }
 
 static void
+nimfx_xim_ic_finalize (GObject *object)
+{
+  nimfx_key_state_clear (&NIMFX_XIM_IC (object)->keys);
+  G_OBJECT_CLASS (nimfx_xim_ic_parent_class)->finalize (object);
+}
+
+static void
 nimfx_xim_ic_class_init (NimfxXimICClass *class)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   NimfxServiceICClass *service_ic_class = NIMFX_SERVICE_IC_CLASS (class);
 
+  G_OBJECT_CLASS (class)->finalize = nimfx_xim_ic_finalize;
   service_ic_class->emit_commit          = nimfx_xim_ic_emit_commit;
   service_ic_class->emit_preedit_start   = nimfx_xim_ic_emit_preedit_start;
   service_ic_class->emit_preedit_changed = nimfx_xim_ic_emit_preedit_changed;

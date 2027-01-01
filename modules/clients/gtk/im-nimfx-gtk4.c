@@ -25,7 +25,7 @@
 #include <glib/gi18n.h>
 #include <nimfx.h>
 #include <gio/gio.h>
-#include "../nimfx-key-state.h"
+#include "../../nimfx-key-state.h"
 #include "nimfx-gtk-preedit.h"
 #include "nimfx-gtk-terminal.h"
 
@@ -74,7 +74,7 @@ struct _NimfxGtk4IMContext
   gint          cursor_surface_height;
   gint64        cursor_base_time;
   GtkEventController *key_controller;
-  GHashTable         *keys_down;
+  NimfxKeyState       keys;
   NimfxGtkEventDedup  unhandled_event;
   gboolean            unhandled_event_retval;
   gboolean      has_focus;
@@ -288,8 +288,8 @@ nimfx_gtk4_im_context_dispatch_event (NimfxGtk4IMContext *context,
   gboolean had_focus = context->has_focus;
   gboolean retval = FALSE;
   guint code = gdk_key_event_get_keycode (event);
-  NimfxEventType type = nimfx_key_event_type (&context->keys_down, code,
-                                              event_type == GDK_KEY_PRESS);
+  NimfxEventType type = nimfx_key_event_type (&context->keys, code,
+                                              event_type == GDK_KEY_PRESS, 0);
 
   if (event_type == GDK_KEY_PRESS)
     nimfx_gtk4_im_context_update_password_mode (context);
@@ -507,7 +507,7 @@ nimfx_gtk4_im_context_set_client_widget (GtkIMContext *context, GtkWidget *widge
   NimfxGtk4IMContext *nimfx_context = NIMFX_GTK4_IM_CONTEXT (context);
 
   if (nimfx_context->client_widget != widget)
-    g_clear_pointer (&nimfx_context->keys_down, g_hash_table_unref);
+    nimfx_key_state_clear (&nimfx_context->keys);
   nimfx_gtk4_im_context_clear_unhandled_event (nimfx_context);
   nimfx_gtk4_im_context_disconnect_client_widget (nimfx_context);
   nimfx_context->client_widget = widget;
@@ -642,7 +642,7 @@ nimfx_gtk4_im_context_focus_out (GtkIMContext *context)
   g_autoptr(GObject)  retained      = g_object_ref (G_OBJECT (context));
 
   nimfx_context->has_focus = FALSE;
-  g_clear_pointer (&nimfx_context->keys_down, g_hash_table_unref);
+  nimfx_key_state_clear (&nimfx_context->keys);
   nimfx_gtk4_im_context_clear_unhandled_event (nimfx_context);
   if (nimfx_context->im)
     nimfx_im_focus_out (nimfx_context->im);
@@ -915,7 +915,7 @@ nimfx_gtk4_im_context_dispose (GObject *object)
     g_signal_handlers_disconnect_by_data (context->simple, context);
 
   nimfx_gtk4_im_context_clear_unhandled_event (context);
-  g_clear_pointer (&context->keys_down, g_hash_table_unref);
+  nimfx_key_state_clear (&context->keys);
   nimfx_gtk4_im_context_disconnect_client_widget (context);
 
   /* STEP 3: Clean up key controller */

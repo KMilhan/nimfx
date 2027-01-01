@@ -126,7 +126,8 @@ static void
 send_key (Window  window,
           KeyCode keycode,
           gint    type,
-          guint   state)
+          guint   state,
+          Time    timestamp)
 {
   static gint n_keys = 0;
 
@@ -138,7 +139,7 @@ send_key (Window  window,
       .type        = type,
       .state       = state,
       .serial      = 100 + n_keys,
-      .time        = 1000 * n_keys,
+      .time        = timestamp,
       .display     = display,
       .window      = window,
       .root        = DefaultRootWindow (display),
@@ -171,7 +172,7 @@ process_event (XIC     ic,
     g_print ("key %s\n", XKeysymToString (keysym));
 }
 
-/* Commands: "key NAME", "keycode NUMBER", "shift-space", "release-space",
+/* Commands: "key NAME", "keycode NUMBER", "shift-space", "release-space", "repeat-space",
  * "focus", "unfocus", "replace", "reset", "destroy", "window X Y", "move X Y",
  * "resize W H", "close-child", "spot X Y" and "quit" */
 static XIC
@@ -180,24 +181,32 @@ run_command (XIC          ic,
              const gchar *command)
 {
   gint x, y, keycode;
+  static Time timestamp;
+  timestamp += 1000;
 
   if (g_str_has_prefix (command, "key "))
   {
     KeySym keysym = XStringToKeysym (command + strlen ("key "));
 
-    send_key (window, XKeysymToKeycode (display, keysym), KeyPress, 0);
+    send_key (window, XKeysymToKeycode (display, keysym), KeyPress, 0, timestamp);
   }
   else if (sscanf (command, "keycode %d", &keycode) == 1)
   {
-    send_key (window, keycode, KeyPress, 0);
+    send_key (window, keycode, KeyPress, 0, timestamp);
   }
   else if (strcmp (command, "shift-space") == 0)
   {
-    send_key (window, XKeysymToKeycode (display, XK_space), KeyPress, ShiftMask);
+    send_key (window, XKeysymToKeycode (display, XK_space), KeyPress, ShiftMask, timestamp);
   }
   else if (strcmp (command, "release-space") == 0)
   {
-    send_key (window, XKeysymToKeycode (display, XK_space), KeyRelease, 0);
+    send_key (window, XKeysymToKeycode (display, XK_space), KeyRelease, 0, timestamp);
+  }
+  else if (strcmp (command, "repeat-space") == 0)
+  {
+    KeyCode code = XKeysymToKeycode (display, XK_space);
+    send_key (window, code, KeyRelease, 0, timestamp);
+    send_key (window, code, KeyPress, 0, timestamp);
   }
   else if (strcmp (command, "focus") == 0)
   {
@@ -586,6 +595,9 @@ test_held_shortcut (void)
      * Here the user also releases Shift before Space. */
     send_command (&fixture, "shift-space");
     send_command (&fixture, "key space");
+    /* Core X11 instead sends a release and a press with the same time. */
+    send_command (&fixture, "repeat-space");
+    send_command (&fixture, "repeat-space");
     send_command (&fixture, "release-space");
     send_command (&fixture, "key c");
     expect_line (&fixture, "text c");
@@ -843,14 +855,14 @@ test_closed_child (void)
   wait_until (is_below_new_window, &fixture);
   NimfxXimIC *xic = NIMFX_XIM_IC (get_context (&fixture));
 
-  xic->keys_down[38] = 1;
+  g_assert_cmpint (nimfx_key_event_type (&xic->keys, 38, TRUE, 0), ==, NIMFX_EVENT_KEY_PRESS);
   send_command (&fixture, "close-child");
   wait_until (child_closed, &fixture);
   const NimfxRectangle *area = nimfx_service_ic_get_cursor_location (get_context (&fixture));
 
   g_assert_cmpint (area->x, ==, 100);
   g_assert_cmpint (area->y, ==, 200 + 150);
-  g_assert_false (xic->keys_down[38]);
+  g_assert_cmpint (nimfx_key_event_type (&xic->keys, 38, TRUE, 0), ==, NIMFX_EVENT_KEY_PRESS);
   send_command (&fixture, "move 260 340");
   wait_until (is_below_moved_window, &fixture);
   fixture_tear_down (&fixture);

@@ -23,6 +23,7 @@
 #define __NIMFX_XIM_IC_H__
 
 #include <nimfx-modules.h>
+#include "../../nimfx-key-state.h"
 #include "IMdkit/Xi18n.h"
 
 G_BEGIN_DECLS
@@ -50,7 +51,7 @@ struct _NimfxXimIC
   NimfxXim       *xim;
   guint16         connect_id;
   guint16         icid;
-  guint8          keys_down[G_MAXUINT8 + 1]; /* Indexed by X11 KeyCode */
+  NimfxKeyState   keys;
   gint            preedit_length; /* What the program shows, in characters */
   Window          client_window;
   Window          focus_window;

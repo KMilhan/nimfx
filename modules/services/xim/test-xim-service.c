@@ -274,10 +274,10 @@ test_rejected_values (void)
     .preedit_attr_num = 1, .preedit_attr = &bad_spot
   };
 
-  xic->keys_down[38] = 1;
+  g_assert_cmpint (nimfx_key_event_type (&xic->keys, 38, TRUE, 0), ==, NIMFX_EVENT_KEY_PRESS);
   g_assert_false (nimfx_xim_set_ic_values (xim, &change));
   g_assert_cmpuint (xic->focus_window, ==, None);
-  g_assert_true (xic->keys_down[38]);
+  g_assert_cmpint (nimfx_key_event_type (&xic->keys, 38, TRUE, 0), ==, NIMFX_EVENT_KEY_REPEAT);
   g_assert_cmpint (nimfx_service_ic_get_use_preedit (NIMFX_SERVICE_IC (xic)), ==, style);
   reset_xim (xim);
 }
@@ -289,13 +289,13 @@ test_effective_window (void)
   NimfxXimIC *xic = new_test_ic (xim);
 
   set_windows (xic, 41, None);
-  xic->keys_down[38] = 1;
+  g_assert_cmpint (nimfx_key_event_type (&xic->keys, 38, TRUE, 0), ==, NIMFX_EVENT_KEY_PRESS);
   set_windows (xic, 41, 41);
-  g_assert_true (xic->keys_down[38]);
+  g_assert_cmpint (nimfx_key_event_type (&xic->keys, 38, TRUE, 0), ==, NIMFX_EVENT_KEY_REPEAT);
   set_windows (xic, 41, None);
-  g_assert_true (xic->keys_down[38]);
+  g_assert_cmpint (nimfx_key_event_type (&xic->keys, 38, TRUE, 0), ==, NIMFX_EVENT_KEY_REPEAT);
   set_windows (xic, 42, None);
-  g_assert_false (xic->keys_down[38]);
+  g_assert_cmpint (nimfx_key_event_type (&xic->keys, 38, TRUE, 0), ==, NIMFX_EVENT_KEY_PRESS);
   reset_xim (xim);
 }
 
@@ -307,16 +307,16 @@ test_focus_transfer (void)
   IMChangeFocusStruct focus = { .connect_id = 1, .icid = first->icid };
 
   g_assert_true (nimfx_xim_set_ic_focus (xim, &focus));
-  first->keys_down[38] = 1;
+  g_assert_cmpint (nimfx_key_event_type (&first->keys, 38, TRUE, 0), ==, NIMFX_EVENT_KEY_PRESS);
   g_assert_true (nimfx_xim_set_ic_focus (xim, &focus));
-  g_assert_true (first->keys_down[38]);
+  g_assert_cmpint (nimfx_key_event_type (&first->keys, 38, TRUE, 0), ==, NIMFX_EVENT_KEY_REPEAT);
 
   /* The second context receives the release before the first loses focus. */
   focus.icid = new_test_ic (xim)->icid;
   g_assert_true (nimfx_xim_set_ic_focus (xim, &focus));
   focus.icid = first->icid;
   g_assert_true (nimfx_xim_set_ic_focus (xim, &focus));
-  g_assert_false (first->keys_down[38]);
+  g_assert_cmpint (nimfx_key_event_type (&first->keys, 38, TRUE, 0), ==, NIMFX_EVENT_KEY_PRESS);
   reset_xim (xim);
 }
 

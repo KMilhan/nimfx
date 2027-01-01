@@ -25,7 +25,7 @@
 #include <gtk/gtkimmodule.h>
 #include <glib/gi18n.h>
 #include <nimfx.h>
-#include "../nimfx-key-state.h"
+#include "../../nimfx-key-state.h"
 #include "nimfx-gtk-preedit.h"
 #include "nimfx-gtk-terminal.h"
 #include <X11/XKBlib.h>
@@ -85,7 +85,7 @@ struct _NimfxGtkIMContext
   gboolean      has_focus;
   gboolean      has_event_filter;
   gboolean      is_destroying;
-  GHashTable   *keys_down;
+  NimfxKeyState keys;
   HookedKeyEvent hooked_unhandled[MAX_HOOKED_UNHANDLED];
   guint          hooked_unhandled_len;
 };
@@ -271,8 +271,9 @@ nimfx_gtk_im_context_filter_keypress (GtkIMContext *context,
 
   if (!already_tried)
   {
-    type = nimfx_key_event_type (&a_context->keys_down, event->hardware_keycode,
-                                 event->type == GDK_KEY_PRESS);
+    guint32 time = event->window && GDK_IS_X11_WINDOW (event->window) ? event->time : 0;
+    type = nimfx_key_event_type (&a_context->keys, event->hardware_keycode,
+                                 event->type == GDK_KEY_PRESS, time);
     if (event->type == GDK_KEY_PRESS)
       nimfx_gtk_im_context_update_password_mode (a_context);
   }
@@ -342,8 +343,8 @@ on_gdk_x_event (XEvent           *xevent,
     case KeyRelease:
       if (context->is_hook_gdk_event_key && context->compose != NIMFX_GTK_COMPOSE_ACTIVE)
       {
-        NimfxEventType type = nimfx_key_event_type (&context->keys_down, xevent->xkey.keycode,
-                                                    xevent->type == KeyPress);
+        NimfxEventType type = nimfx_key_event_type (&context->keys, xevent->xkey.keycode,
+                                                    xevent->type == KeyPress, xevent->xkey.time);
         if (xevent->type == KeyPress)
           nimfx_gtk_im_context_update_password_mode (context);
         if (context->is_destroying || !context->has_focus || !context->im)
@@ -578,7 +579,7 @@ nimfx_gtk_im_context_set_client_window (GtkIMContext *context,
 
   if (g_set_object (&a_context->client_window, window))
   {
-    g_clear_pointer (&a_context->keys_down, g_hash_table_unref);
+    nimfx_key_state_clear (&a_context->keys);
     a_context->hooked_unhandled_len = 0;
     update_entry_clicks (a_context);
   }
@@ -645,7 +646,7 @@ nimfx_gtk_im_context_focus_out (GtkIMContext *context)
 
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (context));
   a_context->has_focus = FALSE;
-  g_clear_pointer (&a_context->keys_down, g_hash_table_unref);
+  nimfx_key_state_clear (&a_context->keys);
   a_context->hooked_unhandled_len = 0;
   if (a_context->im)
     nimfx_im_focus_out (a_context->im);
@@ -934,7 +935,7 @@ on_changed_hook_gdk_event_key (G_GNUC_UNUSED GSettings        *settings,
 
   context->is_hook_gdk_event_key =
     g_settings_get_boolean (context->settings, key);
-  g_clear_pointer (&context->keys_down, g_hash_table_unref);
+  nimfx_key_state_clear (&context->keys);
 
   nimfx_gtk_im_context_update_event_filter (context);
 }
@@ -1019,7 +1020,7 @@ nimfx_gtk_im_context_dispose (GObject *object)
   context->is_destroying = TRUE;
   context->compose = NIMFX_GTK_COMPOSE_IDLE;
   context->has_focus = FALSE;
-  g_clear_pointer (&context->keys_down, g_hash_table_unref);
+  nimfx_key_state_clear (&context->keys);
   context->hooked_unhandled_len = 0;
 
   /* STEP 2: Disconnect all signals */

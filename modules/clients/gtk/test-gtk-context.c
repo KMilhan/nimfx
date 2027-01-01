@@ -687,8 +687,19 @@ test_gtk3_xevent_and_xi2_filter (gconstpointer im_context_type)
   g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_REMOVE);
   test_server_assert_requests (server, "A.repeat(a)", TRUE);
   xev.type = KeyRelease;
+  xev.xkey.time = 600;
   g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_REMOVE);
   test_server_assert_requests (server, "A.key(a)", TRUE);
+  xev.type = KeyPress;
+  g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_REMOVE);
+  test_server_assert_requests (server, "A.repeat(a)", TRUE);
+  xev.type = KeyRelease;
+  xev.xkey.time = 700;
+  g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_REMOVE);
+  xev.type = KeyPress;
+  xev.xkey.time = 701;
+  g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_REMOVE);
+  test_server_assert_requests (server, "A.key(a) A.key(a)", TRUE);
 
 #ifdef HAVE_XINPUT2
   int xi_op = get_xi2_opcode (gdk_window_get_display (gdk_win));
@@ -719,6 +730,45 @@ test_gtk3_xevent_and_xi2_filter (gconstpointer im_context_type)
     test_server_assert_requests (server, "A.reset", TRUE);
   }
 #endif
+
+  g_object_unref (context);
+  close_window (window);
+  test_server_stop (server);
+}
+
+static void
+test_gtk3_release_pairs (gconstpointer im_context_type)
+{
+  TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+  GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+  GtkWidget    *window  = open_window (context);
+  GdkEventKey key = { .type = GDK_KEY_PRESS, .window = gtk_widget_get_window (window),
+                      .time = 100, .keyval = GDK_KEY_a, .hardware_keycode = 38 };
+
+  gtk_im_context_focus_in (context);
+  gtk_im_context_filter_keypress (context, &key);
+  key.type = GDK_KEY_RELEASE;
+  key.time = 600;
+  gtk_im_context_filter_keypress (context, &key);
+  key.type = GDK_KEY_PRESS;
+  gtk_im_context_filter_keypress (context, &key);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_REPEAT);
+
+  /* A synthetic tap may take less than a millisecond. */
+  key.type = GDK_KEY_RELEASE;
+  gtk_im_context_filter_keypress (context, &key);
+  key.type = GDK_KEY_PRESS;
+  gtk_im_context_filter_keypress (context, &key);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_PRESS);
+
+  key.type = GDK_KEY_RELEASE;
+  key.time = 700;
+  gtk_im_context_filter_keypress (context, &key);
+  gtk_im_context_focus_out (context);
+  gtk_im_context_focus_in (context);
+  key.type = GDK_KEY_PRESS;
+  gtk_im_context_filter_keypress (context, &key);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_PRESS);
 
   g_object_unref (context);
   close_window (window);
@@ -811,13 +861,13 @@ test_gtk3_disposed_and_destroyed_window_guards (gconstpointer im_context_type)
 
   ctx->is_hook_gdk_event_key = TRUE;
   g_assert_cmpint (on_gdk_x_event (&xevent, NULL, ctx), ==, GDK_FILTER_CONTINUE);
-  g_assert_null (ctx->keys_down);
+  g_assert_null (ctx->keys.down);
 
   close_window (window);
   gtk_im_context_set_cursor_location (context, &area);
   g_object_run_dispose (G_OBJECT (context));
   g_assert_false (nimfx_gtk_im_context_filter_keypress (context, &event));
-  g_assert_null (ctx->keys_down);
+  g_assert_null (ctx->keys.down);
   gtk_im_context_set_cursor_location (context, &area);
   g_object_unref (context);
   test_server_stop (server);
@@ -930,6 +980,8 @@ main (int argc, char **argv)
 #else
     g_test_add_data_func ("/gtk/context/gtk3-xevent-and-xi2-filter", GSIZE_TO_POINTER (type),
                           test_gtk3_xevent_and_xi2_filter);
+    g_test_add_data_func ("/gtk/context/gtk3-release-pairs", GSIZE_TO_POINTER (type),
+                          test_gtk3_release_pairs);
     g_test_add_data_func ("/gtk/context/gtk3-hooked-entry-click", GSIZE_TO_POINTER (type),
                           test_gtk3_hooked_entry_click);
     g_test_add_data_func ("/gtk/context/gtk3-hooked-unhandled-dedup", GSIZE_TO_POINTER (type),
