@@ -31,6 +31,8 @@ static GSettings *settings;
 static NimfxTestIC *
 program_new (void)
 {
+  /* A test selected with -p may run without /rime/first-start. */
+  shared.api->join_maintenance_thread ();
   return nimfx_test_ic_new (module_get_type (), ENGINE_ID);
 }
 
@@ -83,7 +85,7 @@ remove_tree (const gchar *path)
 static void
 test_first_start (void)
 {
-  NimfxTestIC *program = program_new ();
+  NimfxTestIC *program = nimfx_test_ic_new (module_get_type (), ENGINE_ID);
 
   g_assert_false (nimfx_test_ic_press (program, 'n', 0));
   shared.api->join_maintenance_thread ();
@@ -301,6 +303,51 @@ test_simplification (void)
   nimfx_test_ic_type (one, "xue");
   g_assert_cmpstr (one->preedit, ==, "学");
   nimfx_test_ic_free (one);
+}
+
+static void
+test_simplification_during_composition (void)
+{
+  NimfxTestIC *program = program_new ();
+
+  nimfx_test_ic_type (program, "xue");
+  g_assert_cmpstr (program->preedit, ==, "学");
+  g_settings_set_boolean (settings, SIMPLIFICATION, FALSE);
+  run_main_loop ();
+  g_assert_cmpstr (program->preedit, ==, "學");
+  g_assert_cmpstr (nimfx_candidates_get_text (get_candidates (program), 0), ==, "學");
+  g_assert_true (nimfx_test_ic_press (program, ' ', 0));
+  g_assert_cmpstr (program->text->str, ==, "學");
+  g_settings_reset (settings, SIMPLIFICATION);
+  run_main_loop ();
+
+  nimfx_test_ic_free (program);
+}
+
+static void
+test_reset_during_preedit (void)
+{
+  NimfxTestIC *program = program_new ();
+
+  nimfx_test_ic_type (program, "xue");
+  program->on_next_preedit = nimfx_service_ic_reset;
+  g_settings_set_boolean (settings, SIMPLIFICATION, FALSE);
+  run_main_loop ();
+  g_assert_null (program->on_next_preedit);
+  g_assert_cmpstr (program->preedit, ==, "");
+  g_assert_cmpuint (nimfx_candidates_get_length (get_candidates (program)), ==, 0);
+  g_settings_reset (settings, SIMPLIFICATION);
+  run_main_loop ();
+
+  program->on_next_preedit = nimfx_service_ic_reset;
+  nimfx_test_ic_type (program, "n");
+  g_assert_null (program->on_next_preedit);
+  g_assert_cmpstr (program->preedit, ==, "");
+  g_assert_cmpuint (nimfx_candidates_get_length (get_candidates (program)), ==, 0);
+  nimfx_test_ic_type (program, "nihao ");
+  g_assert_cmpstr (program->text->str, ==, "你好");
+
+  nimfx_test_ic_free (program);
 }
 
 static gpointer
@@ -628,6 +675,8 @@ main (int argc, char **argv)
   g_test_add_func ("/rime/escape-and-reset", test_escape_and_reset);
   g_test_add_func ("/rime/unused-keys", test_unused_keys);
   g_test_add_func ("/rime/simplification", test_simplification);
+  g_test_add_func ("/rime/simplification-during-composition", test_simplification_during_composition);
+  g_test_add_func ("/rime/reset-during-preedit", test_reset_during_preedit);
   g_test_add_func ("/rime/notifications-from-threads", test_notifications_from_threads);
   g_test_add_func ("/rime/preedit-without-preview", test_preedit_without_preview);
   g_test_add_func ("/rime/translate-modifiers", test_translate_modifiers);

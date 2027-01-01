@@ -21,6 +21,7 @@
 
 #include <glib/gi18n.h>
 #include <nimfx-modules.h>
+#include "../nimfx-engine-keys.h"
 #include <string.h>
 /* rime_api.h has its own Bool. */
 #undef Bool
@@ -139,23 +140,24 @@ update (NimfxRime *rime)
     const gchar *typed      = has_text ? context.composition.preedit : NULL;
     gint         typed_pos  = typed ? count_characters (typed, context.composition.cursor_pos) : 0;
 
+    /* The preedit callback can reset this composition before it returns. */
+    rime->is_composing = has_text || context.menu.num_candidates > 0;
+    nimfx_engine_set_auxiliary_text (engine, typed, typed_pos);
+    update_candidates (engine, &context.menu);
+
     if (preview != NULL)
       nimfx_engine_set_preedit (engine, preview, NULL, g_utf8_strlen (preview, -1));
     else if (typed != NULL)
       nimfx_engine_set_preedit (engine, typed, NULL, typed_pos);
     else
       nimfx_engine_set_preedit (engine, "", NULL, 0);
-
-    nimfx_engine_set_auxiliary_text (engine, typed, typed_pos);
-    update_candidates (engine, &context.menu);
-    rime->is_composing = has_text || context.menu.num_candidates > 0;
   }
   else
   {
     rime->is_composing = FALSE;
-    nimfx_engine_set_preedit (engine, "", NULL, 0);
     nimfx_engine_set_auxiliary_text (engine, NULL, 0);
     nimfx_candidates_clear (nimfx_engine_get_candidates (engine));
+    nimfx_engine_set_preedit (engine, "", NULL, 0);
   }
 
   shared.api->free_context (&context);
@@ -199,30 +201,8 @@ translate_modifiers (const NimfxEvent *event)
 static gboolean
 is_modifier_or_media_key (guint32 keyval)
 {
-  switch (keyval)
-  {
-    case NIMFX_KEY_Shift_L:
-    case NIMFX_KEY_Shift_R:
-    case NIMFX_KEY_Control_L:
-    case NIMFX_KEY_Control_R:
-    case NIMFX_KEY_Caps_Lock:
-    case NIMFX_KEY_Shift_Lock:
-    case NIMFX_KEY_Meta_L:
-    case NIMFX_KEY_Meta_R:
-    case NIMFX_KEY_Alt_L:
-    case NIMFX_KEY_Alt_R:
-    case NIMFX_KEY_Super_L:
-    case NIMFX_KEY_Super_R:
-    case NIMFX_KEY_ISO_Level3_Shift:
-    case NIMFX_KEY_Scroll_Lock:
-    case NIMFX_KEY_Print:
-    case 0xff7f: /* Num_Lock */
-    case 0xffed: /* Hyper_L */
-    case 0xffee: /* Hyper_R */
-      return TRUE;
-    default:
-      return keyval >= 0x10080000 && keyval <= 0x1008ffff;
-  }
+  return nimfx_is_modifier_key (keyval) || keyval == NIMFX_KEY_Print ||
+         nimfx_is_xf86_key (keyval);
 }
 
 static NimfxEventResult
@@ -354,14 +334,23 @@ on_simplification_changed (GSettings                 *settings,
 
   shared.is_simplified = g_settings_get_boolean (settings, SIMPLIFICATION);
 
+  /* A program can close its input context when it receives the new preedit. */
+  g_autoptr(GPtrArray) engines = g_ptr_array_new_with_free_func (g_object_unref);
+
   for (guint i = 0; i < shared.engines->len; i++)
+    g_ptr_array_add (engines, g_object_ref (g_ptr_array_index (shared.engines, i)));
+
+  for (guint i = 0; i < engines->len; i++)
   {
-    NimfxRime *rime = g_ptr_array_index (shared.engines, i);
+    NimfxRime *rime = g_ptr_array_index (engines, i);
 
     /* Rime also notifies about an option that stays the same. */
     if (rime->session_id && !shared.api->get_option (rime->session_id, SIMPLIFICATION) !=
                             !shared.is_simplified)
       shared.api->set_option (rime->session_id, SIMPLIFICATION, shared.is_simplified);
+
+    if (rime->is_composing)
+      update (rime);
 
     nimfx_engine_status_changed (NIMFX_ENGINE (rime));
   }
