@@ -63,16 +63,16 @@ configure_nimfx() {
     gsettings set org.nimfx.engines.nimfx-rime active-engine false
 }
 
-# start_daemon [ENVIRONMENT...]: with the settings that are there
+# Migration tests need to keep the settings from the previous input method.
 start_daemon() {
-    env "$@" nimfx --debug --no-daemon > "$results/nimfx.log" 2>&1 &
+    nimfx --debug --no-daemon > "$results/nimfx.log" 2>&1 &
     nimfx_pid=$!
     pids+=("$nimfx_pid")
 }
 
 start_nimfx() {
     configure_nimfx
-    start_daemon "$@"
+    start_daemon
 }
 
 nimfx_is_ready() { [[ -S $XDG_RUNTIME_DIR/nimfx/socket ]] && grep -q "$1" "$results/nimfx.log"; }
@@ -97,7 +97,7 @@ start_commands() {
     read -r -t 15 -u 4 reply && [[ $reply != failed ]]
 }
 
-start_injector() { start_commands "$results/inject.log" "$@" nimfx-inject; }
+start_injector() { start_commands "$results/inject.log" nimfx-inject; }
 
 inject() {
     local reply
