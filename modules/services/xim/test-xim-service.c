@@ -241,6 +241,34 @@ test_attribute_validation (void)
 }
 
 static void
+test_rejected_values (void)
+{
+  NimfxXim *xim = new_test_xim ();
+  IMChangeICStruct create = { .connect_id = 1 };
+
+  g_assert_true (nimfx_xim_create_ic (xim, &create));
+  NimfxXimIC *xic         = get_ic (xim, 1, create.icid);
+  gboolean    style       = nimfx_service_ic_get_use_preedit (NIMFX_SERVICE_IC (xic));
+  CARD32      window      = 42;
+  CARD32      other_style = style ? XIMPreeditNothing : XIMPreeditCallbacks;
+  XICAttribute attrs[] = {
+    { .name = XNInputStyle, .value = &other_style, .value_length = sizeof other_style },
+    { .name = XNFocusWindow, .value = &window, .value_length = sizeof window }
+  };
+  XICAttribute bad_spot = { .name = XNSpotLocation };
+  IMChangeICStruct change = {
+    .connect_id = 1, .icid = create.icid,
+    .ic_attr_num = G_N_ELEMENTS (attrs), .ic_attr = attrs,
+    .preedit_attr_num = 1, .preedit_attr = &bad_spot
+  };
+
+  g_assert_false (nimfx_xim_set_ic_values (xim, &change));
+  g_assert_cmpuint (xic->focus_window, ==, None);
+  g_assert_cmpint (nimfx_service_ic_get_use_preedit (NIMFX_SERVICE_IC (xic)), ==, style);
+  reset_xim (xim);
+}
+
+static void
 test_xim_extension_dispatch (void)
 {
   NimfxXim *xim = new_test_xim ();
@@ -365,6 +393,7 @@ main (int argc, char **argv)
   g_test_add_func ("/xim/service/connect_id_ownership_and_icid_uniqueness",
                    test_connect_id_ownership_and_icid_uniqueness);
   g_test_add_func ("/xim/service/attribute_validation", test_attribute_validation);
+  g_test_add_func ("/xim/service/rejected-values", test_rejected_values);
   g_test_add_func ("/xim/service/xim_extension_dispatch", test_xim_extension_dispatch);
   g_test_add_func ("/xim/service/xerror_handler_chaining", test_xerror_handler_chaining);
   g_test_add_func ("/xim/service/display_closed_on_hup", test_display_closed_on_hup);

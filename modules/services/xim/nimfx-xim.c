@@ -64,6 +64,13 @@ nimfx_xim_set_ic_values (NimfxXim         *xim,
   if (xic == NULL)
     return FALSE;
 
+  /* A rejected request must leave the current window and preedit intact. */
+  Window   client      = xic->client_window;
+  Window   focus       = xic->focus_window;
+  XPoint   spot        = xic->spot;
+  gboolean has_spot    = xic->has_spot;
+  gboolean use_preedit = nimfx_service_ic_get_use_preedit (NIMFX_SERVICE_IC (xic));
+
   for (gint i = 0; i < data->ic_attr_num; i++)
   {
     const gchar *name = data->ic_attr[i].name;
@@ -73,19 +80,19 @@ nimfx_xim_set_ic_values (NimfxXim         *xim,
     {
       if (!read_value (&data->ic_attr[i], &value, sizeof value))
         return FALSE;
-      nimfx_service_ic_set_use_preedit (NIMFX_SERVICE_IC (xic), !!(value & XIMPreeditCallbacks));
+      use_preedit = !!(value & XIMPreeditCallbacks);
     }
     else if (g_strcmp0 (name, XNClientWindow) == 0)
     {
       if (!read_value (&data->ic_attr[i], &value, sizeof value))
         return FALSE;
-      xic->client_window = value;
+      client = value;
     }
     else if (g_strcmp0 (name, XNFocusWindow) == 0)
     {
       if (!read_value (&data->ic_attr[i], &value, sizeof value))
         return FALSE;
-      xic->focus_window = value;
+      focus = value;
     }
     else
     {
@@ -105,14 +112,14 @@ nimfx_xim_set_ic_values (NimfxXim         *xim,
         return FALSE;
 
       if (state == XIMPreeditEnable || state == XIMPreeditDisable)
-        nimfx_service_ic_set_use_preedit (NIMFX_SERVICE_IC (xic), state == XIMPreeditEnable);
+        use_preedit = state == XIMPreeditEnable;
     }
     else if (g_strcmp0 (name, XNSpotLocation) == 0)
     {
-      if (!read_value (&data->preedit_attr[i], &xic->spot, sizeof xic->spot))
+      if (!read_value (&data->preedit_attr[i], &spot, sizeof spot))
         return FALSE;
 
-      xic->has_spot = TRUE;
+      has_spot = TRUE;
     }
     else
     {
@@ -120,8 +127,12 @@ nimfx_xim_set_ic_values (NimfxXim         *xim,
     }
   }
 
-  /* The window or the spot can be a new one. */
+  xic->client_window = client;
+  xic->focus_window  = focus;
+  xic->spot          = spot;
+  xic->has_spot      = has_spot;
   nimfx_xim_ic_update_cursor_location (xic);
+  nimfx_service_ic_set_use_preedit (NIMFX_SERVICE_IC (xic), use_preedit);
 
   return TRUE;
 }
