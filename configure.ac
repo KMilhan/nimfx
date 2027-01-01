@@ -21,13 +21,17 @@ AS_IF([test "$CXX" = "g++"],
 AC_ARG_ENABLE([hardening],
   [AS_HELP_STRING([--disable-hardening], [Disable hardening])])
 
-dnl Keep system configuration in /etc for standard /usr and /usr/local installs,
-dnl while allowing unprivileged --prefix installs to place config under ${prefix}/etc.
-AS_IF([test "x$sysconfdir" = 'x${prefix}/etc'], [
-  case "$prefix" in
-    NONE|/usr|/usr/local) sysconfdir=/etc ;;
-  esac
-])
+dnl Use the system's configuration and toolkit directories for standard installs.
+dnl A private prefix keeps the input modules with the rest of its libraries.
+case "$prefix" in
+  NONE|/usr|/usr/local)
+    AS_IF([test "x$sysconfdir" = 'x${prefix}/etc'], [sysconfdir=/etc])
+    client_libdir=
+    ;;
+  *)
+    client_libdir='${libdir}'
+    ;;
+esac
 
 dnl The compiler warns about functions that the oldest supported GLib does not have.
 EXTRA_CFLAGS="-Wall -Wextra -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_72 -DGLIB_VERSION_MAX_ALLOWED=GLIB_VERSION_2_72"
@@ -183,7 +187,8 @@ AS_IF([test "x$has_qt5" = "xyes"], [
   AS_IF([test "x$QT5_MOC" = "xno"], [has_qt5=no])
 
   dnl Distributions call the directory qt5 or qt, for headers and for plugins.
-  QT5_IM_MODULE_DIR=`$PKG_CONFIG --variable=libdir Qt5Core`/`basename "$QT5_INCLUDE_DIR"`/plugins/platforminputcontexts
+  QT5_LIB_DIR=`$PKG_CONFIG --variable=libdir Qt5Core`
+  QT5_IM_MODULE_DIR=${client_libdir:-$QT5_LIB_DIR}/`basename "$QT5_INCLUDE_DIR"`/plugins/platforminputcontexts
 
   AC_SUBST([QT5_IM_MODULE_DIR])
 ])
@@ -239,10 +244,10 @@ AS_IF([test "x$has_qt6" = "xyes"], [
 
   case $QT6_INCLUDE_DIR in
     */qt6)
-      QT6_IM_MODULE_DIR=$QT6_LIB_DIR/qt6/plugins/platforminputcontexts
+      QT6_IM_MODULE_DIR=${client_libdir:-$QT6_LIB_DIR}/qt6/plugins/platforminputcontexts
       ;;
     */qt)
-      QT6_IM_MODULE_DIR=$QT6_LIB_DIR/qt/plugins/platforminputcontexts
+      QT6_IM_MODULE_DIR=${client_libdir:-$QT6_LIB_DIR}/qt/plugins/platforminputcontexts
       ;;
     *)
       AS_IF([test "x$enable_qt6" = "xyes"],
@@ -368,6 +373,13 @@ AC_PATH_PROGS([GTK_UPDATE_ICON_CACHE],
               [$PATH:/usr/bin:$GTK4_LIBDIR/libgtk-4-1:$GTK3_LIBDIR/libgtk-3-0])
 AS_IF([test "x$GTK_UPDATE_ICON_CACHE" = "xno"],
       [AC_MSG_WARN([gtk-update-icon-cache not found, icon cache will not be updated])])
+
+AS_IF([test -n "$client_libdir"], [
+  GTK3_LIBDIR=$client_libdir
+  GTK4_LIBDIR=$client_libdir
+  dnl --update-cache writes to the system GTK directory.
+  GTK_QUERY_IMMODULES3=no
+])
 
 AC_PATH_PROGS([RSVG_CONVERT], [rsvg-convert rsvg], [no])
 AS_IF([test "x$RSVG_CONVERT" = "xno"],

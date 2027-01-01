@@ -33,7 +33,7 @@ install-data-local:
 
 update-gtk-im-cache:
 if HAVE_GTK3
-	if test "x$(GTK_QUERY_IMMODULES3)" != "xno"; then \
+	if test -z "$(DESTDIR)" && test "x$(GTK_QUERY_IMMODULES3)" != "xno"; then \
 		$(GTK_QUERY_IMMODULES3) --update-cache; \
 	fi
 endif

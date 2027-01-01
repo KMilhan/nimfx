@@ -83,7 +83,8 @@ custom_stage=$session/stage-custom
 mkdir "$session/cfg-custom"
 (
     cd "$session/cfg-custom"
-    "../$archive/configure" --prefix="$custom_prefix" \
+    GTK_QUERY_IMMODULES3="$(type -P false)" "../$archive/configure" \
+        --prefix="$custom_prefix" --libdir="$custom_prefix/lib64" \
         --without-im-config-data --with-imsettings-data
     make -j4 -C data DESTDIR="$custom_stage" install
 ) >> "$results/distribution.log" 2>&1
@@ -95,6 +96,39 @@ if [[ -z $outside && -s $custom_root/etc/input.d/nimfx.conf && ! -e $custom_root
 else
     fail "incorrect imsettings installation under custom prefix, files outside it: $outside"
 fi
+
+# A private installation must never install or unregister a system input module.
+(
+    cd "$session/cfg-custom"
+    make -j4 -C libnimfx DESTDIR="$custom_stage" install
+    make -j4 -C modules/clients DESTDIR="$custom_stage" install
+) >> "$results/distribution.log" 2>&1
+outside=$(find "$custom_stage" ! -type d ! -path "$custom_root/*")
+if [[ -z $outside ]]; then
+    pass 'client modules stay inside the custom prefix'
+else
+    fail "installed outside the custom prefix: $outside"
+fi
+plugins=(im-nimfx-gtk3.so libim-nimfx-gtk4.so libqt{5,6}im-nimfx.so)
+for plugin in "${plugins[@]}"; do
+    if [[ -n $(find "$custom_root/lib64" -type f -name "$plugin" -print -quit) ]]; then
+        pass "$plugin uses the custom library directory"
+    else
+        fail "$plugin missing from the custom library directory"
+    fi
+done
+(
+    cd "$session/cfg-custom"
+    make update-gtk-im-cache
+    make -C modules/clients DESTDIR="$custom_stage" uninstall
+    make -C "$session/vpath" DESTDIR="$stage" GTK_QUERY_IMMODULES3=false update-gtk-im-cache
+) >> "$results/distribution.log" 2>&1
+pass 'private and staged installations leave the system input method cache alone'
+for plugin in "${plugins[@]}"; do
+    if [[ -n $(find "$custom_stage" -name "$plugin" -print -quit) ]]; then
+        fail "$plugin left behind after uninstall"
+    fi
+done
 
 nox11_stage=$session/stage-nox11
 mkdir "$session/cfg-nox11"
