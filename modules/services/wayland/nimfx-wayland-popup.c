@@ -299,7 +299,10 @@ create_buffer (NimfxWaylandPopup  *popup,
                gint                stride,
                struct wl_buffer  **buffer)
 {
-  if (stride <= 0 || height <= 0 || width <= 0 || popup->shm == NULL)
+  *buffer = NULL;
+  /* wl_shm.create_pool takes a signed 32-bit byte count. */
+  if (stride <= 0 || height <= 0 || width <= 0 || height > G_MAXINT32 / stride ||
+      popup->shm == NULL)
     return NULL;
 
   gsize  size   = (gsize) stride * height;
@@ -364,22 +367,25 @@ draw (NimfxWaylandPopup *popup,
 
   popup->width  = MAX (MIN_WIDTH, text_x + text_width + PADDING + BORDER +
                                   (comment_width ? 2 * SPACING + comment_width : 0));
-  /* The popup keeps its height on the last page. */
-  popup->n_rows = MAX (nimfx_candidates_get_page_size (candidates), rows->len);
 
-  gint              rows_end = BORDER + popup->n_rows * ROW_HEIGHT;
-  gint              height   = rows_end + (n_pages > 1 ? FOOTER_HEIGHT : 0) + BORDER;
-  gint              stride   = cairo_format_stride_for_width (CAIRO_FORMAT_ARGB32,
-                                                              popup->width * scale);
-  if (stride <= 0 || height <= 0)
+  /* The engine can reserve more rows than the current page contains. */
+  guint  n_rows   = nimfx_candidates_get_page_size (candidates);
+  gint64 rows_end = BORDER + (gint64) n_rows * ROW_HEIGHT;
+  gint64 height   = rows_end + (n_pages > 1 ? FOOTER_HEIGHT : 0) + BORDER;
+
+  if (height > G_MAXINT32 / scale || popup->width > G_MAXINT32 / scale)
   {
     destroy_surface (popup);
     return;
   }
 
-  struct wl_buffer *buffer;
-  void             *pixels   = create_buffer (popup, popup->width * scale, height * scale,
-                                              stride, &buffer);
+  popup->n_rows = n_rows;
+
+  gint              width_px  = popup->width * scale;
+  gint              height_px = height * scale;
+  gint              stride    = cairo_format_stride_for_width (CAIRO_FORMAT_ARGB32, width_px);
+  struct wl_buffer *buffer    = NULL;
+  void             *pixels    = create_buffer (popup, width_px, height_px, stride, &buffer);
 
   if (pixels == NULL)
   {
@@ -390,8 +396,7 @@ draw (NimfxWaylandPopup *popup,
   }
 
   cairo_surface_t *picture = cairo_image_surface_create_for_data (pixels, CAIRO_FORMAT_ARGB32,
-                                                                  popup->width * scale,
-                                                                  height * scale, stride);
+                                                                  width_px, height_px, stride);
   cairo_t         *cr      = cairo_create (picture);
 
   cairo_scale (cr, scale, scale);
@@ -407,7 +412,7 @@ draw (NimfxWaylandPopup *popup,
 
   cairo_destroy (cr);
   cairo_surface_destroy (picture);
-  munmap (pixels, (gsize) stride * height * scale);
+  munmap (pixels, (gsize) stride * height_px);
 
   if (wl_surface_get_version (popup->surface) >= WL_SURFACE_SET_BUFFER_SCALE_SINCE_VERSION)
     wl_surface_set_buffer_scale (popup->surface, scale);

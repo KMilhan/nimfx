@@ -65,10 +65,11 @@ static void
 test_create_buffer_and_draw_failure_guards (void)
 {
   g_autoptr(NimfxWaylandPopup) popup = nimfx_wayland_popup_new ();
-  struct wl_buffer *buffer = NULL;
+  struct wl_buffer *buffer = (struct wl_buffer *) 0x1;
 
   /* Invalid dimensions or NULL shm must return NULL without creating memfd/mmap. */
   g_assert_null (create_buffer (popup, 0, 10, 40, &buffer));
+  g_assert_null (buffer);
   g_assert_null (create_buffer (popup, 10, 0, 40, &buffer));
   g_assert_null (create_buffer (popup, 10, 10, 0, &buffer));
   g_assert_null (create_buffer (popup, 10, 10, -4, &buffer));
@@ -91,19 +92,16 @@ test_create_buffer_and_draw_failure_guards (void)
 static void
 test_set_pointer_image_missing_theme (void)
 {
-  if (g_test_subprocess ())
+  g_autoptr(NimfxWaylandPopup) popup = nimfx_wayland_popup_new ();
+
+  wl_cursor_theme_load_calls = 0;
+  for (gint attempt = 1; attempt <= 2; attempt++)
   {
-    g_autoptr(NimfxWaylandPopup) popup = nimfx_wayland_popup_new ();
-    g_setenv ("XCURSOR_THEME", "nimfx-nonexistent-cursor-theme-xyz", TRUE);
-    g_setenv ("XCURSOR_SIZE", "24", TRUE);
-    set_pointer_image (popup, 1);
+    set_pointer_image (popup, attempt);
+    g_assert_cmpint (wl_cursor_theme_load_calls, ==, attempt);
     g_assert_null (popup->pointer_theme);
     g_assert_null (popup->pointer_image);
-    return;
   }
-
-  g_test_trap_subprocess (NULL, 0, 0);
-  g_test_trap_assert_passed ();
 }
 
 int

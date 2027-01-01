@@ -2167,6 +2167,29 @@ test_v2_popup_scale (void)
   g_assert_true (wait_logged ("popup gone", 1));
 }
 
+static void
+test_v2_popup_oversized_page (void)
+{
+  v2_begin ();
+
+  NimfxCandidates *candidates = nimfx_service_ic_get_candidates (get_ic ());
+
+  nimfx_candidates_append (candidates, "가", NULL);
+  /* Overflow the logical height, scaled height and shared memory size in turn. */
+  const guint sizes[] = { (1u << 27) + 3, 1u << 25, 1u << 15 };
+  for (guint i = 0; i < G_N_ELEMENTS (sizes); i++)
+  {
+    nimfx_candidates_set_page (candidates, 1, 2, sizes[i]);
+    g_assert_true (wait_logged ("popup gone", 1));
+    assert_log ("popup gone");
+  }
+
+  nimfx_candidates_set_page (candidates, 1, 2, 3);
+  g_assert_true (wait_logged ("popup 400x248 scale 2", 1));
+  nimfx_candidates_clear (candidates);
+  g_assert_true (wait_logged ("popup gone", 1));
+}
+
 /* Without an answer, the popup of the server shows the list. */
 static void
 test_v2_ignored_popup (void)
@@ -3059,6 +3082,7 @@ main (int argc, char **argv)
                    test_v2_password_mode_of_the_last_program);
   g_test_add_func ("/wayland/v2/popup", test_v2_popup);
   g_test_add_func ("/wayland/v2/popup_scale", test_v2_popup_scale);
+  g_test_add_func ("/wayland/v2/popup_oversized_page", test_v2_popup_oversized_page);
   g_test_add_func ("/wayland/v2/ignored_popup", test_v2_ignored_popup);
   g_test_add_func ("/wayland/v2/stop", test_v2_stop);
   g_test_add_func ("/wayland/v2/stop_when_socket_is_full", test_v2_stop_when_socket_is_full);
