@@ -114,6 +114,16 @@ request_surrounding_text (IBusEngine *engine)
   ibus_engine_get_surrounding_text (engine, NULL, NULL, NULL);
 }
 
+/* IBus caches the last editor's reply until another editor sends its text.
+ * A Hanja key can arrive before the new reply. */
+static void
+clear_surrounding_text (IBusEngine *engine)
+{
+  IBusText *empty = g_object_ref_sink (ibus_text_new_from_static_string (""));
+  IBUS_ENGINE_GET_CLASS (engine)->set_surrounding_text (engine, empty, 0, 0);
+  g_object_unref (empty);
+}
+
 static void
 focus_in (IBusEngine *engine)
 {
@@ -134,6 +144,7 @@ focus_out (IBusEngine *engine)
   self->suppress_output = self->preedit_visible;
   self->preedit_visible = FALSE;
   nimfx_im_focus_out (self->im);
+  clear_surrounding_text (engine);
   self->suppress_output = FALSE;
 }
 
@@ -145,6 +156,7 @@ disable (IBusEngine *engine)
   /* IBUS_ENGINE_PREEDIT_COMMIT applies to focus loss, not engine disable. */
   self->preedit_visible = FALSE;
   nimfx_im_focus_out (self->im);
+  clear_surrounding_text (engine);
 }
 
 static void

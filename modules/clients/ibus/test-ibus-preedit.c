@@ -388,6 +388,51 @@ count_signal_named (SignalRecorder *recorder, const gchar *name)
 }
 
 static void
+remember_commit (G_GNUC_UNUSED NimfxIM *im, const gchar *text, GString *answer)
+{
+  g_string_assign (answer, text);
+}
+
+static void
+test_ibus_surrounding_after_focus_change (void)
+{
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+  GDBusConnection *srv = NULL, *cli = NULL;
+  SignalRecorder *signals = NULL;
+  guint filter_id = 0;
+  IBusEngine *engine = create_peer_engine (&srv, &cli, &signals, &filter_id);
+  IBusEngineClass *klass = IBUS_ENGINE_GET_CLASS (engine);
+  NimfxIBusEngine *self = (NimfxIBusEngine *) engine;
+  g_autoptr(GString) answer = g_string_new (NULL);
+  g_signal_connect (self->im, "commit", G_CALLBACK (remember_commit), answer);
+
+  engine->client_capabilities = IBUS_CAP_SURROUNDING_TEXT;
+  klass->focus_in (engine);
+  set_surrounding_text (engine, "가나");
+  g_assert_true (klass->process_key_event (engine, '?', 0, 0));
+  g_assert_cmpstr (answer->str, ==, "2,1");
+
+  /* The next editor has yet to answer RequireSurroundingText. */
+  klass->focus_out (engine);
+  klass->focus_in (engine);
+  g_assert_true (klass->process_key_event (engine, '?', 0, 0));
+  g_assert_cmpstr (answer->str, ==, "0,0");
+
+  set_surrounding_text (engine, "다");
+  g_assert_true (klass->process_key_event (engine, '?', 0, 0));
+  g_assert_cmpstr (answer->str, ==, "1,1");
+
+  klass->disable (engine);
+  klass->enable (engine);
+  klass->focus_in (engine);
+  g_assert_true (klass->process_key_event (engine, '?', 0, 0));
+  g_assert_cmpstr (answer->str, ==, "0,0");
+
+  close_peer_engine (engine, srv, cli, signals, filter_id);
+  test_server_stop (server);
+}
+
+static void
 test_ibus_preedit_commit_and_focus_out (void)
 {
   TestServer *server = test_server_start (TEST_SERVER_NORMAL);
@@ -519,6 +564,8 @@ main (int argc, char **argv)
   g_test_add_func ("/ibus/dispose/disconnects-signals",
                    test_ibus_clear_im_disconnects_signals);
   g_test_add_func ("/ibus/surrounding-text", test_ibus_surrounding_text);
+  g_test_add_func ("/ibus/surrounding-after-focus-change",
+                   test_ibus_surrounding_after_focus_change);
   g_test_add_func ("/ibus/preedit-commit-and-focus-out",
                    test_ibus_preedit_commit_and_focus_out);
   g_test_add_func ("/ibus/disable-preserves-commit", test_ibus_disable_preserves_commit);
