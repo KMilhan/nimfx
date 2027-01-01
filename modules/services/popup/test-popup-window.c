@@ -250,6 +250,23 @@ check_scale (gint scale)
                  gtk_list_box_get_row_at_index (window->list, 1));
   g_assert_false (gtk_widget_get_visible (window->entry));
 
+  /* The window handles clicks on candidates but leaves the scrollbar alone. */
+  GtkListBoxRow   *first_row = gtk_list_box_get_row_at_index (window->list, 0);
+  graphene_rect_t  bounds;
+
+  g_assert_true (gtk_widget_compute_bounds (window->scrollbar, window->window, &bounds));
+  g_assert_null (row_at_point (window, bounds.origin.x + bounds.size.width / 2,
+                               bounds.origin.y + bounds.size.height / 2));
+  g_assert_true (gtk_widget_compute_bounds (GTK_WIDGET (first_row), window->window, &bounds));
+  gdouble x = bounds.origin.x + bounds.size.width / 2;
+  gdouble y = bounds.origin.y + bounds.size.height / 2;
+
+  g_assert_true (row_at_point (window, x, y) == first_row);
+  window->pressed_row = first_row;
+  on_row_released (NULL, 1, x, y + bounds.size.height, window);
+  g_assert_null (window->pressed_row);
+  g_assert_cmpstr (calls->str, ==, "");
+
   /* Moving the highlight leaves the rows available for a click. */
   nimfx_candidates_select (candidates, 0);
   gtk_widget_activate (GTK_WIDGET (gtk_list_box_get_row_at_index (window->list, 2)));
@@ -258,7 +275,7 @@ check_scale (gint scale)
   g_assert_cmpstr (calls->str, ==, "select(2) page(3) ");
 
   /* The user can still click the old rows until the next idle callback. */
-  GtkWidget *first = GTK_WIDGET (gtk_list_box_get_row_at_index (window->list, 0));
+  GtkWidget *first = GTK_WIDGET (first_row);
 
   nimfx_candidates_set_page (candidates, 2, 3, 5);
   gtk_widget_activate (first);
@@ -268,6 +285,15 @@ check_scale (gint scale)
   nimfx_candidates_clear (candidates);
   nimfx_candidates_append (candidates, "字", NULL);
   gtk_widget_activate (first);
+  g_assert_cmpstr (calls->str, ==, "select(2) page(3) ");
+
+  /* A new reading cancels a press even when the page and text stay the same. */
+  window->pressed_row = first_row;
+  nimfx_candidates_clear (candidates);
+  nimfx_candidates_append (candidates, "漢字", "new reading");
+  nimfx_popup_show (NIMFX_POPUP (window), ic);
+  g_assert_null (window->pressed_row);
+  on_row_released (NULL, 1, x, y, window);
   g_assert_cmpstr (calls->str, ==, "select(2) page(3) ");
 
   /* The last page has fewer rows, but the popup does not shrink. */

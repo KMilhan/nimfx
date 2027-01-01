@@ -54,6 +54,9 @@ struct _NimfxPopupWindow
   GtkWidget      *entry;
   GtkWidget      *list_box; /* With its scrollbar */
   GtkListBox     *list;
+  GtkGesture     *press;
+  GtkListBoxRow  *pressed_row;
+  guint           page;
   GtkWidget      *scrollbar;
   GtkAdjustment  *pages;
   GtkCssProvider *css_provider;
@@ -266,14 +269,15 @@ update_candidates (NimfxPopupWindow *window)
 
   if (candidates == NULL)
   {
+    window->page = 0;
     gtk_widget_set_visible (window->list_box, FALSE);
     return;
   }
 
   guint          length   = nimfx_candidates_get_length (candidates);
-  guint            n_pages    = MAX (nimfx_candidates_get_n_pages (candidates), 1);
-  gint             selected   = nimfx_candidates_get_selected (candidates);
-  GtkListBoxRow   *row;
+  guint          n_pages  = MAX (nimfx_candidates_get_n_pages (candidates), 1);
+  gint           selected = nimfx_candidates_get_selected (candidates);
+  GtkListBoxRow *row;
 
   gtk_widget_set_visible (window->list_box, length > 0);
 
@@ -309,22 +313,103 @@ update_candidates (NimfxPopupWindow *window)
                                (gint) MAX (nimfx_candidates_get_page_size (candidates), length));
 
   g_signal_handlers_block_by_func (window->pages, on_page_changed, window);
-  gtk_adjustment_configure (window->pages, nimfx_candidates_get_page (candidates),
-                            1, n_pages + 1, 1, 1, 1);
+  window->page = nimfx_candidates_get_page (candidates);
+  gtk_adjustment_configure (window->pages, window->page, 1, n_pages + 1, 1, 1, 1);
   g_signal_handlers_unblock_by_func (window->pages, on_page_changed, window);
+}
+
+/* On GTK 4.14 the first click after the popup reopens under a stationary
+ * pointer can reach the window without reaching the list. */
+static GtkListBoxRow *
+row_at_point (NimfxPopupWindow *window,
+              gdouble           x,
+              gdouble           y)
+{
+  GtkWidget *widget = gtk_widget_pick (window->window, x, y, GTK_PICK_DEFAULT);
+  GtkWidget *row = widget ? gtk_widget_get_ancestor (widget, GTK_TYPE_LIST_BOX_ROW) : NULL;
+
+  return row ? GTK_LIST_BOX_ROW (row) : NULL;
+}
+
+static void
+clear_press (NimfxPopupWindow *window)
+{
+  if (window->pressed_row)
+  {
+    gtk_widget_unset_state_flags (GTK_WIDGET (window->pressed_row), GTK_STATE_FLAG_ACTIVE);
+    window->pressed_row = NULL;
+  }
+}
+
+static void
+on_row_pressed (GtkGestureClick       *gesture,
+                G_GNUC_UNUSED gint     n_press,
+                gdouble                x,
+                gdouble                y,
+                NimfxPopupWindow      *window)
+{
+  GtkListBoxRow *row = row_at_point (window, x, y);
+
+  clear_press (window);
+  if (row && gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED))
+  {
+    window->pressed_row = row;
+    gtk_widget_set_state_flags (GTK_WIDGET (row), GTK_STATE_FLAG_ACTIVE, FALSE);
+    g_debug (G_STRLOC ": %s: row %d", G_STRFUNC, gtk_list_box_row_get_index (row));
+  }
+}
+
+static void
+on_row_released (G_GNUC_UNUSED GtkGestureClick *gesture,
+                 G_GNUC_UNUSED gint             n_press,
+                 gdouble                        x,
+                 gdouble                        y,
+                 NimfxPopupWindow              *window)
+{
+  GtkListBoxRow *row = window->pressed_row;
+
+  clear_press (window);
+  if (row && row == row_at_point (window, x, y))
+    gtk_widget_activate (GTK_WIDGET (row));
+}
+
+/* Rows are reused even when the candidate at a given index changes. */
+static gboolean
+pressed_candidate_changed (NimfxPopupWindow *window,
+                           NimfxServiceIC   *ic)
+{
+  if (!window->pressed_row)
+    return FALSE;
+
+  NimfxCandidates *candidates = nimfx_service_ic_get_candidates (ic);
+  guint            index      = gtk_list_box_row_get_index (window->pressed_row);
+
+  if (window->ic != ic || !candidates || window->page != nimfx_candidates_get_page (candidates) ||
+      index >= nimfx_candidates_get_length (candidates))
+    return TRUE;
+
+  GtkWidget *box     = gtk_list_box_row_get_child (window->pressed_row);
+  GtkWidget *comment = gtk_widget_get_last_child (box);
+  GtkWidget *text    = gtk_widget_get_prev_sibling (comment);
+
+  return g_strcmp0 (gtk_label_get_text (GTK_LABEL (text)),
+                     nimfx_candidates_get_text (candidates, index)) != 0 ||
+         g_strcmp0 (gtk_label_get_text (GTK_LABEL (comment)),
+                     nimfx_candidates_get_comment (candidates, index)) != 0;
 }
 
 static void
 nimfx_popup_window_show (NimfxPopup     *popup,
                          NimfxServiceIC *ic)
 {
-  g_debug (G_STRLOC ": %s", G_STRFUNC);
-
   NimfxPopupWindow *window = NIMFX_POPUP_WINDOW (popup);
   gint              width, height;
 
   if (window->window == NULL)
     return;
+
+  if (pressed_candidate_changed (window, ic))
+    clear_press (window);
 
   g_set_weak_pointer (&window->ic, ic);
   update_text (window);
@@ -338,6 +423,7 @@ nimfx_popup_window_show (NimfxPopup     *popup,
 #endif
   gtk_window_set_default_size (GTK_WINDOW (window->window), width, height);
   gtk_widget_set_visible (window->window, TRUE);
+  g_debug (G_STRLOC ": %s: page %u", G_STRFUNC, window->page);
 }
 
 static void
@@ -354,7 +440,11 @@ nimfx_popup_window_hide (NimfxPopup     *popup,
   g_clear_weak_pointer (&window->ic);
 
   if (window->window)
+  {
+    gtk_event_controller_reset (GTK_EVENT_CONTROLLER (window->press));
+    clear_press (window);
     gtk_widget_set_visible (window->window, FALSE);
+  }
 }
 
 static void
@@ -474,6 +564,12 @@ nimfx_popup_window_start (NimfxService *service)
   gtk_window_set_resizable (GTK_WINDOW (window->window), FALSE);
   gtk_widget_set_focusable (window->window, FALSE);
   gtk_window_set_child (GTK_WINDOW (window->window), box);
+  window->press = gtk_gesture_click_new ();
+  g_signal_connect (window->press, "pressed", G_CALLBACK (on_row_pressed), window);
+  g_signal_connect (window->press, "released", G_CALLBACK (on_row_released), window);
+  g_signal_connect_swapped (window->press, "cancel", G_CALLBACK (clear_press), window);
+  gtk_event_controller_set_propagation_phase (GTK_EVENT_CONTROLLER (window->press), GTK_PHASE_CAPTURE);
+  gtk_widget_add_controller (window->window, GTK_EVENT_CONTROLLER (window->press));
   gtk_widget_realize (window->window);
 #ifdef USE_X11
   make_x11_popup (window->window);
@@ -493,6 +589,7 @@ nimfx_popup_window_stop (NimfxService *service)
     return;
 
   g_clear_weak_pointer (&window->ic);
+  clear_press (window);
   gtk_window_destroy (GTK_WINDOW (g_steal_pointer (&window->window)));
   GdkDisplay *display = gdk_display_get_default ();
   if (display)

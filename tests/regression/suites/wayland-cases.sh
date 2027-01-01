@@ -103,7 +103,32 @@ case_committed_text() {
     fi
 }
 
-# case_candidates PREFIX PLACE X Y: the list of Hanja has to open at this place, and
+popup_logged() {
+    tail -n "+$1" "$results/nimfx.log" | grep -F "$2" > /dev/null
+}
+
+popup_key() {
+    local start
+    start=$(wc -l < "$results/nimfx.log")
+    inject tap "$1" && wait_for 5 popup_logged "$((start + 1))" "$2"
+}
+
+# Click across a GTK redraw. KWin and the input module send the button and
+# key events over different connections.
+hold_candidate() {
+    local key=$1 message=$2 start status=1
+    shift 2
+    start=$(wc -l < "$results/nimfx.log")
+    if inject press "$@" &&
+            wait_for 5 popup_logged "$((start + 1))" 'on_row_pressed: row ' &&
+            popup_key "$key" "$message"; then
+        status=0
+    fi
+    inject release || status=1
+    return "$status"
+}
+
+# case_candidates PREFIX PLACE X Y [turn-page]: the list of Hanja has to open here and
 # leave the focus alone. It has candidates_delay seconds for this.
 below_cursor=('below the cursor' 340 60)
 bottom_of_screen=('at the bottom of the screen' 400 500)
@@ -125,7 +150,34 @@ case_candidates() {
     wait_for 5 text_is "$before" || fail "${1}setup: '$(last_text)'"
     inject tap $KEY_G $KEY_K $KEY_S $KEY_HANJA
     sleep "$candidates_delay"
-    inject click "$3" "$4" "$OUTPUT_WIDTH" "$OUTPUT_HEIGHT"
+    if [[ ${5:-} == turn-page ]]; then
+        if ! hold_candidate "$KEY_PAGEDOWN" 'nimfx_popup_window_show: page 2' \
+                "$3" "$4" "$OUTPUT_WIDTH" "$OUTPUT_HEIGHT"; then
+            fail "${1}could not hold the candidate across Page Down"
+            return
+        fi
+        sleep "$candidates_delay"
+        if ! text_is "$before"; then
+            fail "${1}the mouse release selected a candidate from another page: '$(last_text)'"
+            return
+        fi
+        pass "${1}releasing the button on another page leaves the text alone"
+        # Reopen the list under the stationary pointer.
+        if ! hold_candidate "$KEY_HANJA" 'nimfx_popup_window_hide' ||
+                ! popup_key "$KEY_HANJA" 'nimfx_popup_window_show: page 1'; then
+            fail "${1}could not reopen the list under the pointer"
+            return
+        fi
+        # The daemon has shown its window. Give KWin time to map it.
+        sleep "$candidates_delay"
+        # Moving just the highlight must leave the new click intact.
+        if ! hold_candidate "$KEY_DOWN" 'nimfx_popup_window_show: page 1'; then
+            fail "${1}could not hold the candidate across Down"
+            return
+        fi
+    else
+        inject click "$3" "$4" "$OUTPUT_WIDTH" "$OUTPUT_HEIGHT"
+    fi
     if wait_for 5 hanja_follows "$before"; then
         pass "${1}a click $2 selects a candidate: ${character}"
     else

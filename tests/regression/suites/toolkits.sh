@@ -65,6 +65,7 @@ check() {
     shift 2
     if [[ $name == *XIM ]]; then place=("${xim_place[@]}"); fi
     if [[ $name == *Wayland ]]; then place=("${bottom_of_screen[@]}"); fi
+    if [[ $name == 'GTK4 on X11' ]]; then place+=(turn-page); fi
     if ! start_probe "$program" "$@" PROBE_FULLSCREEN=1; then
         fail "$name: the window did not get the focus"
         tail -n 5 "$results/$program-stderr.log"
