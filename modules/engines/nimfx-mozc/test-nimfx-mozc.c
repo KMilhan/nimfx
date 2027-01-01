@@ -885,6 +885,45 @@ test_engine_resets_at_once (Fixture                    *fixture,
 }
 
 static void
+restart_composition (NimfxServiceIC *ic)
+{
+  nimfx_service_ic_reset (ic);
+  nimfx_test_ic_send ((NimfxTestIC *) ic, 'b', 0);
+}
+
+static void
+test_engine_restart_in_preedit (Fixture                    *fixture,
+                                G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *program = fixture->one;
+
+  program->on_next_preedit = restart_composition;
+  nimfx_test_ic_type (program, "a");
+  g_assert_null (program->on_next_preedit);
+  g_assert_cmpstr (program->text->str, ==, "a");
+  g_assert_cmpstr (program->preedit, ==, "b");
+  nimfx_test_ic_type (program, "c");
+  g_assert_cmpstr (program->preedit, ==, "bc");
+}
+
+static void
+test_engine_reset_in_commit (Fixture                    *fixture,
+                             G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *program = fixture->one;
+
+  nimfx_test_ic_type (program, "a ");
+  program->on_next_commit = nimfx_service_ic_reset;
+  nimfx_test_ic_press (program, NIMFX_KEY_Return, 0);
+  g_assert_null (program->on_next_commit);
+  g_assert_cmpstr (program->text->str, ==, "a0");
+  g_assert_cmpstr (program->preedit, ==, "");
+  g_assert_cmpuint (nimfx_candidates_get_length (get_candidates (program)), ==, 0);
+  nimfx_test_ic_type (program, "b");
+  g_assert_cmpstr (program->preedit, ==, "b");
+}
+
+static void
 test_engine_candidates (Fixture                    *fixture,
                         G_GNUC_UNUSED gconstpointer mode)
 {
@@ -1064,63 +1103,41 @@ test_engine_max_candidate_index (Fixture                    *fixture,
                     nimfx_candidates_get_n_pages (c));
 }
 
-typedef struct
-{
-  NimfxServiceIC parent_instance;
-} DisposingIC;
-
-typedef struct
-{
-  NimfxServiceICClass parent_class;
-} DisposingICClass;
-
-G_DEFINE_TYPE (DisposingIC, disposing_ic, NIMFX_TYPE_SERVICE_IC)
-
-static void disposing_ic_commit (NimfxServiceIC *ic, G_GNUC_UNUSED const gchar *t)
+static void
+dispose_on_commit (NimfxServiceIC *ic)
 {
   g_object_run_dispose (G_OBJECT (ic));
-}
-static void disposing_ic_init (G_GNUC_UNUSED DisposingIC *self) {}
-static void disposing_ic_class_init (DisposingICClass *klass)
-{
-  klass->parent_class.emit_commit = disposing_ic_commit;
-}
-
-static void
-noop_event_handled (G_GNUC_UNUSED NimfxServiceIC *ic,
-                    G_GNUC_UNUSED gboolean        handled,
-                    G_GNUC_UNUSED gpointer        user_data)
-{
 }
 
 static void
 test_engine_disposed_in_reply (Fixture                    *fixture,
                                G_GNUC_UNUSED gconstpointer mode)
 {
-  (void) fixture;
-  NimfxServiceIC *ic = g_object_new (disposing_ic_get_type (), NULL);
-  NimfxEngine *eng = g_object_new (module_get_type (), "id", "nimfx-mozc", "context", ic, NULL);
-  nimfx_service_ic_add_engine (ic, eng);
-  NimfxEvent ev = { .key = { NIMFX_EVENT_KEY_PRESS, 0, 'a', 0 } };
-  nimfx_service_ic_filter_event (ic, &ev, noop_event_handled, NULL);
-  for (gint i = 0; i < 200; i++)
-    g_main_context_iteration (NULL, FALSE);
-  g_object_unref (ic);
+  NimfxTestIC    *program = fixture->one;
+  NimfxServiceIC *ic      = NIMFX_SERVICE_IC (program);
+
+  program->on_next_commit = dispose_on_commit;
+  nimfx_test_ic_type (program, "a");
+  g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_Return, 0));
+  g_assert_cmpstr (program->text->str, ==, "a");
+  g_assert_null (nimfx_service_ic_get_engine (ic));
 }
 
 static void
 test_engine_candidates_wide_and_invalid_shortcuts (Fixture                    *fixture,
                                                    G_GNUC_UNUSED gconstpointer mode)
 {
-  NimfxTestIC *program = fixture->one;
-  NimfxServiceIC *ic = NIMFX_SERVICE_IC (program);
-  g_assert_true (nimfx_test_ic_press (program, 'a', 0));
-  NimfxCandidates *c = get_candidates (program);
-  g_assert_cmpuint (nimfx_candidates_get_length (c), ==, 3);
-  /* Invalid/wide shortcuts (alpha, "ab") are skipped; valid "1" works. */
-  nimfx_service_ic_select_candidate (ic, 0);
-  nimfx_service_ic_select_candidate (ic, 1);
-  nimfx_service_ic_select_candidate (ic, 2);
+  NimfxTestIC    *program = fixture->one;
+  NimfxServiceIC *ic      = NIMFX_SERVICE_IC (program);
+
+  /* The first two shortcuts cannot be sent as one ASCII key. */
+  for (guint i = 0; i < 3; i++)
+  {
+    nimfx_test_ic_type (program, "a ");
+    nimfx_service_ic_select_candidate (ic, i);
+    nimfx_test_ic_type (fixture->two, "z");
+  }
+  g_assert_cmpstr (program->text->str, ==, "a0a1a2");
 }
 
 static void
@@ -1137,6 +1154,55 @@ test_engine_burst_paging (Fixture                    *fixture,
   g_assert_true (nimfx_test_ic_press (program, NIMFX_KEY_space, 0));
   g_assert_cmpuint (nimfx_candidates_get_page (c), ==, 7);
   nimfx_test_ic_reset (program);
+}
+
+static void
+test_engine_click_during_page_change (Fixture                    *fixture,
+                                      G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC     *program    = fixture->one;
+  NimfxServiceIC  *ic         = NIMFX_SERVICE_IC (program);
+  NimfxCandidates *candidates = get_candidates (program);
+
+  nimfx_test_ic_type (program, "a ");
+  nimfx_service_ic_go_to_page (ic, 2);
+  g_assert_cmpstr (nimfx_candidates_get_text (candidates, 1), ==, "a1");
+  nimfx_service_ic_select_candidate (ic, 1);
+
+  /* A key in another context waits for the earlier commands to finish. */
+  nimfx_test_ic_type (fixture->two, "z");
+  g_assert_cmpstr (program->text->str, ==, "");
+  g_assert_cmpstr (nimfx_candidates_get_text (candidates, 1), ==, "a10");
+  nimfx_service_ic_select_candidate (ic, 1);
+  nimfx_service_ic_go_to_page (ic, 1);
+  nimfx_test_ic_type (fixture->two, "x");
+  g_assert_cmpstr (program->text->str, ==, "a10");
+
+  g_autofree gchar *log = NULL;
+
+  g_assert_true (g_file_get_contents (fixture->log, &log, NULL, NULL));
+  g_assert_null (strstr (log, "pageup"));
+}
+
+static void
+test_engine_click_during_key (Fixture                    *fixture,
+                              G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC    *program = fixture->one;
+  NimfxServiceIC *ic      = NIMFX_SERVICE_IC (program);
+
+  nimfx_test_ic_type (program, "a ");
+  nimfx_test_ic_send (program, NIMFX_KEY_Return, 0);
+  nimfx_service_ic_select_candidate (ic, 1);
+  nimfx_service_ic_go_to_page (ic, 2);
+  nimfx_test_ic_type (program, "b");
+  g_assert_cmpstr (program->text->str, ==, "a0");
+  g_assert_cmpstr (program->preedit, ==, "b");
+
+  g_autofree gchar *log = NULL;
+
+  g_assert_true (g_file_get_contents (fixture->log, &log, NULL, NULL));
+  g_assert_null (strstr (log, "pagedown"));
 }
 
 static void
@@ -1168,11 +1234,8 @@ test_engine_stale_page_isolation (Fixture                    *fixture,
 }
 
 static void
-test_engine_no_respawn_on_candidate_actions (Fixture                    *fixture,
-                                             G_GNUC_UNUSED gconstpointer mode)
+lose_helper_with_candidates (NimfxTestIC *program)
 {
-  NimfxTestIC *program = fixture->one;
-  NimfxServiceIC *ic = NIMFX_SERVICE_IC (program);
   expect_warning ("*process exited*");
   nimfx_test_ic_type (program, "a ");
   g_assert_cmpuint (nimfx_candidates_get_length (get_candidates (program)), >, 0);
@@ -1183,6 +1246,34 @@ test_engine_no_respawn_on_candidate_actions (Fixture                    *fixture
     g_usleep (1000);
   }
   g_test_assert_expected_messages ();
+}
+
+static void
+test_engine_restart_after_exit (Fixture                    *fixture,
+                                G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC *program = fixture->one;
+
+  lose_helper_with_candidates (program);
+  set_mode ("");
+  program->on_next_commit = restart_composition;
+  nimfx_test_ic_type (program, "x");
+  nimfx_test_ic_type (fixture->two, "z");
+  g_assert_null (program->on_next_commit);
+  g_assert_cmpstr (program->text->str, ==, "a");
+  g_assert_cmpstr (program->preedit, ==, "b");
+  nimfx_test_ic_type (program, "c");
+  g_assert_cmpstr (program->preedit, ==, "bc");
+}
+
+static void
+test_engine_no_respawn_on_candidate_actions (Fixture                    *fixture,
+                                             G_GNUC_UNUSED gconstpointer mode)
+{
+  NimfxTestIC    *program = fixture->one;
+  NimfxServiceIC *ic      = NIMFX_SERVICE_IC (program);
+
+  lose_helper_with_candidates (program);
   nimfx_service_ic_select_candidate (ic, 0);
   nimfx_service_ic_go_to_page (ic, 2);
   g_autofree gchar *log = NULL;
@@ -1227,6 +1318,8 @@ main (int argc, char **argv)
 
   ADD_ENGINE_TEST ("composes", "", test_engine_composes);
   ADD_ENGINE_TEST ("resets-at-once", "", test_engine_resets_at_once);
+  ADD_ENGINE_TEST ("restart-in-preedit", "", test_engine_restart_in_preedit);
+  ADD_ENGINE_TEST ("reset-in-commit", "", test_engine_reset_in_commit);
   ADD_ENGINE_TEST ("candidates", "", test_engine_candidates);
   ADD_ENGINE_TEST ("candidates-asdf", "asdf-shortcuts", test_engine_candidates_asdf_and_no_shortcuts);
   ADD_ENGINE_TEST ("candidates-no-shortcuts", "no-shortcuts", test_engine_candidates_asdf_and_no_shortcuts);
@@ -1240,8 +1333,11 @@ main (int argc, char **argv)
   ADD_ENGINE_TEST ("wide-and-invalid-shortcuts", "wide-bad-shortcuts",
                    test_engine_candidates_wide_and_invalid_shortcuts);
   ADD_ENGINE_TEST ("burst-paging", "many-candidates", test_engine_burst_paging);
+  ADD_ENGINE_TEST ("click-during-page-change", "", test_engine_click_during_page_change);
+  ADD_ENGINE_TEST ("click-during-key", "", test_engine_click_during_key);
   ADD_ENGINE_TEST ("stuck-page", "stuck-page", test_engine_stuck_page);
   ADD_ENGINE_TEST ("stale-page-isolation", "", test_engine_stale_page_isolation);
+  ADD_ENGINE_TEST ("restart-after-exit", "orphan-after-candidates", test_engine_restart_after_exit);
   ADD_ENGINE_TEST ("no-respawn-on-candidate-actions", "orphan-after-candidates",
                    test_engine_no_respawn_on_candidate_actions);
 

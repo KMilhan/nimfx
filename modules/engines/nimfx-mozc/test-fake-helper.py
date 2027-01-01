@@ -68,17 +68,6 @@ def fail(event):
                          '(size . 2147483647)(page-size . 9)'
                          '(candidate ((index . 2147483647)(value . "max")))))')
         return False
-    if mode == 'wide-bad-shortcuts':
-        items = ''.join([
-            '((index . 0)(value . "v0")(annotation . ((shortcut . "α"))))',
-            '((index . 1)(value . "v1")(annotation . ((shortcut . "ab"))))',
-            '((index . 2)(value . "v2")(annotation . ((shortcut . "1"))))',
-        ])
-        answer(event, 1, '(consumed . t)(preedit . ((cursor . 1)'
-                         '(segment ((annotation . underline)(value . "a")))))'
-                         '(candidate-window . ((focused-index . 0)(size . 3)'
-                         f'(page-size . 9)(candidate {items})))')
-        return False
     return True
 
 
@@ -112,9 +101,8 @@ def type_key(session, key):
             result, text, index = f'{text}{index}', '', None
     elif key == 'space':
         index = 0 if index is None else index + 1
-    elif key in ('pagedown', 'pageup') and index is not None:
-        if mode != 'stuck-page':
-            index = (index // PAGE_SIZE + (1 if key == 'pagedown' else -1)) * PAGE_SIZE
+    elif key in ('pagedown', 'pageup') and index is not None and mode != 'stuck-page':
+        index = (index // PAGE_SIZE + (1 if key == 'pagedown' else -1)) * PAGE_SIZE
     texts[session], selected[session] = text, index
 
     output = '(consumed . t)'
@@ -133,6 +121,9 @@ def type_key(session, key):
                 ann = f'(description . "d{i}")'
             elif mode == 'asdf-shortcuts':
                 ann = f'(description . "d{i}")(shortcut . "{"asdfghjkl"[slot]}")'
+            elif mode == 'wide-bad-shortcuts' and slot < 2:
+                shortcut = ('α', 'ab')[slot]
+                ann = f'(description . "d{i}")(shortcut . "{shortcut}")'
             else:
                 ann = f'(description . "d{i}")(shortcut . "{slot + 1}")'
             items.append(f'((index . {i})(value . "{text}{i}")(annotation . ({ann})))')

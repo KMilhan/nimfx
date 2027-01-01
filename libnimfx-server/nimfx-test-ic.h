@@ -31,6 +31,8 @@
  * method does. A test links libnimfx-server-private.la, because the functions
  * of the private headers are not in the installed library. */
 
+typedef void (*NimfxTestICCallback) (NimfxServiceIC *ic);
+
 typedef struct
 {
   NimfxServiceIC     parent_instance;
@@ -41,6 +43,8 @@ typedef struct
   gint               cursor_pos;
   gint               n_waiting;
   gboolean           handled;
+  NimfxTestICCallback on_next_commit;
+  NimfxTestICCallback on_next_preedit;
 } NimfxTestIC;
 
 typedef struct
@@ -53,11 +57,25 @@ GType nimfx_test_ic_get_type (void);
 G_DEFINE_TYPE (NimfxTestIC, nimfx_test_ic, NIMFX_TYPE_SERVICE_IC)
 
 static void
+nimfx_test_ic_call_once (NimfxServiceIC      *ic,
+                         NimfxTestICCallback *slot)
+{
+  NimfxTestICCallback callback = *slot;
+
+  *slot = NULL;
+  if (callback)
+    callback (ic);
+}
+
+static void
 nimfx_test_ic_commit (NimfxServiceIC *ic,
                       const gchar    *text)
 {
-  g_string_append (((NimfxTestIC *) ic)->text, text);
-  g_string_append_printf (((NimfxTestIC *) ic)->log, "commit(%s) ", text);
+  NimfxTestIC *test = (NimfxTestIC *) ic;
+
+  g_string_append (test->text, text);
+  g_string_append_printf (test->log, "commit(%s) ", text);
+  nimfx_test_ic_call_once (ic, &test->on_next_commit);
 }
 
 static void
@@ -80,6 +98,8 @@ nimfx_test_ic_preedit_changed (NimfxServiceIC    *ic,
   test->attrs      = nimfx_preedit_attrs_copy (attrs);
   test->cursor_pos = cursor_pos;
   g_string_append_printf (test->log, "preedit(%s,%d) ", text, cursor_pos);
+
+  nimfx_test_ic_call_once (ic, &test->on_next_preedit);
 }
 
 static void

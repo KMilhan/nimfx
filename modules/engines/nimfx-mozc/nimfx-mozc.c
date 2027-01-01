@@ -50,6 +50,9 @@ struct _NimfxMozc
   NimfxEngine       parent_instance;
   NimfxMozcSession *session;
   GPtrArray        *candidate_shortcuts;
+  guint             reset_serial;
+  gboolean          committing;
+  gboolean          key_pending;
   gboolean          select_pending;
   guint             pending_pages;
   guint             stale_pages;
@@ -152,25 +155,43 @@ apply_candidates (NimfxEngine         *engine,
 }
 
 static void
+commit_text (NimfxEngine *engine,
+             const gchar *text)
+{
+  NimfxMozc *mozc = NIMFX_MOZC (engine);
+
+  /* A reset from the commit callback must not commit the old preedit again. */
+  if (mozc->committing || !text || !*text)
+    return;
+
+  mozc->committing = TRUE;
+  nimfx_engine_commit (engine, text);
+  mozc->committing = FALSE;
+}
+
+static void
 apply_output (NimfxEngine         *engine,
               const NimfxMozcSexp *output)
 {
   const NimfxMozcSexp *result = nimfx_mozc_sexp_lookup (output, "result");
-  const gchar         *text   = nimfx_mozc_sexp_get_text (result, "value");
+  guint                serial = NIMFX_MOZC (engine)->reset_serial;
 
-  if (text)
-    nimfx_engine_commit (engine, text);
+  commit_text (engine, nimfx_mozc_sexp_get_text (result, "value"));
+  if (serial != NIMFX_MOZC (engine)->reset_serial)
+    return;
 
-  apply_preedit (engine, output);
   apply_candidates (engine, output);
+  apply_preedit (engine, output);
 }
 
 /* The program keeps what the user sees. */
 static void
 commit_preedit (NimfxEngine *engine)
 {
-  NimfxMozc *mozc = NIMFX_MOZC (engine);
+  NimfxMozc *mozc   = NIMFX_MOZC (engine);
+  guint      serial = mozc->reset_serial;
 
+  mozc->key_pending    = FALSE;
   mozc->select_pending = FALSE;
   mozc->pending_pages  = 0;
   mozc->stale_pages    = 0;
@@ -178,11 +199,10 @@ commit_preedit (NimfxEngine *engine)
   mozc->target_page    = 0;
   g_ptr_array_set_size (mozc->candidate_shortcuts, 0);
 
-  if (*nimfx_engine_get_preedit (engine))
-    nimfx_engine_commit (engine, nimfx_engine_get_preedit (engine));
-
-  nimfx_engine_set_preedit (engine, "", NULL, 0);
   nimfx_candidates_clear (nimfx_engine_get_candidates (engine));
+  commit_text (engine, nimfx_engine_get_preedit (engine));
+  if (serial == mozc->reset_serial)
+    nimfx_engine_set_preedit (engine, "", NULL, 0);
 }
 
 static void
@@ -260,8 +280,11 @@ take_reply (NimfxEngine         *engine,
             const GError        *error)
 {
   const NimfxMozcSexp *output = nimfx_mozc_sexp_lookup (reply, "output");
+  guint                serial = NIMFX_MOZC (engine)->reset_serial;
 
   update_availability (engine, error);
+  if (serial != NIMFX_MOZC (engine)->reset_serial)
+    return FALSE;
 
   if (reply)
     apply_output (engine, output);
@@ -292,9 +315,12 @@ on_select_reply (const NimfxMozcSexp *reply,
                  gpointer             user_data)
 {
   g_autoptr(GObject) retained = g_object_ref (user_data);
+  NimfxMozc         *mozc     = NIMFX_MOZC (user_data);
+  guint              serial   = mozc->reset_serial;
 
-  NIMFX_MOZC (user_data)->select_pending = FALSE;
   take_reply (user_data, reply, error);
+  if (serial == mozc->reset_serial)
+    mozc->select_pending = FALSE;
 }
 
 static void
@@ -307,6 +333,7 @@ on_page_reply (const NimfxMozcSexp *reply,
   NimfxMozc         *mozc       = NIMFX_MOZC (engine);
   NimfxCandidates   *candidates = nimfx_engine_get_candidates (engine);
   guint              before     = nimfx_candidates_get_page (candidates);
+  guint              serial     = mozc->reset_serial;
 
   if (mozc->stale_pages > 0)
   {
@@ -319,6 +346,9 @@ on_page_reply (const NimfxMozcSexp *reply,
     mozc->pending_pages--;
 
   take_reply (engine, reply, error);
+
+  if (serial != mozc->reset_serial)
+    return;
 
   if (reply == NULL)
   {
@@ -356,8 +386,15 @@ on_key_reply (const NimfxMozcSexp *reply,
               gpointer             user_data)
 {
   g_autoptr(GObject) retained = g_object_ref (user_data);
+  NimfxMozc         *mozc     = NIMFX_MOZC (user_data);
+  guint              serial   = mozc->reset_serial;
   gboolean           handled  = take_reply (user_data, reply, error);
 
+  /* A reset answers the old key. The program can already be typing again. */
+  if (serial != mozc->reset_serial)
+    return;
+
+  mozc->key_pending = FALSE;
   nimfx_engine_finish_event (user_data, handled);
 }
 
@@ -366,12 +403,17 @@ send_key (NimfxEngine       *engine,
           const gchar       *tokens,
           NimfxMozcReplyFunc callback)
 {
-  NimfxMozcSession *session = NIMFX_MOZC (engine)->session;
-  g_autoptr(GError) error   = NULL;
+  NimfxMozc         *mozc    = NIMFX_MOZC (engine);
+  NimfxMozcSession  *session = mozc->session;
+  guint              serial  = mozc->reset_serial;
+  g_autoptr(GError)  error   = NULL;
 
-  /* A helper that started again does not know this text. */
+  /* Committing text left by the old helper can cancel the key being sent. */
   if (!nimfx_mozc_session_is_open (session))
     commit_preedit (engine);
+
+  if (serial != mozc->reset_serial)
+    return FALSE;
 
   if (nimfx_mozc_session_send_key (session, tokens, callback, engine, &error))
     return TRUE;
@@ -401,8 +443,11 @@ nimfx_mozc_filter_event (NimfxEngine      *engine,
   mozc->queued_page   = 0;
   mozc->target_page   = 0;
 
-  return send_key (engine, tokens, on_key_reply) ?
-    NIMFX_EVENT_PENDING : NIMFX_EVENT_NOT_HANDLED;
+  if (!send_key (engine, tokens, on_key_reply))
+    return NIMFX_EVENT_NOT_HANDLED;
+
+  mozc->key_pending = TRUE;
+  return NIMFX_EVENT_PENDING;
 }
 
 /* The program needs the text now and cannot wait for the helper. Enter would commit
@@ -415,6 +460,8 @@ nimfx_mozc_reset (NimfxEngine *engine)
 
   NimfxMozcSession *session  = NIMFX_MOZC (engine)->session;
   gboolean          has_keys = nimfx_mozc_session_cancel (session);
+
+  NIMFX_MOZC (engine)->reset_serial++;
 
   if (has_keys || (*nimfx_engine_get_preedit (engine) && nimfx_mozc_session_is_open (session)))
     nimfx_mozc_session_send_key (session, "enter", NULL, NULL, NULL);
@@ -434,7 +481,10 @@ nimfx_mozc_select_candidate (NimfxEngine *engine,
   NimfxMozc       *mozc       = NIMFX_MOZC (engine);
   NimfxCandidates *candidates = nimfx_engine_get_candidates (engine);
 
-  if (index >= nimfx_candidates_get_length (candidates) || mozc->select_pending)
+  /* A shortcut selects a row on the helper's current page. Until the reply
+   * arrives, that row can differ from the one the user clicked. */
+  if (index >= nimfx_candidates_get_length (candidates) || mozc->select_pending ||
+      mozc->key_pending || mozc->pending_pages > 0)
     return;
 
   if (!nimfx_mozc_session_is_open (mozc->session))
@@ -543,7 +593,8 @@ nimfx_mozc_go_to_page (NimfxEngine *engine,
   NimfxCandidates *candidates = nimfx_engine_get_candidates (engine);
   guint            n_pages    = nimfx_candidates_get_n_pages (candidates);
 
-  if (nimfx_candidates_get_length (candidates) == 0 || n_pages == 0)
+  if (nimfx_candidates_get_length (candidates) == 0 || n_pages == 0 ||
+      mozc->key_pending || mozc->select_pending)
     return;
 
   if (!nimfx_mozc_session_is_open (mozc->session))
