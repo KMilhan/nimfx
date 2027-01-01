@@ -253,11 +253,13 @@ run_program (const gchar *style_name)
   if (style == XIMPreeditPosition)
   {
     /* Every X server has this font. */
-    gchar   **missing;
+    gchar   **missing = NULL;
     gchar    *replacement;
     gint      n_missing;
     XFontSet  fonts = XCreateFontSet (display, "fixed", &missing, &n_missing, &replacement);
 
+    if (missing)
+      XFreeStringList (missing);
     list = XVaCreateNestedList (0, XNSpotLocation, &spot, XNFontSet, fonts, NULL);
   }
   else

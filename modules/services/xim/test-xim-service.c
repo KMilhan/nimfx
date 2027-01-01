@@ -199,36 +199,42 @@ test_attribute_validation (void)
   g_assert_true (on_incoming_message (xim, &p));
   CARD16 icid = p.changeic.icid;
 
-  const char *ic_names[] = { XNInputStyle, XNClientWindow, XNFocusWindow };
-  for (gsize i = 0; i < G_N_ELEMENTS (ic_names); i++)
-  {
-    XICAttribute null_attr = { .name = (char *) ic_names[i], .value_length = 4, .value = NULL };
-    XICAttribute short_attr = { .name = (char *) ic_names[i], .value_length = 2, .value = &v32 };
-    memset (&p, 0, sizeof (p));
-    p.major_code = XIM_SET_IC_VALUES;
-    p.changeic.connect_id = 1;
-    p.changeic.icid = icid;
-    p.changeic.ic_attr_num = 1;
-    p.changeic.ic_attr = &null_attr;
-    g_assert_false (on_incoming_message (xim, &p));
-    p.changeic.ic_attr = &short_attr;
-    g_assert_false (on_incoming_message (xim, &p));
-  }
+  const struct {
+    char *name;
+    gboolean preedit;
+  } attributes[] = {
+    { XNInputStyle, FALSE },
+    { XNClientWindow, FALSE },
+    { XNFocusWindow, FALSE },
+    { XNPreeditState, TRUE },
+    { XNSpotLocation, TRUE },
+  };
 
-  const char *pre_names[] = { XNPreeditState, XNSpotLocation };
-  for (gsize i = 0; i < G_N_ELEMENTS (pre_names); i++)
+  for (gsize i = 0; i < G_N_ELEMENTS (attributes); i++)
   {
-    XICAttribute null_attr = { .name = (char *) pre_names[i], .value_length = 4, .value = NULL };
-    XICAttribute short_attr = { .name = (char *) pre_names[i], .value_length = 2, .value = &v32 };
-    memset (&p, 0, sizeof (p));
-    p.major_code = XIM_SET_IC_VALUES;
-    p.changeic.connect_id = 1;
-    p.changeic.icid = icid;
-    p.changeic.preedit_attr_num = 1;
-    p.changeic.preedit_attr = &null_attr;
-    g_assert_false (on_incoming_message (xim, &p));
-    p.changeic.preedit_attr = &short_attr;
-    g_assert_false (on_incoming_message (xim, &p));
+    XICAttribute invalid[] = {
+      { .name = attributes[i].name, .value_length = 4, .value = NULL },
+      { .name = attributes[i].name, .value_length = 2, .value = &v32 },
+    };
+    for (gsize j = 0; j < G_N_ELEMENTS (invalid); j++)
+    {
+      IMProtocol request = { .changeic = {
+        .major_code = XIM_SET_IC_VALUES,
+        .connect_id = 1,
+        .icid = icid,
+      } };
+      if (attributes[i].preedit)
+      {
+        request.changeic.preedit_attr_num = 1;
+        request.changeic.preedit_attr = &invalid[j];
+      }
+      else
+      {
+        request.changeic.ic_attr_num = 1;
+        request.changeic.ic_attr = &invalid[j];
+      }
+      g_assert_false (on_incoming_message (xim, &request));
+    }
   }
 
   reset_xim (xim);

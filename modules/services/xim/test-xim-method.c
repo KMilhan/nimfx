@@ -168,7 +168,14 @@ test_malloc (size_t size)
 #undef XFlush
 #undef XFree
 
-Bool Xi18nXDisconnect (G_GNUC_UNUSED NimfxXim *xim, G_GNUC_UNUSED CARD16 cid) { return True; }
+Bool
+Xi18nXDisconnect (NimfxXim *xim, CARD16 cid)
+{
+  g_assert_nonnull (_Xi18nFindClient (xim, cid));
+  _Xi18nDeleteClient (xim, cid);
+  return True;
+}
+
 Bool Xi18nXSend (G_GNUC_UNUSED NimfxXim *xim, G_GNUC_UNUSED CARD16 cid,
                  G_GNUC_UNUSED unsigned char *reply, G_GNUC_UNUSED long len)
 {
@@ -263,6 +270,26 @@ test_return_selection_notify_strings (void)
 }
 
 static void
+test_close_im_disconnects_all_clients (void)
+{
+  NimfxXim xim = { 0 };
+  xim.display = (Display *) 0x1;
+  prop_status = BadWindow;
+  prop_write_outputs = FALSE;
+  xlib_calls = 0;
+
+  _Xi18nNewClient (&xim);
+  _Xi18nNewClient (&xim);
+  Xi18nClient *idle = _Xi18nNewClient (&xim);
+  _Xi18nDeleteClient (&xim, idle->connect_id);
+
+  g_assert_true (xi18n_closeIM (&xim));
+  g_assert_cmpint (xlib_calls, >, 0);
+  g_assert_null (xim.address.clients);
+  g_assert_null (xim.address.free_clients);
+}
+
+static void
 test_close_im_disconnected_no_xlib_and_no_leaks (void)
 {
   NimfxXim xim;
@@ -322,6 +349,8 @@ main (int argc, char **argv)
                    test_selection_owner_and_delete_bad_property);
   g_test_add_func ("/xim/method/return_selection_notify_strings",
                    test_return_selection_notify_strings);
+  g_test_add_func ("/xim/method/close_im_disconnects_all_clients",
+                   test_close_im_disconnects_all_clients);
   g_test_add_func ("/xim/method/close_im_disconnected_no_xlib_and_no_leaks",
                    test_close_im_disconnected_no_xlib_and_no_leaks);
   g_test_add_func ("/xim/method/send_message_oom", test_send_message_oom);
