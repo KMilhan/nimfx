@@ -832,6 +832,23 @@ test_default_engine (Fixture                    *f,
 }
 
 static void
+test_clear_empty_page (void)
+{
+  NimfxTestIC     *test = nimfx_test_ic_new (test_engine_get_type (), KOREAN);
+  NimfxCandidates *list = nimfx_service_ic_get_candidates (NIMFX_SERVICE_IC (test));
+
+  nimfx_candidates_set_page (list, 3, 3, 5);
+  nimfx_candidates_clear (list);
+  nimfx_candidates_append (list, "one", NULL);
+  g_assert_cmpuint (nimfx_candidates_get_page (list), ==, 1);
+  g_assert_cmpuint (nimfx_candidates_get_n_pages (list), ==, 1);
+  g_assert_cmpuint (nimfx_candidates_get_page_size (list), ==, 1);
+  g_assert_cmpint (nimfx_candidates_get_selected (list), ==, -1);
+
+  nimfx_test_ic_free (test);
+}
+
+static void
 test_popup (Fixture                    *f,
             G_GNUC_UNUSED gconstpointer data)
 {
@@ -1750,6 +1767,7 @@ main (int argc, char **argv)
   ADD ("/server/dispose-during-select-engine", test_dispose_during_select_engine);
   ADD ("/server/aliasing-setters", test_aliasing_setters);
 #undef ADD
+  g_test_add_func ("/candidates/clear-empty-page", test_clear_empty_page);
   g_test_add_func ("/module/load-failure-clears-library",
                    test_module_load_failure_clears_library);
 

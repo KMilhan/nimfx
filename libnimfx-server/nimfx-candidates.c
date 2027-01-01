@@ -75,7 +75,8 @@ nimfx_candidates_free (NimfxCandidates *candidates)
 void
 nimfx_candidates_clear (NimfxCandidates *candidates)
 {
-  if (candidates->texts->len == 0)
+  if (candidates->texts->len == 0 && candidates->n_pages == 1 &&
+      candidates->page_size == 0)
     return;
 
   g_ptr_array_set_size (candidates->texts, 0);
