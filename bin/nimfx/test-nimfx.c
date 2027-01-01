@@ -17,12 +17,33 @@
  * along with this program;  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <nimfx-modules.h>
+
+/* Loading the installed services would bind the test socket and contact the desktop. */
+static gboolean start_succeeds;
+
+static gboolean
+start_test_server (NimfxServer *server)
+{
+  g_assert_true (NIMFX_IS_SERVER (server));
+  return start_succeeds;
+}
+
+#define nimfx_server_start start_test_server
 #define main nimfx_daemon_main
 #include "nimfx.c"
 #undef main
+#undef nimfx_server_start
 
 #include <sys/wait.h>
 #include "nimfx-test-schemas.h"
+
+static void
+open_pipe (gint fds[2])
+{
+  if (pipe (fds) != 0)
+    g_error ("Cannot open test pipe: %s", g_strerror (errno));
+}
 
 static void
 remove_tree (const gchar *path)
@@ -73,7 +94,7 @@ test_watch_compositor_invalid_and_high_fd (void)
   g_assert_cmpint (watch_compositor (), ==, -1);
   g_assert_null (g_getenv ("NIMFX_WAYLAND_SOCKET"));
 
-  g_assert_cmpint (pipe (p), ==, 0);
+  open_pipe (p);
   gint high_fd = fcntl (p[0], F_DUPFD, 10);
   g_assert_cmpint (high_fd, >=, 10);
   close (p[0]);
@@ -106,7 +127,7 @@ test_watch_compositor_relocates_stdio (void)
     gchar       got  = 0;
 
     g_assert_cmpint (stat ("/dev/null", &null_stat), ==, 0);
-    g_assert_cmpint (pipe (p), ==, 0);
+    open_pipe (p);
     g_assert_cmpint (dup2 (p[0], 0), ==, 0);
     close (p[0]);
     fcntl (0, F_SETFD, 0);
@@ -137,7 +158,7 @@ test_watch_compositor_relocates_stdio (void)
     return;
   }
 
-  g_test_trap_subprocess (NULL, 0, 0);
+  g_test_trap_subprocess (NULL, 10 * G_TIME_SPAN_SECOND, 0);
   g_test_trap_assert_passed ();
 }
 
@@ -202,8 +223,8 @@ execute_lock_case (const gchar *case_name,
   {
     gint ready[2];
     gint stop[2];
-    g_assert_cmpint (pipe (ready), ==, 0);
-    g_assert_cmpint (pipe (stop), ==, 0);
+    open_pipe (ready);
+    open_pipe (stop);
     pid_t pid = fork ();
     g_assert_cmpint (pid, >=, 0);
     if (pid == 0)
@@ -214,8 +235,8 @@ execute_lock_case (const gchar *case_name,
       close (stop[1]);
       if (lock_server (FALSE, &child_lock) != LOCKED)
         _exit (2);
-      (void) write (ready[1], &b, 1);
-      (void) read (stop[0], &b, 1);
+      if (write (ready[1], &b, 1) != 1 || read (stop[0], &b, 1) != 1)
+        _exit (3);
       close (child_lock);
       _exit (0);
     }
@@ -357,7 +378,7 @@ test_server_state_early_quit_and_compositor_hup (void)
 
     /* Compositor HUP before loop runs removes source and sets quit_requested. */
     state.quit_requested = FALSE;
-    g_assert_cmpint (pipe (p), ==, 0);
+    open_pipe (p);
     state.compositor_source = g_unix_fd_add (p[0], G_IO_HUP | G_IO_ERR, on_compositor_gone, &state);
     close (p[1]);
     while (g_main_context_iteration (NULL, FALSE))
@@ -368,7 +389,7 @@ test_server_state_early_quit_and_compositor_hup (void)
 
     /* Compositor HUP while loop runs exits g_main_loop_run promptly. */
     state.quit_requested = FALSE;
-    g_assert_cmpint (pipe (p), ==, 0);
+    open_pipe (p);
     state.compositor_source = g_unix_fd_add (p[0], G_IO_HUP | G_IO_ERR, on_compositor_gone, &state);
     g_idle_add (close_write_end, GINT_TO_POINTER (p[1]));
     g_main_loop_run (loop);
@@ -376,18 +397,29 @@ test_server_state_early_quit_and_compositor_hup (void)
     g_assert_cmpuint (state.compositor_source, ==, 0);
     close (p[0]);
 
-    /* run_server with isolated runtime dir and pre-closed compositor fd unlinks socket cleanly. */
+    return;
+  }
+
+  g_test_trap_subprocess (NULL, 10 * G_TIME_SPAN_SECOND, 0);
+  g_test_trap_assert_passed ();
+}
+
+static void
+test_server_socket_cleanup (gconstpointer data)
+{
+  if (g_test_subprocess ())
+  {
+    gint p[2];
     g_autofree gchar *subdir  = g_build_filename (g_get_user_runtime_dir (), "nimfx", NULL);
-    g_autofree gchar *socket  = g_build_filename (subdir, "socket", NULL);
+    g_autofree gchar *socket  = nimfx_get_socket_path ();
     gchar            *schemas = nimfx_test_use_schemas (SCHEMA_SRCDIR);
     g_assert_cmpint (g_mkdir_with_parents (subdir, 0700), ==, 0);
     g_assert_true (g_file_set_contents (socket, "", 0, NULL));
 
-    g_assert_cmpint (pipe (p), ==, 0);
+    start_succeeds = GPOINTER_TO_INT (data);
+    open_pipe (p);
     close (p[1]);
-    g_test_expect_message ("nimfx", G_LOG_LEVEL_WARNING, "*cannot be loaded*");
-    (void) run_server (p[0]);
-    g_test_assert_expected_messages ();
+    g_assert_cmpint (run_server (p[0]), ==, start_succeeds ? EXIT_SUCCESS : EXIT_FAILURE);
     close (p[0]);
     g_assert_false (g_file_test (socket, G_FILE_TEST_EXISTS));
     nimfx_test_remove_schemas (schemas);
@@ -395,7 +427,7 @@ test_server_state_early_quit_and_compositor_hup (void)
     return;
   }
 
-  g_test_trap_subprocess (NULL, 0, 0);
+  g_test_trap_subprocess (NULL, 10 * G_TIME_SPAN_SECOND, 0);
   g_test_trap_assert_passed ();
 }
 
@@ -439,6 +471,10 @@ main (int argc, char **argv)
   g_test_add_func ("/daemon/lock/fifo-lock", test_lock_fifo_lock);
   g_test_add_func ("/daemon/lock/contention", test_lock_contention);
   g_test_add_func ("/daemon/server-state/early-quit-and-hup", test_server_state_early_quit_and_compositor_hup);
+  g_test_add_data_func ("/daemon/server-state/cleanup-on-hup", GINT_TO_POINTER (TRUE),
+                        test_server_socket_cleanup);
+  g_test_add_data_func ("/daemon/server-state/cleanup-on-start-failure", GINT_TO_POINTER (FALSE),
+                        test_server_socket_cleanup);
   g_test_add_func ("/daemon/log-default-handler", test_log_default_handler);
 
   return g_test_run ();
