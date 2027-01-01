@@ -113,6 +113,8 @@ public:
                                                       gpointer   user_data);
 private:
   bool acceptsInput       (QObject *object) const;
+  bool queryFocusObject   (QInputMethodQueryEvent &query) const;
+  bool querySurrounding   (QString &text, int &cursor) const;
   void updatePasswordMode ();
 
   NimfxIM                     *m_im;
@@ -270,43 +272,49 @@ NimfxInputContext::on_commit (G_GNUC_UNUSED NimfxIM *im,
   QCoreApplication::sendEvent (obj, &event);
 }
 
+/* Editors can move focus while answering a synchronous query. */
+bool
+NimfxInputContext::queryFocusObject (QInputMethodQueryEvent &query) const
+{
+  if (!m_focus_object)
+    return false;
+
+  const quint64 generation = m_focus_generation;
+  QCoreApplication::sendEvent (m_focus_object.data (), &query);
+  return m_focus_object && m_focus_generation == generation;
+}
+
+bool
+NimfxInputContext::querySurrounding (QString &text, int &cursor) const
+{
+  QInputMethodQueryEvent query (Qt::ImSurroundingText | Qt::ImCursorPosition);
+  if (!queryFocusObject (query))
+    return false;
+
+  const QVariant value = query.value (Qt::ImSurroundingText);
+  bool ok = false;
+  cursor = query.value (Qt::ImCursorPosition).toInt (&ok);
+  if (!value.isValid () || !ok)
+    return false;
+
+  text = value.toString ();
+  return true;
+}
+
 gboolean
 NimfxInputContext::on_retrieve_surrounding (G_GNUC_UNUSED NimfxIM *im, gpointer user_data)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   NimfxInputContext *context = static_cast<NimfxInputContext *> (user_data);
+  QString text;
+  int cursor;
 
-  if (!context || !context->m_im)
+  if (!context || !context->m_im || !context->querySurrounding (text, cursor))
     return FALSE;
 
-  QObject *object = context->m_focus_object.data ();
-
-  if (!object)
-    return FALSE;
-
-  QInputMethodQueryEvent surrounding_query (Qt::ImSurroundingText);
-  QInputMethodQueryEvent position_query    (Qt::ImCursorPosition);
-
-  QCoreApplication::sendEvent (object, &surrounding_query);
-  QCoreApplication::sendEvent (object, &position_query);
-
-  const QVariant surrounding_value = surrounding_query.value (Qt::ImSurroundingText);
-  const QVariant position_value    = position_query.value (Qt::ImCursorPosition);
-
-  if (!surrounding_value.isValid () || !position_value.isValid ())
-    return FALSE;
-
-  bool ok = false;
-  const int pos = position_value.toInt (&ok);
-
-  if (!ok)
-    return FALSE;
-
-  const QString    string    = surrounding_value.toString ();
-  const int        cursor_cp = nimfx_qt_utf16_to_codepoint_offset (string, pos);
-  const QByteArray utf8      = string.toUtf8 ();
-
+  const int        cursor_cp = nimfx_qt_utf16_to_codepoint_offset (text, cursor);
+  const QByteArray utf8      = text.toUtf8 ();
   nimfx_im_set_surrounding (context->m_im, utf8.constData (), -1, cursor_cp);
 
   return TRUE;
@@ -320,46 +328,18 @@ NimfxInputContext::on_delete_surrounding (G_GNUC_UNUSED NimfxIM *im,
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  if (n_chars <= 0)
-    return FALSE;
-
   NimfxInputContext *context = static_cast<NimfxInputContext *> (user_data);
+  QString text;
+  int cursor;
+  NimfxQtUtf16Range range = { 0, 0 };
 
-  if (!context)
-    return FALSE;
-
-  QObject *object = context->m_focus_object.data ();
-
-  if (!object)
-    return FALSE;
-
-  QInputMethodQueryEvent surrounding_query (Qt::ImSurroundingText);
-  QInputMethodQueryEvent position_query    (Qt::ImCursorPosition);
-
-  QCoreApplication::sendEvent (object, &surrounding_query);
-  QCoreApplication::sendEvent (object, &position_query);
-
-  const QVariant surrounding_value = surrounding_query.value (Qt::ImSurroundingText);
-  const QVariant position_value    = position_query.value (Qt::ImCursorPosition);
-
-  if (!surrounding_value.isValid () || !position_value.isValid ())
-    return FALSE;
-
-  bool ok = false;
-  const int pos = position_value.toInt (&ok);
-
-  if (!ok)
-    return FALSE;
-
-  const QString     string = surrounding_value.toString ();
-  NimfxQtUtf16Range range  = { 0, 0 };
-
-  if (!nimfx_qt_surrounding_delete_range (string, pos, offset, n_chars, &range))
+  if (!context || n_chars <= 0 || !context->querySurrounding (text, cursor) ||
+      !nimfx_qt_surrounding_delete_range (text, cursor, offset, n_chars, &range))
     return FALSE;
 
   QInputMethodEvent event;
   event.setCommitString (QString (), range.replace_from, range.replace_length);
-  QCoreApplication::sendEvent (object, &event);
+  QCoreApplication::sendEvent (context->m_focus_object.data (), &event);
 
   return TRUE;
 }
@@ -532,13 +512,10 @@ NimfxInputContext::commit ()
 void
 NimfxInputContext::updatePasswordMode ()
 {
-  QObject *object = m_focus_object.data ();
-
-  if (!m_im || !object)
+  QInputMethodQueryEvent query (Qt::ImHints);
+  if (!m_im || !queryFocusObject (query))
     return;
 
-  QInputMethodQueryEvent query (Qt::ImHints);
-  QCoreApplication::sendEvent (object, &query);
   const Qt::InputMethodHints hints (query.value (Qt::ImHints).toInt ());
   const gboolean password_mode = hints.testFlag (Qt::ImhHiddenText);
 
@@ -573,9 +550,13 @@ NimfxInputContext::update (Qt::InputMethodQueries queries)
   if (queries & Qt::ImEnabled)
 #endif
   {
-    QObject *focus_object = QGuiApplication::focusObject ();
+    QPointer<QObject> focus_object (QGuiApplication::focusObject ());
+    const quint64 generation = m_focus_generation;
+    const bool accepted = acceptsInput (focus_object.data ());
+    if (m_focus_generation != generation)
+      return;
 
-    if (acceptsInput (focus_object))
+    if (accepted && focus_object)
     {
       if (!m_has_focus || m_focus_object.data () != focus_object)
         setFocusObject (focus_object);
@@ -630,7 +611,9 @@ NimfxInputContext::filterEvent (const QEvent *event)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  if (G_UNLIKELY (!m_im || !acceptsInput (m_focus_object.data ())))
+  const quint64 generation = m_focus_generation;
+  if (G_UNLIKELY (!m_im || !acceptsInput (m_focus_object.data ()) ||
+                  !m_focus_object || m_focus_generation != generation))
     return false;
 
 #undef KeyPress
@@ -641,7 +624,6 @@ NimfxInputContext::filterEvent (const QEvent *event)
   const QKeyEvent *key        = static_cast<const QKeyEvent *> (event);
   const bool       release    = event->type () == QEvent::KeyRelease;
   const quint32    code       = key->nativeScanCode ();
-  const quint64    generation = m_focus_generation;
 
   /* Virtual keyboards can omit the scan code. Keep their key values in a
    * separate range so they never match a physical scan code. */
@@ -730,14 +712,16 @@ NimfxInputContext::setFocusObject (QObject *object)
   /* A program can move the focus again when it gets a text in here. Then the inner
    * call has done everything for the new object. */
   const quint64     generation = ++m_focus_generation;
-  QObject          *prev_focus = m_focus_object.data ();
   QPointer<QObject> guarded_object (object);
   const bool        accepted   = acceptsInput (object);
-  QPointer<QObject> next_focus (accepted ? object : nullptr);
+  if (m_focus_generation != generation)
+    return;
+
+  QPointer<QObject> next_focus (accepted ? guarded_object.data () : nullptr);
 
   /* Keep m_focus_object pointing to the previous object during focus_out so
    * flushed preedit/commit/surrounding callbacks deliver to it. */
-  if (m_has_focus && (!accepted || prev_focus != next_focus.data ()))
+  if (m_has_focus && (!next_focus || m_focus_object != next_focus))
   {
     m_has_focus = false;
     m_handled_keys.clear ();
@@ -752,6 +736,8 @@ NimfxInputContext::setFocusObject (QObject *object)
 
     if (next_focus && !acceptsInput (next_focus.data ()))
       next_focus = nullptr;
+    if (m_focus_generation != generation)
+      return;
   }
 
   m_focus_object = next_focus;
@@ -763,10 +749,13 @@ NimfxInputContext::setFocusObject (QObject *object)
     if (m_focus_generation != generation)
       return;
 
-    if (next_focus && !acceptsInput (next_focus.data ()))
+    const bool still_accepted = acceptsInput (next_focus.data ());
+    if (m_focus_generation != generation)
+      return;
+    if (!still_accepted || !next_focus)
     {
-      next_focus = nullptr;
-      m_focus_object = nullptr;
+      setFocusObject (nullptr);
+      return;
     }
   }
 

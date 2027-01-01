@@ -254,6 +254,87 @@ test_surrounding_text (void)
   expect_text (program.field, "가나");
 }
 
+class MoveFocusOnQuery : public QObject
+{
+public:
+  MoveFocusOnQuery (QWidget &from, QWidget &to, Qt::InputMethodQuery query)
+    : target (to), trigger (query)
+  {
+    from.installEventFilter (this);
+  }
+
+protected:
+  bool eventFilter (QObject *object, QEvent *event) override
+  {
+    if (event->type () == QEvent::InputMethodQuery &&
+        static_cast<QInputMethodQueryEvent *> (event)->queries ().testFlag (trigger))
+    {
+      object->removeEventFilter (this);
+      target.setFocus (Qt::PopupFocusReason);
+    }
+    return false;
+  }
+
+private:
+  QWidget &target;
+  Qt::InputMethodQuery trigger;
+};
+
+static void
+test_focus_during_surrounding (void)
+{
+  Program program;
+  QLineEdit next (&program.window);
+  next.show ();
+  next.setText (QString::fromUtf8 ("다"));
+  program.field.setText (QString::fromUtf8 ("가😀나"));
+
+  MoveFocusOnQuery move (program.field, next, Qt::ImSurroundingText);
+  test_server_answer_key = delete_surrounding;
+  g_assert_true (press ('<'));
+  g_assert_true (next.hasFocus ());
+  expect_text (program.field, "가😀나");
+  expect_text (next, "다");
+
+  program.field.setFocus ();
+  MoveFocusOnQuery move_again (program.field, next, Qt::ImSurroundingText);
+  g_assert_false (NimfxInputContext::on_retrieve_surrounding (nullptr, context));
+  g_assert_true (next.hasFocus ());
+}
+
+static void
+test_focus_during_hints (void)
+{
+  Program program;
+  QLineEdit next (&program.window);
+  next.setEchoMode (QLineEdit::Password);
+  next.show ();
+  expect_requests (program.server, "hello A.create A.focus-in");
+
+  MoveFocusOnQuery move (program.field, next, Qt::ImHints);
+  QGuiApplication::inputMethod ()->update (Qt::ImHints);
+  g_assert_true (next.hasFocus ());
+  expect_requests (program.server, "A.focus-out A.password(1) A.focus-in");
+}
+
+#if QT_VERSION >= QT_VERSION_CHECK (6, 2, 0)
+static void
+test_focus_during_readonly (void)
+{
+  Program program;
+  QLineEdit next (&program.window);
+  next.show ();
+
+  MoveFocusOnQuery move (program.field, next, Qt::ImReadOnly);
+  context->update (Qt::ImReadOnly);
+  g_assert_true (next.hasFocus ());
+  g_assert_true (press ('a'));
+  g_assert_true (press (' '));
+  expect_text (next, "a");
+  expect_text (program.field, "");
+}
+#endif
+
 static void
 test_readonly_im_enabled (void)
 {
@@ -516,6 +597,11 @@ main (int argc, char **argv)
   static const TestCase repeat       = { "offscreen", nullptr, test_auto_repeat };
   static const TestCase focus        = { "offscreen", nullptr, test_focus_moves_twice };
   static const TestCase surrounding  = { "offscreen", nullptr, test_surrounding_text };
+  static const TestCase move_surrounding = { "offscreen", nullptr, test_focus_during_surrounding };
+  static const TestCase move_hints       = { "offscreen", nullptr, test_focus_during_hints };
+#if QT_VERSION >= QT_VERSION_CHECK (6, 2, 0)
+  static const TestCase move_readonly = { "offscreen", nullptr, test_focus_during_readonly };
+#endif
   static const TestCase readonly_im  = { "offscreen", nullptr, test_readonly_im_enabled };
   static const TestCase mouse_dedup  = { "offscreen", nullptr, test_mouse_reset_dedup_and_unfocused };
   static const TestCase mouse_toggle = { "offscreen", nullptr, test_mouse_reset_setting_toggle };
@@ -529,6 +615,11 @@ main (int argc, char **argv)
   g_test_add_data_func ("/qt/im/auto-repeat",             &repeat,       run_in_subprocess);
   g_test_add_data_func ("/qt/im/focus-moves-twice",       &focus,        run_in_subprocess);
   g_test_add_data_func ("/qt/im/surrounding-text",        &surrounding,  run_in_subprocess);
+  g_test_add_data_func ("/qt/im/focus-during-surrounding", &move_surrounding, run_in_subprocess);
+  g_test_add_data_func ("/qt/im/focus-during-hints",       &move_hints,       run_in_subprocess);
+#if QT_VERSION >= QT_VERSION_CHECK (6, 2, 0)
+  g_test_add_data_func ("/qt/im/focus-during-readonly",    &move_readonly,    run_in_subprocess);
+#endif
   g_test_add_data_func ("/qt/im/readonly-im-enabled",     &readonly_im,  run_in_subprocess);
   g_test_add_data_func ("/qt/im/mouse-reset-dedup",       &mouse_dedup,  run_in_subprocess);
   g_test_add_data_func ("/qt/im/mouse-reset-toggle",      &mouse_toggle, run_in_subprocess);
