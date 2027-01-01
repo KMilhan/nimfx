@@ -1049,6 +1049,31 @@ test_files (void)
 }
 
 static void
+test_environment_priority (void)
+{
+  const gchar *old = "GTK_IM_MODULE=fcitx\n";
+
+  set_up ("XFCE", "x11");
+  /* Nimfx already selected the user's 50-input.conf. */
+  write_file ("system/etc/environment.d/50-input.conf", old);
+  write_file ("system/usr/lib/environment.d/60-vendor.conf", old);
+  write_file ("system/usr/local/lib/environment.d/60-vendor.conf", "GTK_IM_MODULE=nimfx\n");
+  write_file ("system/usr/local/lib/environment.d/70-seat.conf", old);
+  write_file ("system/run/environment.d/70-seat.conf", "GTK_IM_MODULE=nimfx\n");
+  write_file ("system/run/environment.d/80-site.conf", old);
+  write_file ("system/etc/environment.d/80-site.conf", "");
+  run_doctor (0);
+  assert_problems (0, 0);
+
+  write_file ("system/usr/local/lib/environment.d/90-local.conf", old);
+  write_file ("system/run/environment.d/95-runtime.conf", old);
+  run_doctor (0);
+  assert_problems (2, 0);
+  g_assert_nonnull (strstr (test.text, "/usr/local/lib/environment.d/90-local.conf"));
+  g_assert_nonnull (strstr (test.text, "/run/environment.d/95-runtime.conf"));
+}
+
+static void
 test_autostart_of_others (void)
 {
   static const gchar reminder[] = ENTRY "Exec=notify-send \"Remember to configure fcitx5\"\n";
@@ -1127,6 +1152,59 @@ test_autostart_of_others (void)
   run_doctor (NIMFX_DOCTOR_ALL_CHANGES);
   assert_offer ("Another input method starts when you log in.", 0, NULL, NULL);
   assert_problems (1, 0);
+}
+
+static void
+test_autostart_priority (void)
+{
+  const gchar *entry = ENTRY "Exec=fcitx5\n";
+
+  set_up ("XFCE", "x11");
+  write_program ("fcitx5", ":");
+  write_file ("config/autostart/disabled.desktop", "[Desktop Entry]\nHidden=true\n");
+  write_file ("config/autostart/editor.desktop", ENTRY "Exec=editor\n");
+  write_program ("editor", ":");
+  write_file ("system/etc/xdg/autostart/disabled.desktop", entry);
+  write_file ("system/etc/xdg/autostart/editor.desktop", entry);
+  run_doctor (0);
+  assert_problems (0, 0);
+
+  write_file ("config/autostart/active.desktop", entry);
+  write_file ("system/etc/xdg/autostart/active.desktop", entry);
+  run_doctor (0);
+  g_autofree gchar *expected =
+    g_strconcat ("[problem] Another input method starts when you log in.\n"
+                 "    ", test.root, "/config/autostart/active.desktop", NULL);
+  assert_result (expected);
+
+  run_doctor (NIMFX_DOCTOR_ALL_CHANGES);
+  assert_result ("[fixed] Another input method no longer starts when you log in.\n"
+                 "    To undo this, delete ~/.config/autostart/active.desktop.");
+  assert_file ("home/.config/autostart/active.desktop", "[Desktop Entry]\nHidden=true\n");
+  assert_file ("home/.config/autostart/disabled.desktop", NULL);
+  assert_file ("home/.config/autostart/editor.desktop", NULL);
+  run_doctor (0);
+  assert_problems (0, 0);
+}
+
+static void
+test_autostart_without_directory_listing (void)
+{
+  g_autofree gchar *dir = get_path ("home/.config/autostart");
+  const gchar *custom = ENTRY "Exec=editor\n";
+
+  set_up ("XFCE", "x11");
+  write_program ("editor", ":");
+  write_program ("fcitx5", ":");
+  write_file ("home/.config/autostart/editor.desktop", custom);
+  write_file ("config/autostart/editor.desktop", ENTRY "Exec=fcitx5\n");
+
+  /* Files can be opened by name even when the directory cannot be listed. */
+  g_assert_cmpint (g_chmod (dir, 0300), ==, 0);
+  run_doctor (NIMFX_DOCTOR_ALL_CHANGES);
+  g_assert_cmpint (g_chmod (dir, 0700), ==, 0);
+  assert_file ("home/.config/autostart/editor.desktop", custom);
+  assert_no_result ("Another input method");
 }
 
 static void
@@ -1644,7 +1722,7 @@ main (int argc, char **argv)
 {
   static const gchar *const dirs[][2] = {
     { "HOME", "home" }, { "XDG_CONFIG_HOME", "home/.config" }, { "XDG_RUNTIME_DIR", "runtime" },
-    { "XDG_CONFIG_DIRS", "config" }, { "XDG_DATA_DIRS", "data" }, { "GSETTINGS_SCHEMA_DIR", "schemas" }
+    { "XDG_DATA_DIRS", "data" }, { "GSETTINGS_SCHEMA_DIR", "schemas" }
   };
   gint status;
 
@@ -1679,6 +1757,10 @@ main (int argc, char **argv)
   g_autofree gchar *schemas  = get_path ("schemas");
   g_autofree gchar *programs = get_path ("bin");
 
+  g_autofree gchar *config_dirs =
+    g_strconcat (test.root, "/config", G_SEARCHPATH_SEPARATOR_S, test.root, "/system/etc/xdg", NULL);
+
+  g_setenv ("XDG_CONFIG_DIRS", config_dirs, TRUE);
   compile_schemas (schemas);
   g_setenv ("GSETTINGS_BACKEND", "memory", TRUE);
   test.old_path = g_strdup (g_getenv ("PATH"));
@@ -1703,7 +1785,10 @@ main (int argc, char **argv)
   g_test_add_func ("/doctor/desktop/input_sources", test_input_sources);
   g_test_add_func ("/doctor/desktop/kwin", test_kwin);
   g_test_add_func ("/doctor/others/files", test_files);
+  g_test_add_func ("/doctor/others/environment_priority", test_environment_priority);
   g_test_add_func ("/doctor/others/autostart", test_autostart_of_others);
+  g_test_add_func ("/doctor/others/autostart_priority", test_autostart_priority);
+  g_test_add_func ("/doctor/others/autostart_without_listing", test_autostart_without_directory_listing);
   g_test_add_func ("/doctor/others/commands", test_autostart_commands);
   g_test_add_func ("/doctor/others/full_disk", test_autostart_of_others_fails);
   g_test_add_func ("/doctor/others/autostart_of_other_desktop", test_autostart_of_other_desktop);

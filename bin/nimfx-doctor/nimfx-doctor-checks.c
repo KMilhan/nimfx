@@ -1112,18 +1112,25 @@ compare_names (gconstpointer a,
   return strcmp (*(const gchar *const *) a, *(const gchar *const *) b);
 }
 
+/* In both environment.d and XDG autostart the first file of a given name wins.
+ * Even an empty file or a disabled desktop entry masks later files. */
 static GPtrArray *
-list_dir (const gchar *path)
+list_config_files (const gchar *dir,
+                   const gchar *suffix,
+                   GHashTable  *seen)
 {
-  GPtrArray      *names = g_ptr_array_new_with_free_func (g_free);
-  g_autoptr(GDir) dir   = g_dir_open (path, 0, NULL);
+  GPtrArray      *files  = g_ptr_array_new_with_free_func (g_free);
+  g_autoptr(GDir) stream = g_dir_open (dir, 0, NULL);
   const gchar    *name;
 
-  while (dir != NULL && (name = g_dir_read_name (dir)) != NULL)
-    g_ptr_array_add (names, g_strdup (name));
-  g_ptr_array_sort (names, compare_names);
+  while (stream != NULL && (name = g_dir_read_name (stream)) != NULL)
+  {
+    if (g_str_has_suffix (name, suffix) && (!seen || g_hash_table_add (seen, g_strdup (name))))
+      g_ptr_array_add (files, g_build_filename (dir, name, NULL));
+  }
 
-  return names;
+  g_ptr_array_sort (files, compare_names);
+  return files;
 }
 
 static void
@@ -1166,22 +1173,17 @@ check_file (Session     *session,
     result->file = g_strdup (path);
 }
 
-/* The login reads only the files with this suffix. */
 static void
 check_files_in (Session     *session,
                 const gchar *dir,
                 const gchar *suffix,
+                GHashTable  *seen,
                 gboolean     is_own)
 {
-  g_autoptr(GPtrArray) names = list_dir (dir);
+  g_autoptr(GPtrArray) files = list_config_files (dir, suffix, seen);
 
-  for (guint i = 0; i < names->len; i++)
-  {
-    g_autofree gchar *path = g_build_filename (dir, names->pdata[i], NULL);
-
-    if (g_str_has_suffix (path, suffix))
-      check_file (session, path, selects_other_input_method, is_own);
-  }
+  for (guint i = 0; i < files->len; i++)
+    check_file (session, files->pdata[i], selects_other_input_method, is_own);
 }
 
 static void
@@ -1191,9 +1193,11 @@ check_files (Session *session)
     ".profile", ".bash_profile", ".bash_login", ".bashrc", ".zshenv", ".zprofile", ".zshrc",
     ".xprofile", ".xim", ".xinitrc", ".xsession", ".xsessionrc", ".xinputrc", ".pam_environment"
   };
-  static const gchar *const system_dirs[][2] = {
-    { "/etc/environment.d", ".conf" }, { "/etc/profile.d", ".sh" }, { "/usr/lib/environment.d", ".conf" }
+  static const gchar *const system_dirs[] = {
+    "/etc/environment.d", "/run/environment.d", "/usr/local/lib/environment.d", "/usr/lib/environment.d"
   };
+  g_autoptr(GHashTable) seen = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+  g_autofree gchar *profile_d      = g_strconcat (session->system_root, "/etc/profile.d", NULL);
   g_autofree gchar *environment_d  = g_build_filename (g_get_user_config_dir (), "environment.d", NULL);
   g_autofree gchar *environment    = g_strconcat (session->system_root, "/etc/environment", NULL);
   gboolean          uses_im_config = nimfx_login_uses_im_config (session->system_root);
@@ -1207,40 +1211,42 @@ check_files (Session *session)
       check_file (session, path, is_leftover, TRUE);
   }
 
-  check_files_in (session, environment_d, ".conf", TRUE);
+  check_files_in (session, environment_d, ".conf", seen, TRUE);
   check_file (session, environment, selects_other_input_method, FALSE);
+  check_files_in (session, profile_d, ".sh", NULL, FALSE);
 
   for (guint i = 0; i < G_N_ELEMENTS (system_dirs); i++)
   {
-    g_autofree gchar *path = g_strconcat (session->system_root, system_dirs[i][0], NULL);
+    g_autofree gchar *path = g_strconcat (session->system_root, system_dirs[i], NULL);
 
-    check_files_in (session, path, system_dirs[i][1], FALSE);
+    check_files_in (session, path, ".conf", seen, FALSE);
   }
 }
 
 /* Lists the files that start another input method at login. */
 static void
 find_autostart_of_others (const gchar *dir,
+                          GHashTable  *seen,
                           GPtrArray   *found)
 {
-  g_autoptr(GPtrArray) names = list_dir (dir);
+  g_autoptr(GPtrArray) files = list_config_files (dir, ".desktop", seen);
 
-  for (guint i = 0; i < names->len; i++)
+  for (guint i = 0; i < files->len; i++)
   {
-    const gchar      *name = names->pdata[i];
-    g_autofree gchar *path = g_build_filename (dir, name, NULL);
-    g_autofree gchar *own  = get_own_autostart_path (name);
-
-    if (!g_str_has_suffix (name, ".desktop") ||
-        (strcmp (path, own) != 0 && g_file_test (own, G_FILE_TEST_EXISTS)))
-      continue;
-
+    const gchar               *path    = files->pdata[i];
     g_autoptr(GDesktopAppInfo) entry   = open_autostart_file (path);
     const gchar               *command = entry != NULL ? g_app_info_get_commandline (G_APP_INFO (entry)) : NULL;
 
     /* An entry for D-Bus activation can lack the command. */
-    if (command != NULL && starts_other_input_method (command, 0))
-      g_ptr_array_add (found, g_steal_pointer (&path));
+    if (command == NULL || !starts_other_input_method (command, 0))
+      continue;
+
+    /* A directory can allow lookup by name without allowing a listing. */
+    g_autofree gchar *name = g_path_get_basename (path);
+    g_autofree gchar *own = get_own_autostart_path (name);
+
+    if (g_str_equal (path, own) || !g_file_test (own, G_FILE_TEST_EXISTS | G_FILE_TEST_IS_SYMLINK))
+      g_ptr_array_add (found, g_strdup (path));
   }
 }
 
@@ -1280,17 +1286,18 @@ check_autostart_of_others (Session *session)
 {
   const gchar *const  *dirs   = g_get_system_config_dirs ();
   g_autofree gchar    *own    = get_own_autostart_path (NULL);
+  g_autoptr(GHashTable) seen  = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
   g_autoptr(GPtrArray) files  = g_ptr_array_new_with_free_func (g_free);
   g_autoptr(GString)   left   = g_string_new (NULL);
   g_autoptr(GString)   undo   = g_string_new (NULL);
   const gchar         *title  = _("Another input method starts when you log in.");
 
-  find_autostart_of_others (own, files);
+  find_autostart_of_others (own, seen, files);
   for (guint i = 0; dirs[i] != NULL; i++)
   {
     g_autofree gchar *dir = g_build_filename (dirs[i], "autostart", NULL);
 
-    find_autostart_of_others (dir, files);
+    find_autostart_of_others (dir, seen, files);
   }
 
   for (guint i = 0; i < files->len; i++)
