@@ -286,7 +286,7 @@ AC_ARG_ENABLE([gtk3],
   [enable_gtk3=auto])
 
 AS_IF([test "x$enable_gtk3" != "xno"],
-      [PKG_CHECK_MODULES([IM_NIMFX_GTK3_DEPS], [gtk+-3.0 gdk-x11-3.0],
+      [PKG_CHECK_MODULES([IM_NIMFX_GTK3_DEPS], [gtk+-3.0],
                          [have_gtk3=yes], [have_gtk3=no])
        AS_IF([test "x$enable_gtk3" = "xyes" -a "x$have_gtk3" = "xno"],
              [AC_MSG_ERROR([GTK3 client support requested but not found])])],
@@ -346,7 +346,8 @@ AS_IF([test "x$have_gtk3" = "xyes"], [
   AS_IF([test "x$GTK_QUERY_IMMODULES3" = "xno"],
         [AC_MSG_WARN([gtk-query-immodules-3.0 not found, GTK3 IM module cache will not be updated])])
   AS_IF([test "x$enable_x11" != "xno"], [
-    PKG_CHECK_MODULES([IM_NIMFX_GTK3_X11_DEPS], [x11], [
+    PKG_CHECK_MODULES([IM_NIMFX_GTK3_X11_DEPS], [gdk-x11-3.0 x11], [
+      AC_DEFINE([HAVE_GTK3_X11], [1], [Define if GTK3 X11 backend and libX11 are enabled])
       saved_CPPFLAGS="$CPPFLAGS"
       CPPFLAGS="$CPPFLAGS $IM_NIMFX_GTK3_X11_DEPS_CFLAGS"
       AC_CHECK_HEADER([X11/extensions/XInput2.h],

@@ -13,7 +13,10 @@
 #include "nimfx-test-server.h"
 #include "test-type-module.h"
 
-#if GTK_MAJOR_VERSION < 4 || defined(HAVE_GTK4_X11)
+#if (GTK_MAJOR_VERSION == 3 && defined(HAVE_GTK3_X11)) || \
+    (GTK_MAJOR_VERSION == 4 && defined(HAVE_GTK4_X11))
+#define TEST_X11 1
+
 static void
 pump (guint milliseconds)
 {
@@ -25,13 +28,15 @@ pump (guint milliseconds)
     g_usleep (1000);
   } while (g_get_monotonic_time () < end);
 }
+#endif
 
-/* Window managers leave these windows alone, and place other windows as they like. */
 #if GTK_MAJOR_VERSION >= 4
 static GtkWidget *
 open_window (GtkIMContext *context)
 {
-  GtkWidget           *window     = gtk_window_new ();
+  GtkWidget *window = gtk_window_new ();
+#ifdef TEST_X11
+  /* Keep the window manager from moving the window during the geometry tests. */
   XSetWindowAttributes attributes = { .override_redirect = True };
 
   G_GNUC_BEGIN_IGNORE_DEPRECATIONS
@@ -40,12 +45,14 @@ open_window (GtkIMContext *context)
                            gdk_x11_surface_get_xid (gtk_native_get_surface (GTK_NATIVE (window))),
                            CWOverrideRedirect, &attributes);
   G_GNUC_END_IGNORE_DEPRECATIONS
+#endif
   gtk_window_present (GTK_WINDOW (window));
   gtk_im_context_set_client_widget (context, window);
 
   return window;
 }
 
+#ifdef TEST_X11
 static void
 move_window (GtkWidget *window, gint x, gint y)
 {
@@ -56,6 +63,7 @@ move_window (GtkWidget *window, gint x, gint y)
   /* GTK 4 does not tell the module about it. */
   pump (NIMFX_GTK4_CURSOR_BASE_TTL_US / 1000 + 50);
 }
+#endif
 
 static void
 close_window (GtkWidget *window)
@@ -66,7 +74,12 @@ close_window (GtkWidget *window)
 static GtkWidget *
 open_window (GtkIMContext *context)
 {
+#ifdef TEST_X11
   GtkWidget *window = gtk_window_new (GTK_WINDOW_POPUP);
+#else
+  GtkWidget *window = gtk_window_new (GTK_WINDOW_TOPLEVEL);
+  gtk_window_set_decorated (GTK_WINDOW (window), FALSE);
+#endif
 
   gtk_widget_show (window);
   gtk_im_context_set_client_window (context, gtk_widget_get_window (window));
@@ -74,6 +87,7 @@ open_window (GtkIMContext *context)
   return window;
 }
 
+#ifdef TEST_X11
 static void
 move_window (GtkWidget *window, gint x, gint y)
 {
@@ -88,6 +102,7 @@ move_window (GtkWidget *window, gint x, gint y)
       break;
   }
 }
+#endif
 
 static void
 close_window (GtkWidget *window)
@@ -96,6 +111,7 @@ close_window (GtkWidget *window)
 }
 #endif
 
+#ifdef TEST_X11
 /* The candidates appear next to the cursor, also after the window has moved. The
  * module keeps the place of the window to save a round trip to the X server for each
  * key, so it must notice a move. */
@@ -128,6 +144,7 @@ test_window_moves (gconstpointer im_context_type)
   close_window (window);
   test_server_stop (server);
 }
+#endif
 
 static gboolean
 send_key (GtkIMContext    *context,
@@ -573,6 +590,7 @@ test_drop_context_during_simple_reset_and_focus_out (gconstpointer im_context_ty
   test_server_stop (server);
 }
 
+#ifdef TEST_X11
 static gchar *original_path;
 
 static void
@@ -615,6 +633,7 @@ test_window_moves_hidpi (gconstpointer im_context_type)
   g_setenv ("GDK_SCALE", "1", TRUE);
   g_test_trap_assert_passed ();
 }
+#endif
 
 #if GTK_MAJOR_VERSION >= 4
 static void
@@ -660,7 +679,7 @@ test_gtk4_key_controller_disconnect (gconstpointer im_context_type)
   close_window (window);
   test_server_stop (server);
 }
-#else
+#elif defined(TEST_X11)
 static void
 test_gtk3_xevent_and_xi2_filter (gconstpointer im_context_type)
 {
@@ -893,10 +912,11 @@ test_gtk3_missing_schema (void)
   g_rmdir (empty_dir);
 }
 #endif
+
 int
 main (int argc, char **argv)
 {
-#if GTK_MAJOR_VERSION < 4
+#if GTK_MAJOR_VERSION == 3 && defined(TEST_X11)
   if (argc == 2 && g_str_equal (argv[1], "--missing-schema"))
   {
     g_setenv ("GDK_BACKEND", "x11", TRUE);
@@ -914,7 +934,20 @@ main (int argc, char **argv)
   }
 #endif
 
+#ifdef TEST_X11
   original_path = g_strdup (g_getenv ("PATH"));
+  g_setenv ("GDK_BACKEND", "x11", TRUE);
+#else
+  /* test_server_init replaces XDG_RUNTIME_DIR with a private directory. */
+  const gchar *runtime = g_getenv ("XDG_RUNTIME_DIR");
+  const gchar *display = g_getenv ("WAYLAND_DISPLAY");
+  if (runtime && (!display || !g_path_is_absolute (display)))
+  {
+    g_autofree gchar *socket_path = g_build_filename (runtime, display ? display : "wayland-0", NULL);
+    g_setenv ("WAYLAND_DISPLAY", socket_path, TRUE);
+  }
+  g_setenv ("GDK_BACKEND", "wayland", TRUE);
+#endif
   gchar       *schemas = nimfx_test_use_schemas (SCHEMA_SRCDIR);
   GTypeModule *module;
   GType        type;
@@ -922,7 +955,6 @@ main (int argc, char **argv)
 
   test_server_init ();
   test_hide_installed_modules (test_server_directory);
-  g_setenv ("GDK_BACKEND", "x11", TRUE);
   g_setenv ("GDK_SCALE", "1", FALSE);
   g_setenv ("GSK_RENDERER", "cairo", TRUE);
   g_setenv ("NO_AT_BRIDGE", "1", TRUE);
@@ -944,10 +976,12 @@ main (int argc, char **argv)
     nimfx_gtk_im_context_register_type (module);
     type = NIMFX_GTK_TYPE_IM_CONTEXT;
 #endif
+#ifdef TEST_X11
     g_test_add_data_func ("/gtk/context/window-moves", GSIZE_TO_POINTER (type),
                           test_window_moves);
     g_test_add_data_func ("/gtk/context/window-moves-hidpi", GSIZE_TO_POINTER (type),
                           test_window_moves_hidpi);
+#endif
     g_test_add_data_func ("/gtk/context/program-drops-context", GSIZE_TO_POINTER (type),
                           test_program_drops_context);
     g_test_add_data_func ("/gtk/context/surrounding", GSIZE_TO_POINTER (type),
@@ -977,7 +1011,7 @@ main (int argc, char **argv)
                           test_gtk4_key_release_capture_dedup);
     g_test_add_data_func ("/gtk/context/gtk4-key-controller-disconnect", GSIZE_TO_POINTER (type),
                           test_gtk4_key_controller_disconnect);
-#else
+#elif defined(TEST_X11)
     g_test_add_data_func ("/gtk/context/gtk3-xevent-and-xi2-filter", GSIZE_TO_POINTER (type),
                           test_gtk3_xevent_and_xi2_filter);
     g_test_add_data_func ("/gtk/context/gtk3-release-pairs", GSIZE_TO_POINTER (type),
@@ -995,19 +1029,14 @@ main (int argc, char **argv)
   }
   else
   {
-    g_print ("There is no X server.\n");
+    g_print ("No display for the %s backend.\n", g_getenv ("GDK_BACKEND"));
     status = 77;
   }
 
   test_server_exit ();
   nimfx_test_remove_schemas (schemas);
+#ifdef TEST_X11
   g_free (original_path);
+#endif
   return status;
 }
-#else
-int
-main (void)
-{
-  return 77;
-}
-#endif

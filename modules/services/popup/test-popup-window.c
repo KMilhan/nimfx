@@ -22,6 +22,7 @@
 #include <glib/gstdio.h>
 #include "nimfx-test-ic.h"
 
+#ifdef USE_X11
 /* An engine with a list that the test fills */
 typedef struct
 {
@@ -73,6 +74,7 @@ static void
 test_engine_init (G_GNUC_UNUSED TestEngine *engine)
 {
 }
+#endif
 
 static NimfxPopupWindow *
 popup_new (void)

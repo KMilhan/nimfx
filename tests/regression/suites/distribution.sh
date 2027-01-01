@@ -134,11 +134,14 @@ nox11_stage=$session/stage-nox11
 mkdir "$session/cfg-nox11"
 (
     cd "$session/cfg-nox11"
-    "../$archive/configure" --prefix=/usr --disable-x11 --with-im-config-data --without-imsettings-data
+    "../$archive/configure" --prefix=/usr --disable-x11 --enable-gtk3 \
+        --with-im-config-data --without-imsettings-data
     make -j4 -C data DESTDIR="$nox11_stage" install
     make -j4 -C libnimfx
+    make -j4 -C modules/clients/gtk all test-gtk3-context test-gtk4-context
     make -j4 -C libnimfx-server
     make -j4 -C modules/services
+    make -C modules/services/popup test-popup-window CFLAGS="${CFLAGS:-} -Werror=unused-function"
 ) >> "$results/distribution.log" 2>&1
 if [[ -s $nox11_stage/usr/share/im-config/data/23_nimfx.conf &&
       -s $nox11_stage/usr/share/im-config/data/23_nimfx.rc &&
@@ -153,6 +156,14 @@ if [[ -s $services/indicator/.libs/libnimfx-indicator.so && ! -e $services/xim/.
     pass '--disable-x11 keeps indicator and omits xim'
 else
     fail 'unexpected service modules with --disable-x11'
+fi
+
+gtk=$session/cfg-nox11/modules/clients/gtk/.libs
+nm -D --undefined-only "$gtk/im-nimfx-gtk3.so" "$gtk/libim-nimfx-gtk4.so" > "$results/gtk-imports.log"
+if grep -E '[[:space:]](gdk_x11_|X[A-Z])' "$results/gtk-imports.log"; then
+    fail 'a GTK module still uses X11 with --disable-x11'
+else
+    pass '--disable-x11 builds both GTK modules and their context tests without X11 calls'
 fi
 
 qt=$session/partial-qt

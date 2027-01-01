@@ -28,12 +28,13 @@
 #include "../../nimfx-key-state.h"
 #include "nimfx-gtk-preedit.h"
 #include "nimfx-gtk-terminal.h"
+#ifdef HAVE_GTK3_X11
 #include <X11/XKBlib.h>
 #include <gdk/gdkx.h>
 #ifdef HAVE_XINPUT2
 #include <X11/extensions/XInput2.h>
 #endif
-
+#endif
 
 #define NIMFX_GTK_TYPE_IM_CONTEXT  (nimfx_gtk_im_context_get_type ())
 #define NIMFX_GTK_IM_CONTEXT(obj)  (G_TYPE_CHECK_INSTANCE_CAST ((obj), NIMFX_GTK_TYPE_IM_CONTEXT, NimfxGtkIMContext))
@@ -42,6 +43,7 @@
 typedef struct _NimfxGtkIMContext      NimfxGtkIMContext;
 typedef struct _NimfxGtkIMContextClass NimfxGtkIMContextClass;
 
+#ifdef HAVE_GTK3_X11
 typedef struct
 {
   gint    type;
@@ -50,6 +52,7 @@ typedef struct
 } HookedKeyEvent;
 
 #define MAX_HOOKED_UNHANDLED 8
+#endif
 
 struct _NimfxGtkIMContext
 {
@@ -59,6 +62,10 @@ struct _NimfxGtkIMContext
   GtkIMContext *simple;
   NimfxGtkCompose compose;
   GdkWindow    *client_window;
+  gboolean      has_focus;
+  gboolean      is_destroying;
+  NimfxKeyState keys;
+#ifdef HAVE_GTK3_X11
   GSignalGroup *entry_clicks;
   /* Root coordinates of client_window (0, 0). Reusing them skips an X round
    * trip while the geometry below stays the way GDK already tracks it. */
@@ -82,12 +89,10 @@ struct _NimfxGtkIMContext
   GSettings    *settings;
   gboolean      is_reset_on_gdk_button_press_event;
   gboolean      is_hook_gdk_event_key;
-  gboolean      has_focus;
   gboolean      has_event_filter;
-  gboolean      is_destroying;
-  NimfxKeyState keys;
   HookedKeyEvent hooked_unhandled[MAX_HOOKED_UNHANDLED];
   guint          hooked_unhandled_len;
+#endif
 };
 
 struct _NimfxGtkIMContextClass
@@ -97,6 +102,7 @@ struct _NimfxGtkIMContextClass
 
 G_DEFINE_DYNAMIC_TYPE (NimfxGtkIMContext, nimfx_gtk_im_context, GTK_TYPE_IM_CONTEXT);
 
+#ifdef HAVE_GTK3_X11
 static NimfxEvent *
 translate_raw_xkey (GdkDisplay    *display,
                     NimfxEventType type,
@@ -211,6 +217,7 @@ take_hooked_unhandled (NimfxGtkIMContext *context,
 
   return FALSE;
 }
+#endif
 
 static gboolean
 nimfx_gtk_im_context_is_password (NimfxGtkIMContext *context)
@@ -265,13 +272,18 @@ nimfx_gtk_im_context_filter_keypress (GtkIMContext *context,
     return FALSE;
 
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (context));
-  gboolean had_focus     = a_context->has_focus;
-  gboolean already_tried = take_hooked_unhandled (a_context, event);
+  gboolean had_focus = a_context->has_focus;
+  gboolean already_tried = FALSE;
+  guint32 time = 0;
   NimfxEventType type = NIMFX_EVENT_NOTHING;
+#ifdef HAVE_GTK3_X11
+  already_tried = take_hooked_unhandled (a_context, event);
+  if (event->window && GDK_IS_X11_WINDOW (event->window))
+    time = event->time;
+#endif
 
   if (!already_tried)
   {
-    guint32 time = event->window && GDK_IS_X11_WINDOW (event->window) ? event->time : 0;
     type = nimfx_key_event_type (&a_context->keys, event->hardware_keycode,
                                  event->type == GDK_KEY_PRESS, time);
     if (event->type == GDK_KEY_PRESS)
@@ -318,6 +330,7 @@ nimfx_gtk_im_context_reset (GtkIMContext *context)
   }
 }
 
+#ifdef HAVE_GTK3_X11
 static GdkFilterReturn
 on_gdk_x_event (XEvent           *xevent,
                 G_GNUC_UNUSED GdkEvent         *event,
@@ -330,7 +343,7 @@ on_gdk_x_event (XEvent           *xevent,
 
   if (context->is_destroying || context->has_focus == FALSE ||
       context->client_window == NULL || gdk_window_is_destroyed (context->client_window) ||
-      context->im == NULL)
+      !GDK_IS_X11_WINDOW (context->client_window) || context->im == NULL)
     return GDK_FILTER_CONTINUE;
 
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (context));
@@ -568,6 +581,7 @@ update_entry_clicks (NimfxGtkIMContext *context)
   }
   g_signal_group_set_target (context->entry_clicks, widget);
 }
+#endif
 
 static void
 nimfx_gtk_im_context_set_client_window (GtkIMContext *context,
@@ -580,10 +594,14 @@ nimfx_gtk_im_context_set_client_window (GtkIMContext *context,
   if (g_set_object (&a_context->client_window, window))
   {
     nimfx_key_state_clear (&a_context->keys);
+#ifdef HAVE_GTK3_X11
     a_context->hooked_unhandled_len = 0;
     update_entry_clicks (a_context);
+#endif
   }
+#ifdef HAVE_GTK3_X11
   nimfx_gtk_im_context_clear_cursor_origin (a_context);
+#endif
 }
 
 static void
@@ -647,7 +665,9 @@ nimfx_gtk_im_context_focus_out (GtkIMContext *context)
   g_autoptr(GObject) retained = g_object_ref (G_OBJECT (context));
   a_context->has_focus = FALSE;
   nimfx_key_state_clear (&a_context->keys);
+#ifdef HAVE_GTK3_X11
   a_context->hooked_unhandled_len = 0;
+#endif
   if (a_context->im)
     nimfx_im_focus_out (a_context->im);
   if (!a_context->has_focus && !a_context->is_destroying && a_context->simple)
@@ -659,6 +679,7 @@ nimfx_gtk_im_context_focus_out (GtkIMContext *context)
   }
 }
 
+#ifdef HAVE_GTK3_X11
 static void
 nimfx_gtk_im_context_set_cursor_location (GtkIMContext *context,
                                           GdkRectangle *area)
@@ -699,6 +720,7 @@ nimfx_gtk_im_context_set_cursor_location (GtkIMContext *context,
 
   nimfx_im_set_cursor_location (nimfx_context->im, &root_area);
 }
+#endif
 
 static void
 nimfx_gtk_im_context_set_use_preedit (GtkIMContext *context,
@@ -888,6 +910,7 @@ on_beep (G_GNUC_UNUSED NimfxIM           *im,
     gdk_display_beep (display);
 }
 
+#ifdef HAVE_GTK3_X11
 static void
 nimfx_gtk_im_context_update_event_filter (NimfxGtkIMContext *context)
 {
@@ -939,6 +962,7 @@ on_changed_hook_gdk_event_key (G_GNUC_UNUSED GSettings        *settings,
 
   nimfx_gtk_im_context_update_event_filter (context);
 }
+#endif
 
 static void
 nimfx_gtk_im_context_init (NimfxGtkIMContext *context)
@@ -981,6 +1005,7 @@ nimfx_gtk_im_context_init (NimfxGtkIMContext *context)
   g_signal_connect (context, "notify::input-purpose",
                     G_CALLBACK (on_notify_input_purpose), NULL);
 
+#ifdef HAVE_GTK3_X11
   context->is_reset_on_gdk_button_press_event = TRUE;
   context->is_hook_gdk_event_key = FALSE;
 
@@ -1007,6 +1032,7 @@ nimfx_gtk_im_context_init (NimfxGtkIMContext *context)
   }
 
   nimfx_gtk_im_context_update_event_filter (context);
+#endif
 }
 
 static void
@@ -1016,24 +1042,22 @@ nimfx_gtk_im_context_dispose (GObject *object)
 
   NimfxGtkIMContext *context = NIMFX_GTK_IM_CONTEXT (object);
 
-  /* STEP 1: Mark as destroying */
   context->is_destroying = TRUE;
   context->compose = NIMFX_GTK_COMPOSE_IDLE;
   context->has_focus = FALSE;
   nimfx_key_state_clear (&context->keys);
-  context->hooked_unhandled_len = 0;
 
-  /* STEP 2: Disconnect all signals */
   if (context->im)
     g_signal_handlers_disconnect_by_data (context->im, context);
 
   if (context->simple)
     g_signal_handlers_disconnect_by_data (context->simple, context);
 
+#ifdef HAVE_GTK3_X11
+  context->hooked_unhandled_len = 0;
   if (context->settings)
     g_signal_handlers_disconnect_by_data (context->settings, context);
 
-  /* STEP 3: Remove event filter */
   g_clear_object (&context->entry_clicks);
   if (context->has_event_filter)
   {
@@ -1041,15 +1065,13 @@ nimfx_gtk_im_context_dispose (GObject *object)
     context->has_event_filter = FALSE;
   }
 
-  /* STEP 5: Clean up resources */
+  g_clear_object (&context->settings);
+  g_clear_object (&context->cursor_window);
+#endif
   g_clear_object (&context->im);
   g_clear_object (&context->simple);
-  g_clear_object (&context->settings);
-
-  g_clear_object (&context->cursor_window);
   g_clear_object (&context->client_window);
 
-  /* STEP 6: Chain up to parent */
   G_OBJECT_CLASS (nimfx_gtk_im_context_parent_class)->dispose (object);
 }
 
@@ -1067,7 +1089,9 @@ nimfx_gtk_im_context_class_init (NimfxGtkIMContextClass *class)
   im_context_class->focus_in            = nimfx_gtk_im_context_focus_in;
   im_context_class->focus_out           = nimfx_gtk_im_context_focus_out;
   im_context_class->reset               = nimfx_gtk_im_context_reset;
+#ifdef HAVE_GTK3_X11
   im_context_class->set_cursor_location = nimfx_gtk_im_context_set_cursor_location;
+#endif
   im_context_class->set_use_preedit     = nimfx_gtk_im_context_set_use_preedit;
   im_context_class->set_surrounding     = nimfx_gtk_im_context_set_surrounding;
 
