@@ -491,6 +491,28 @@ test_qt6_im_readonly_when_im_enabled_true (void)
 }
 
 static void
+test_focus_during_cursor_query (void)
+{
+  Program program;
+  QLineEdit next (&program.window);
+  next.setText (QStringLiteral ("several letters"));
+  next.show ();
+  QCoreApplication::processEvents ();
+
+  MoveFocusOnQuery move (program.field, next, Qt::ImCursorRectangle);
+  context->update (Qt::ImCursorRectangle);
+  g_assert_true (next.hasFocus ());
+
+  /* The reply to the key follows all the cursor messages on the same connection. */
+  g_assert_false (press ('.'));
+  const QRect rect = next.inputMethodQuery (Qt::ImCursorRectangle).toRect ();
+  const QPoint point = next.mapToGlobal (rect.topLeft ());
+  const int expected = QHighDpi::toNativePixels (point, program.window.windowHandle ()).x ();
+  const NimfxRectangle got = test_server_get_last_cursor (program.server);
+  g_assert_cmpint (got.x, ==, expected);
+}
+
+static void
 test_cursor_location_hidpi (void)
 {
   Program program;
@@ -609,6 +631,7 @@ main (int argc, char **argv)
   static const TestCase qt6_ro       = { "offscreen", nullptr, test_qt6_im_readonly_when_im_enabled_true };
   static const TestCase unknown      = { "offscreen", nullptr, test_unknown_cursor_location };
   static const TestCase cursor       = { "xcb",       nullptr, test_cursor_location };
+  static const TestCase move_cursor  = { "xcb",       nullptr, test_focus_during_cursor_query };
   static const TestCase cursor_hidpi = { "xcb",       "2",     test_cursor_location_hidpi };
 
   g_test_add_data_func ("/qt/im/typing",                  &typing,       run_in_subprocess);
@@ -627,6 +650,7 @@ main (int argc, char **argv)
   g_test_add_data_func ("/qt/im/qt6-im-readonly",         &qt6_ro,       run_in_subprocess);
   g_test_add_data_func ("/qt/im/unknown-cursor-location", &unknown,      run_in_subprocess);
   g_test_add_data_func ("/qt/im/cursor-location",         &cursor,       run_in_subprocess);
+  g_test_add_data_func ("/qt/im/focus-during-cursor-query", &move_cursor, run_in_subprocess);
   g_test_add_data_func ("/qt/im/cursor-location-hidpi",   &cursor_hidpi, run_in_subprocess);
 
   const gint status = g_test_run ();

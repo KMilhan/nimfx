@@ -575,7 +575,7 @@ NimfxInputContext::update (Qt::InputMethodQueries queries)
       QGuiApplication::platformName () != QLatin1String ("xcb"))
     return;
 
-  QWindow *window = QGuiApplication::focusWindow ();
+  QPointer<QWindow> window (QGuiApplication::focusWindow ());
 
   if (!window)
     return;
@@ -585,11 +585,16 @@ NimfxInputContext::update (Qt::InputMethodQueries queries)
   if (!input_method)
     return;
 
+  /* The editor can move focus while Qt asks for the cursor rectangle. */
+  const quint64 generation = m_focus_generation;
+  const QRect rect = input_method->cursorRectangle ().toRect ();
+  if (m_focus_generation != generation || !window || window != QGuiApplication::focusWindow ())
+    return;
+
   /* Convert Qt logical coordinates to X11 device pixels so Qt5, Qt6, GTK3,
    * GTK4, and XIM report one coordinate space to the popup window. */
-  const QRect  rect        = input_method->cursorRectangle ().toRect ();
   const QPoint point       = window->mapToGlobal (rect.topLeft ());
-  const QRect  native_rect = QHighDpi::toNativePixels (QRect (point, rect.size ()), window);
+  const QRect  native_rect = QHighDpi::toNativePixels (QRect (point, rect.size ()), window.data ());
 
   NimfxRectangle cursor_area;
   cursor_area.x      = native_rect.x ();
