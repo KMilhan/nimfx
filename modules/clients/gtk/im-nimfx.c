@@ -391,12 +391,13 @@ on_gdk_x_event (XEvent           *xevent,
             nimfx_gtk_im_context_update_password_mode (context);
           if (context->is_destroying || !context->has_focus || !context->im)
             return GDK_FILTER_CONTINUE;
-          NimfxEvent *nimfx_event = translate_raw_xkey (
-            display,
-            evtype == XI_KeyPress ? NIMFX_EVENT_KEY_PRESS : NIMFX_EVENT_KEY_RELEASE,
-            (guint) xi->mods.effective,
-            (guint) xi->detail,
-            xi->group.effective);
+          NimfxEventType type = NIMFX_EVENT_KEY_RELEASE;
+          if (evtype == XI_KeyPress)
+            type = (xi->flags & XIKeyRepeat) ? NIMFX_EVENT_KEY_REPEAT : NIMFX_EVENT_KEY_PRESS;
+          NimfxEvent *nimfx_event = translate_raw_xkey (display, type,
+                                                        (guint) xi->mods.effective,
+                                                        (guint) xi->detail,
+                                                        xi->group.effective);
           retval = nimfx_im_filter_event (context->im, nimfx_event);
           nimfx_event_free (nimfx_event);
           if (!retval && !context->is_destroying)
@@ -698,8 +699,10 @@ nimfx_gtk_im_context_set_surrounding (GtkIMContext *context,
                                         &safe_len, &cursor_chars))
     return;
 
-  nimfx_im_set_surrounding (a_context->im,
-                            text, safe_len, cursor_chars);
+  /* GtkIMContext keeps the reply to gtk_im_context_get_surrounding() in bytes. */
+  GtkIMContextClass *parent = GTK_IM_CONTEXT_CLASS (nimfx_gtk_im_context_parent_class);
+  parent->set_surrounding (context, text, safe_len, cursor_index);
+  nimfx_im_set_surrounding (a_context->im, text, safe_len, cursor_chars);
 }
 
 GtkIMContext *

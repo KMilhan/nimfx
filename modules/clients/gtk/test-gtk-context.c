@@ -187,6 +187,50 @@ record_commit (G_GNUC_UNUSED GtkIMContext *context, const gchar *text, GString *
   g_string_append (commits, text);
 }
 
+static gboolean
+provide_surrounding (GtkIMContext *context, G_GNUC_UNUSED gpointer data)
+{
+#if GTK_MAJOR_VERSION >= 4
+  gtk_im_context_set_surrounding_with_selection (context, "가😀나", -1, 7, 3);
+#else
+  gtk_im_context_set_surrounding (context, "가😀나", -1, 7);
+#endif
+  return TRUE;
+}
+
+static void
+test_surrounding (gconstpointer im_context_type)
+{
+  TestServer   *server  = test_server_start (TEST_SERVER_NORMAL);
+  GtkIMContext *context = g_object_new (GPOINTER_TO_SIZE (im_context_type), NULL);
+  GtkWidget    *window  = open_window (context);
+  g_autoptr(GString) commits = g_string_new (NULL);
+  g_autofree gchar *text = NULL;
+  gint cursor = 0;
+
+  g_signal_connect (context, "retrieve-surrounding", G_CALLBACK (provide_surrounding), NULL);
+  g_signal_connect (context, "commit", G_CALLBACK (record_commit), commits);
+  gtk_im_context_focus_in (context);
+
+  /* GTK uses byte offsets. The server counts characters. */
+#if GTK_MAJOR_VERSION >= 4
+  gint anchor = 0;
+  g_assert_true (gtk_im_context_get_surrounding_with_selection (context, &text,
+                                                               &cursor, &anchor));
+  g_assert_cmpint (anchor, ==, 3);
+#else
+  g_assert_true (gtk_im_context_get_surrounding (context, &text, &cursor));
+#endif
+  g_assert_cmpstr (text, ==, "가😀나");
+  g_assert_cmpint (cursor, ==, 7);
+  g_assert_true (send_key (context, window, GDK_KEY_question, 0, TRUE));
+  g_assert_cmpstr (commits->str, ==, "3,2");
+
+  g_object_unref (context);
+  close_window (window);
+  test_server_stop (server);
+}
+
 static void
 test_unicode (gconstpointer im_context_type)
 {
@@ -625,6 +669,11 @@ test_gtk3_xevent_and_xi2_filter (gconstpointer im_context_type)
     g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_REMOVE);
     test_server_assert_requests (server, "A.key(b)", TRUE);
 
+    xi.flags = XIKeyRepeat;
+    g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_REMOVE);
+    test_server_assert_requests (server, "A.repeat(b)", TRUE);
+
+    xi.flags = 0;
     xi.evtype = XI_ButtonPress;
     xev.xcookie.evtype = XI_ButtonPress;
     g_assert_cmpint (on_gdk_x_event (&xev, NULL, ctx), ==, GDK_FILTER_CONTINUE);
@@ -756,6 +805,8 @@ main (int argc, char **argv)
                           test_window_moves_hidpi);
     g_test_add_data_func ("/gtk/context/program-drops-context", GSIZE_TO_POINTER (type),
                           test_program_drops_context);
+    g_test_add_data_func ("/gtk/context/surrounding", GSIZE_TO_POINTER (type),
+                          test_surrounding);
     g_test_add_data_func ("/gtk/context/unicode", GSIZE_TO_POINTER (type),
                           test_unicode);
     g_test_add_data_func ("/gtk/context/dispose-during-compose", GSIZE_TO_POINTER (type),
