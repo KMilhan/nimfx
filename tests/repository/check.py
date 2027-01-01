@@ -286,14 +286,19 @@ for name in files:
             if macro not in defined_have:
                 make_problems.append(f"{name}: {macro} is not defined in configure.ac or Makefile.am")
 
-# Cross-check Qt private headers against both Qt5 and Qt6 configure.ac checks.
+# Both modules must compile the same private headers during configuration.
+qt_check = configure_ac.partition("AC_DEFUN([NIMFX_CHECK_QT_HEADERS], [")[2].partition("\n])")[0]
+for version in (5, 6):
+    if f"NIMFX_CHECK_QT_HEADERS([{version}])" not in configure_ac:
+        make_problems.append(f"configure.ac: missing Qt{version} header check")
 qt_private_headers = set()
 for name in files:
     if name.startswith("modules/clients/qt/") and pathlib.PurePosixPath(name).suffix in {".cpp", ".h"}:
-        qt_private_headers |= set(re.findall(r"#include\s+<(Qt(?:Core|Gui)/private/[^>]+)>", read(name)))
+        qt_private_headers.update(re.findall(r"#include\s+<(Qt(?:Core|Gui)/(?:private|qpa)/[^>]+)>",
+                                             read(name)))
 for hdr in sorted(qt_private_headers):
-    if configure_ac.count(hdr) < 2:
-        make_problems.append(f"configure.ac: {hdr} must be checked for both Qt5 and Qt6")
+    if f"#include <{hdr}>" not in qt_check:
+        make_problems.append(f"configure.ac: add {hdr} to NIMFX_CHECK_QT_HEADERS")
 check("Makefile.am and configure.ac follow repository conventions", sorted(set(make_problems)))
 
 # docs/Makefile.am IGNORE_HFILES exact match with non-public headers.

@@ -136,8 +136,32 @@ AS_IF([test "x$enable_nimfx_mozc" != "xno"],
 AM_CONDITIONAL([ENABLE_NIMFX_MOZC], [test "x$enable_nimfx_mozc" != "xno"])
 
 dnl ***************************************************************************
-dnl im-nimfx-qt5
+dnl Qt input modules
 dnl ***************************************************************************
+
+dnl Both versions compile the same source against versioned private headers.
+dnl A QtGui header can also require private headers from QtCore.
+AC_DEFUN([NIMFX_CHECK_QT_HEADERS], [
+  QT$1_CORE_PRIVATE_INCLUDE_PATH=$QT$1_INCLUDE_DIR/QtCore/$QT$1_VERSION
+  QT$1_GUI_PRIVATE_INCLUDE_PATH=$QT$1_INCLUDE_DIR/QtGui/$QT$1_VERSION
+  AC_SUBST([QT$1_CORE_PRIVATE_INCLUDE_PATH])
+  AC_SUBST([QT$1_GUI_PRIVATE_INCLUDE_PATH])
+
+  AC_LANG_PUSH([C++])
+  AC_MSG_CHECKING([whether the Qt $1 input context headers are usable])
+  saved_CXXFLAGS=$CXXFLAGS
+  CXXFLAGS="$CXXFLAGS -std=c++17 -fPIC -DQT_NO_KEYWORDS $IM_NIMFX_QT$1_DEPS_CFLAGS"
+  CXXFLAGS="$CXXFLAGS -I$QT$1_CORE_PRIVATE_INCLUDE_PATH -I$QT$1_GUI_PRIVATE_INCLUDE_PATH"
+  AC_COMPILE_IFELSE([AC_LANG_SOURCE([[
+    #include <QtGui/private/qhighdpiscaling_p.h>
+    #include <QtGui/qpa/qplatforminputcontext.h>
+    #include <QtGui/qpa/qplatforminputcontextplugin_p.h>
+    #include <QtWidgets/QApplication>
+  ]])], [has_qt$1=yes], [has_qt$1=no])
+  CXXFLAGS=$saved_CXXFLAGS
+  AC_MSG_RESULT([$has_qt$1])
+  AC_LANG_POP([C++])
+])
 
 AC_ARG_ENABLE([qt5],
   [AS_HELP_STRING([--disable-qt5], [Disable Qt5 support (default: auto)])],
@@ -149,30 +173,23 @@ AS_IF([test "x$enable_qt5" != "xno"], [
   PKG_CHECK_MODULES([IM_NIMFX_QT5_DEPS], [Qt5Core Qt5Gui Qt5Widgets], [
     QT5_VERSION=`$PKG_CONFIG --modversion Qt5Core`
     QT5_INCLUDE_DIR=`$PKG_CONFIG --variable=includedir Qt5Core`
-    QT5_CORE_PRIVATE_INCLUDE_PATH=$QT5_INCLUDE_DIR/QtCore/$QT5_VERSION
-    QT5_GUI_PRIVATE_INCLUDE_PATH=$QT5_INCLUDE_DIR/QtGui/$QT5_VERSION
-    AC_CHECK_FILE([$QT5_GUI_PRIVATE_INCLUDE_PATH/QtGui/qpa/qplatforminputcontextplugin_p.h], [
-      AC_CHECK_FILE([$QT5_GUI_PRIVATE_INCLUDE_PATH/QtGui/private/qhighdpiscaling_p.h],
-                    [has_qt5=yes])
-    ])
+    NIMFX_CHECK_QT_HEADERS([5])
   ], [:])
-  AS_IF([test "x$enable_qt5" = "xyes" -a "x$has_qt5" = "xno"],
-        [AC_MSG_ERROR([Qt5 support requested, but the Qt 5 base development files or their private headers are not found])])
 ])
 
-AM_CONDITIONAL([HAVE_QT5], [test "x$has_qt5" = "xyes"])
 AS_IF([test "x$has_qt5" = "xyes"], [
   AC_PATH_PROGS([QT5_MOC], [moc-qt5 moc], [no],
                 [`$PKG_CONFIG --variable=host_bins Qt5Core`])
-  AS_IF([test "x$QT5_MOC" = "xno"], [AC_MSG_ERROR([moc for Qt 5 not found])])
+  AS_IF([test "x$QT5_MOC" = "xno"], [has_qt5=no])
 
   dnl Distributions call the directory qt5 or qt, for headers and for plugins.
   QT5_IM_MODULE_DIR=`$PKG_CONFIG --variable=libdir Qt5Core`/`basename "$QT5_INCLUDE_DIR"`/plugins/platforminputcontexts
 
-  AC_SUBST([QT5_CORE_PRIVATE_INCLUDE_PATH])
-  AC_SUBST([QT5_GUI_PRIVATE_INCLUDE_PATH])
   AC_SUBST([QT5_IM_MODULE_DIR])
 ])
+AS_IF([test "x$enable_qt5" = "xyes" -a "x$has_qt5" = "xno"],
+      [AC_MSG_ERROR([Qt5 support requested, but the Qt5 development files, private headers or moc are missing])])
+AM_CONDITIONAL([HAVE_QT5], [test "x$has_qt5" = "xyes"])
 
 dnl ***************************************************************************
 dnl im-nimfx-qt6
@@ -191,6 +208,7 @@ AS_IF([test "x$enable_qt6" != "xno"], [
     QT6_INCLUDE_DIR=`$PKG_CONFIG --variable=includedir Qt6Core`
     QT6_LIB_DIR=`$PKG_CONFIG --variable=libdir Qt6Core`
     QT6_HOST_BINS=`$PKG_CONFIG --variable=host_bins Qt6Core`
+    QT6_LIBEXECDIR=`$PKG_CONFIG --variable=libexecdir Qt6Core`
   ], [
     dnl Qt 6.2 on Ubuntu 22.04 has no pkg-config files, so ask qmake instead.
     AC_PATH_PROGS([QMAKE6], [qmake6 qmake-qt6], [no], [$PATH:/usr/lib/qt6/bin])
@@ -206,33 +224,18 @@ AS_IF([test "x$enable_qt6" != "xno"], [
       ])
     ])
   ])
-  AS_IF([test "x$enable_qt6" = "xyes" -a "x$has_qt6" = "xno"],
-        [AC_MSG_ERROR([Qt6 support requested but not found])])
 ])
 
-AM_CONDITIONAL([HAVE_QT6], [test "x$has_qt6" = "xyes"])
 AS_IF([test "x$has_qt6" = "xyes"], [
-  QT6_CORE_PRIVATE_INCLUDE_PATH=$QT6_INCLUDE_DIR/QtCore/$QT6_VERSION
-  QT6_GUI_PRIVATE_INCLUDE_PATH=$QT6_INCLUDE_DIR/QtGui/$QT6_VERSION
+  NIMFX_CHECK_QT_HEADERS([6])
+])
 
-  AC_CHECK_FILES(
-     [$QT6_GUI_PRIVATE_INCLUDE_PATH/QtGui/qpa/qplatforminputcontext.h
-      $QT6_GUI_PRIVATE_INCLUDE_PATH/QtGui/qpa/qplatforminputcontextplugin_p.h
-      $QT6_GUI_PRIVATE_INCLUDE_PATH/QtGui/private/qhighdpiscaling_p.h], [],
-      [AC_MSG_ERROR([Qt 6 base private development files are not found.])])
-
-  AC_SUBST([QT6_CORE_PRIVATE_INCLUDE_PATH])
-  AC_SUBST([QT6_GUI_PRIVATE_INCLUDE_PATH])
-
-  AC_PATH_PROGS([QT6_MOC], [moc-qt6 moc], [no],
-                [$QT6_HOST_BINS:/usr/lib/qt6/libexec:/usr/libexec/qt6])
-  AS_IF([test "x$QT6_MOC" = "xno"], [
-    AC_MSG_CHECKING([for moc-qt6 using find])
-    QT6_MOC=`find /usr/ -name moc -type f 2>/dev/null | grep qt6 | head -n1`
-    AS_IF([test "x$QT6_MOC" = "x"],
-          [AC_MSG_ERROR([moc for qt6 not found])],
-          [AC_MSG_RESULT([$QT6_MOC])])
-  ])
+AS_IF([test "x$has_qt6" = "xyes"], [
+  qt6_moc_path=$QT6_LIB_DIR/qt6/libexec:/usr/lib/qt6/libexec:/usr/libexec/qt6:/usr/lib/qt6
+  AS_IF([test -n "$QT6_LIBEXECDIR"], [qt6_moc_path=$QT6_LIBEXECDIR:$qt6_moc_path])
+  AS_IF([test -n "$QT6_HOST_BINS"], [qt6_moc_path=$QT6_HOST_BINS:$qt6_moc_path])
+  AC_PATH_PROGS([QT6_MOC], [moc-qt6 moc], [no], [$qt6_moc_path])
+  AS_IF([test "x$QT6_MOC" = "xno"], [has_qt6=no])
 
   case $QT6_INCLUDE_DIR in
     */qt6)
@@ -242,12 +245,17 @@ AS_IF([test "x$has_qt6" = "xyes"], [
       QT6_IM_MODULE_DIR=$QT6_LIB_DIR/qt/plugins/platforminputcontexts
       ;;
     *)
-      AC_MSG_ERROR([Can not determine Qt6 plugins/platforminputcontexts directory])
+      AS_IF([test "x$enable_qt6" = "xyes"],
+            [AC_MSG_ERROR([Cannot determine the Qt6 input module directory])])
+      has_qt6=no
       ;;
   esac
 
   AC_SUBST([QT6_IM_MODULE_DIR])
 ])
+AS_IF([test "x$enable_qt6" = "xyes" -a "x$has_qt6" = "xno"],
+      [AC_MSG_ERROR([Qt6 support requested, but the Qt6 development files, private headers or moc are missing])])
+AM_CONDITIONAL([HAVE_QT6], [test "x$has_qt6" = "xyes"])
 
 dnl ***************************************************************************
 dnl im-nimfx-ibus / im-nimfx-gtk3 / im-nimfx-gtk4

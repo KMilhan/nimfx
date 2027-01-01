@@ -120,3 +120,54 @@ if [[ -s $services/indicator/.libs/libnimfx-indicator.so && ! -e $services/xim/.
 else
     fail 'unexpected service modules with --disable-x11'
 fi
+
+qt=$session/partial-qt
+mkdir -p "$qt/no-moc"
+# Simulate a missing moc even on a build host with both toolkits installed.
+(
+    cd "$qt/no-moc"
+    ac_cv_path_QT5_MOC=no ac_cv_path_QT6_MOC=no "$session/$archive/configure" --prefix=/usr
+    make -C modules/clients/qt DESTDIR="$qt/stage" install
+) > "$results/qt-no-moc.log" 2>&1
+pass 'a missing moc leaves the optional Qt modules out of the build'
+
+# The public development packages can be installed without all the QPA headers.
+mkdir -p "$qt/bin" "$qt/auto"
+ln -s "$(type -P true)" "$qt/bin/moc"
+for version in 5 6; do
+    include=$qt/include/qt$version
+    gui=$include/QtGui/$version.0.0/QtGui
+    mkdir -p "$gui/private" "$gui/qpa"
+    touch "$gui/private/qhighdpiscaling_p.h" "$gui/qpa/qplatforminputcontextplugin_p.h"
+    for module in Core Gui Widgets; do
+        cat > "$qt/Qt$version$module.pc" <<EOF
+includedir=$include
+libdir=$qt/lib
+host_bins=$qt/bin
+Name: Qt$version$module
+Description: Qt with incomplete private headers
+Version: $version.0.0
+Cflags: -I$include
+EOF
+    done
+done
+export PKG_CONFIG_PATH="$qt${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+(
+    cd "$qt/auto"
+    "$session/$archive/configure" --prefix=/usr
+    make -C modules/clients/qt DESTDIR="$qt/stage" install
+) > "$results/qt-auto.log" 2>&1
+pass 'missing private headers leave both optional Qt modules out of the build'
+
+for version in 5 6; do
+    mkdir "$qt/required-$version"
+    log=$results/qt-required-$version.log
+    if (cd "$qt/required-$version" &&
+        "$session/$archive/configure" "--enable-qt$version") > "$log" 2>&1; then
+        fail "--enable-qt$version accepted missing private headers"
+    elif grep -q "Qt$version support requested" "$log"; then
+        pass "--enable-qt$version reports missing private headers"
+    else
+        fail "unexpected configure failure with --enable-qt$version"
+    fi
+done
