@@ -80,14 +80,7 @@ test_connect_peercred_fail_closed (void)
 #ifndef SO_PEERCRED
   return;
 #else
-  struct sockaddr_un address  = { AF_UNIX, "" };
-  gint               listener = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-
-  g_assert_cmpint (listener, >=, 0);
-  g_strlcpy (address.sun_path, test_server_path, sizeof address.sun_path);
-  g_assert_cmpint (bind (listener, (struct sockaddr *) &address, sizeof address), ==, 0);
-  g_assert_cmpint (listen (listener, 4), ==, 0);
-  g_assert_cmpint (g_chmod (test_server_path, 0600), ==, 0);
+  gint listener = test_server_listen ();
 
   const MockPeercredMode reject_modes[] = {
     MOCK_PEERCRED_FAIL,

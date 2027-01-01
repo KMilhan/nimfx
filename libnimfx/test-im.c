@@ -917,17 +917,13 @@ test_reset_during_commit_threads_and_nesting (void)
 static void
 test_crash_during_greeting_does_not_refuse_stale_socket (void)
 {
-  struct sockaddr_un address  = { AF_UNIX, "" };
-  gint               listener = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  gint          listener = test_server_listen ();
+  struct pollfd pending  = { listener, POLLIN, 0 };
+  Program      *program  = program_new ();
 
-  g_assert_cmpint (listener, >=, 0);
-  g_strlcpy (address.sun_path, test_server_path, sizeof address.sun_path);
-  g_assert_cmpint (bind (listener, (struct sockaddr *) &address, sizeof address), ==, 0);
-  g_assert_cmpint (listen (listener, 1), ==, 0);
-  g_assert_cmpint (g_chmod (test_server_path, 0600), ==, 0);
-
-  Program *program = program_new ();
   nimfx_im_focus_in (program->im);
+  g_assert_cmpint (poll (&pending, 1, 5000), ==, 1);
+  g_assert_true ((pending.revents & POLLIN) != 0);
   gint accepted = accept (listener, NULL, NULL);
   g_assert_cmpint (accepted, >=, 0);
   close (accepted);

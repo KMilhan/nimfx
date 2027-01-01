@@ -373,24 +373,32 @@ test_server_exit (void)
   g_clear_pointer (&test_server_directory, g_free);
 }
 
-static inline TestServer *
-test_server_start (TestServerBehavior behavior)
+static inline gint
+test_server_listen (void)
 {
-  TestServer        *server   = g_new0 (TestServer, 1);
   struct sockaddr_un address  = { AF_UNIX, "" };
   gint               listener = socket (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 
-  g_strlcpy (address.sun_path, test_server_path, sizeof address.sun_path);
+  if (g_strlcpy (address.sun_path, test_server_path, sizeof address.sun_path) >= sizeof address.sun_path)
+    g_error ("The test socket path is too long: %s", test_server_path);
   if (listener < 0 || bind (listener, (struct sockaddr *) &address, sizeof address) != 0 ||
       listen (listener, 5) != 0)
     g_error ("There is no socket for the test: %s", g_strerror (errno));
   /* Like the real server. The client also notices the server by this change. */
   g_assert_cmpint (g_chmod (test_server_path, 0600), ==, 0);
 
+  return listener;
+}
+
+static inline TestServer *
+test_server_start (TestServerBehavior behavior)
+{
+  TestServer *server = g_new0 (TestServer, 1);
+
   g_mutex_init (&server->mutex);
   server->log      = g_string_new (NULL);
   server->behavior = behavior;
-  server->listener = listener;
+  server->listener = test_server_listen ();
   server->thread   = g_thread_new ("server", test_server_run, server);
 
   return server;
