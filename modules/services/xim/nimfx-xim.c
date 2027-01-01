@@ -23,6 +23,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <X11/XKBlib.h>
+#include <X11/Xproto.h>
 #include "IMdkit/i18nMethod.h"
 #include "IMdkit/i18nX.h"
 #include "IMdkit/XimFunc.h"
@@ -39,6 +40,69 @@ get_ic (NimfxXim *xim,
   return xic && xic->connect_id == connect_id ? xic : NULL;
 }
 
+/* Moving a pane moves all its children, but only the pane gets ConfigureNotify.
+ * Stop at the first ancestor shared with a window we already follow. */
+static void
+watch_ancestors (NimfxXim   *xim,
+                 GHashTable *windows,
+                 Window      window)
+{
+  while (window != None && !g_hash_table_contains (windows, GSIZE_TO_POINTER (window)))
+  {
+    gpointer key = GSIZE_TO_POINTER (window);
+    gpointer added;
+    Window   root, parent, *children;
+    guint    count;
+
+    if (!g_hash_table_lookup_extended (xim->watched, key, NULL, &added))
+    {
+      XWindowAttributes attrs;
+
+      if (!XGetWindowAttributes (xim->display, window, &attrs) || window == attrs.root)
+        break;
+
+      added = GINT_TO_POINTER (!(attrs.your_event_mask & StructureNotifyMask));
+      if (added)
+        XSelectInput (xim->display, window, attrs.your_event_mask | StructureNotifyMask);
+    }
+    g_hash_table_insert (windows, key, added);
+
+    if (!XQueryTree (xim->display, window, &root, &parent, &children, &count))
+      break;
+    XFree (children);
+    window = parent == root ? None : parent;
+  }
+}
+
+static void
+watch_windows (NimfxXim *xim)
+{
+  GHashTable     *windows = g_hash_table_new (g_direct_hash, g_direct_equal);
+  GHashTableIter  iter;
+  gpointer        key, added;
+
+  if (xim->focused_ic)
+  {
+    watch_ancestors (xim, windows, xim->focused_ic->focus_window);
+    watch_ancestors (xim, windows, xim->focused_ic->client_window);
+  }
+
+  /* IMdkit also watches its connection windows. Keep those subscriptions
+   * and any window the next input context shares with the previous one. */
+  g_hash_table_iter_init (&iter, xim->watched);
+  while (xim->xevent_source && g_hash_table_iter_next (&iter, &key, &added))
+  {
+    Window            old = GPOINTER_TO_SIZE (key);
+    XWindowAttributes attrs;
+
+    if (added && !g_hash_table_contains (windows, key) &&
+        XGetWindowAttributes (xim->display, old, &attrs))
+      XSelectInput (xim->display, old, attrs.your_event_mask & ~StructureNotifyMask);
+  }
+  g_hash_table_unref (xim->watched);
+  xim->watched = windows;
+}
+
 static void
 set_focus (NimfxXim   *xim,
            NimfxXimIC *xic)
@@ -49,6 +113,7 @@ set_focus (NimfxXim   *xim,
   if (xim->focused_ic)
     memset (xim->focused_ic->keys_down, 0, sizeof xim->focused_ic->keys_down);
   xim->focused_ic = xic;
+  watch_windows (xim);
 }
 
 static void
@@ -65,6 +130,8 @@ set_windows (NimfxXimIC *xic,
   xic->focus_window  = focus;
   if (nimfx_xim_ic_get_window (xic) != previous)
     memset (xic->keys_down, 0, sizeof xic->keys_down);
+  if (xic == xic->xim->focused_ic)
+    watch_windows (xic->xim);
 }
 
 static void
@@ -448,6 +515,13 @@ on_xerror (Display     *display,
   if (active_xim == NULL || display != active_xim->display)
     return prev_xerror_handler ? prev_xerror_handler (display, error) : 0;
 
+  /* The parent can be gone by the time we get the child's DestroyNotify
+   * and try to follow the remaining windows. */
+  if (error->error_code == BadWindow &&
+      (error->request_code == X_GetWindowAttributes || error->request_code == X_QueryTree ||
+       error->request_code == X_ChangeWindowAttributes || error->request_code == X_TranslateCoords))
+    return 0;
+
   gchar text[64];
 
   XGetErrorText (display, error->error_code, text, sizeof text);
@@ -541,18 +615,50 @@ process_client_message (NimfxXim *xim,
     WaitXIMProtocol (xim, event);
 }
 
-/* The program is gone. */
+static void
+update_window (NimfxXim *xim,
+               Window    window,
+               gboolean  reparented)
+{
+  if (!xim->focused_ic || !g_hash_table_contains (xim->watched, GSIZE_TO_POINTER (window)))
+    return;
+
+  if (reparented)
+    watch_windows (xim);
+  nimfx_xim_ic_update_cursor_location (xim->focused_ic);
+}
+
+/* A program can close a text field without closing its XIM connection. */
 static void
 process_destroy_notify (NimfxXim *xim,
                         Window    window)
 {
-  guint16 connect_id = Xi18nXFindConnection (xim, window);
+  GHashTableIter iter;
+  gpointer       value;
+  guint16        connect_id = Xi18nXFindConnection (xim, window);
 
-  if (connect_id == 0)
-    return;
+  g_hash_table_remove (xim->watched, GSIZE_TO_POINTER (window));
+  if (connect_id)
+  {
+    nimfx_xim_remove_ics (xim, connect_id);
+    Xi18nXDisconnect (xim, connect_id);
+  }
 
-  nimfx_xim_remove_ics (xim, connect_id);
-  Xi18nXDisconnect (xim, connect_id);
+  g_hash_table_iter_init (&iter, xim->ics);
+  while (g_hash_table_iter_next (&iter, NULL, &value))
+  {
+    NimfxXimIC *xic = value;
+
+    if (xic->client_window != window && xic->focus_window != window)
+      continue;
+
+    Window previous = nimfx_xim_ic_get_window (xic);
+
+    set_windows (xic, xic->client_window == window ? None : xic->client_window,
+                 xic->focus_window == window ? None : xic->focus_window);
+    if (previous == window && xic == xim->focused_ic)
+      nimfx_xim_ic_update_cursor_location (xic);
+  }
 }
 
 static void
@@ -570,6 +676,12 @@ dispatch_xevent (NimfxXim *xim,
       break;
     case ClientMessage:
       process_client_message (xim, event);
+      break;
+    case ConfigureNotify:
+      update_window (xim, event->xconfigure.window, FALSE);
+      break;
+    case ReparentNotify:
+      update_window (xim, event->xreparent.window, TRUE);
       break;
     case DestroyNotify:
       process_destroy_notify (xim, event->xdestroywindow.window);
@@ -812,6 +924,7 @@ nimfx_xim_init (NimfxXim *xim)
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   xim->ics = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, release_ic);
+  xim->watched = g_hash_table_new (g_direct_hash, g_direct_equal);
 }
 
 static void
@@ -821,6 +934,7 @@ nimfx_xim_finalize (GObject *object)
 
   nimfx_xim_stop (NIMFX_SERVICE (object));
   g_hash_table_unref (NIMFX_XIM (object)->ics);
+  g_hash_table_unref (NIMFX_XIM (object)->watched);
 
   G_OBJECT_CLASS (nimfx_xim_parent_class)->finalize (object);
 }

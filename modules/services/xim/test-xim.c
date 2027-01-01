@@ -94,6 +94,7 @@ test_engine_init (G_GNUC_UNUSED TestEngine *engine)
 /* The program, which is another process because XOpenIM () blocks */
 
 static Display *display;
+static Window   child;
 
 static int
 on_preedit_start (G_GNUC_UNUSED XIC      ic,
@@ -171,8 +172,9 @@ process_event (XIC     ic,
 }
 
 /* Commands: "key NAME", "keycode NUMBER", "shift-space", "release-space",
- * "focus", "unfocus", "reset", "destroy", "window X Y", "spot X Y" and "quit" */
-static void
+ * "focus", "unfocus", "replace", "reset", "destroy", "window X Y", "move X Y",
+ * "resize W H", "close-child", "spot X Y" and "quit" */
+static XIC
 run_command (XIC          ic,
              Window       window,
              const gchar *command)
@@ -205,6 +207,18 @@ run_command (XIC          ic,
   {
     XUnsetICFocus (ic);
   }
+  else if (strcmp (command, "replace") == 0)
+  {
+    XIC other = XCreateIC (XIMOfIC (ic), XNInputStyle, XIMPreeditNothing | XIMStatusNothing,
+                           XNClientWindow, window, NULL);
+
+    g_assert_nonnull (other);
+    XSetICFocus (other);
+    XUnsetICFocus (ic);
+    XDestroyIC (ic);
+    g_print ("replaced\n");
+    return other;
+  }
   else if (strcmp (command, "reset") == 0)
   {
     gchar *text = Xutf8ResetIC (ic);
@@ -219,8 +233,22 @@ run_command (XIC          ic,
   else if (sscanf (command, "window %d %d", &x, &y) == 2)
   {
     /* The text goes on in another part of the program. */
-    XSetICValues (ic, XNFocusWindow, XCreateSimpleWindow (display, window, x, y, 50, 30, 0, 0, 0),
-                  NULL);
+    child = XCreateSimpleWindow (display, window, x, y, 50, 30, 0, 0, 0);
+    XMapWindow (display, child);
+    XSetICValues (ic, XNFocusWindow, child, NULL);
+  }
+  else if (strcmp (command, "close-child") == 0)
+  {
+    XDestroyWindow (display, child);
+    child = None;
+  }
+  else if (sscanf (command, "move %d %d", &x, &y) == 2)
+  {
+    XMoveWindow (display, window, x, y);
+  }
+  else if (sscanf (command, "resize %d %d", &x, &y) == 2)
+  {
+    XResizeWindow (display, window, x, y);
   }
   else if (sscanf (command, "spot %d %d", &x, &y) == 2)
   {
@@ -230,6 +258,8 @@ run_command (XIC          ic,
     XSetICValues (ic, XNPreeditAttributes, list, NULL);
     XFree (list);
   }
+
+  return ic;
 }
 
 static int
@@ -316,7 +346,7 @@ run_program (const gchar *style_name)
       if (command == NULL || g_str_has_prefix (command, "quit"))
         break;
       command[end] = '\0';
-      run_command (ic, window, command);
+      ic = run_command (ic, window, command);
     }
   }
 
@@ -688,6 +718,14 @@ is_below_new_window (gpointer fixture)
   return nimfx_service_ic_get_cursor_location (get_context (fixture))->y == 200 + 40 + 30;
 }
 
+static gboolean
+is_below_moved_child (gpointer fixture)
+{
+  const NimfxRectangle *area = nimfx_service_ic_get_cursor_location (get_context (fixture));
+
+  return area->x == 260 + 30 && area->y == 340 + 40 + 30;
+}
+
 /* The locations are in device pixels. The text size of the desktop does not
  * matter, although it is a resolution. */
 static void
@@ -722,6 +760,8 @@ test_cursor_location (void)
   wait_until (is_below_new_window, &fixture);
   location = nimfx_service_ic_get_cursor_location (get_context (&fixture));
   g_assert_cmpint (location->x, ==, 100 + 30);
+  send_command (&fixture, "move 260 340");
+  wait_until (is_below_moved_child, &fixture);
   fixture_tear_down (&fixture);
 
   g_assert_true (fixture_set_up (&fixture, "position"));
@@ -731,6 +771,177 @@ test_cursor_location (void)
   fixture_tear_down (&fixture);
 
   XCloseDisplay (x_server);
+}
+
+static gboolean
+has_preedit (gpointer fixture)
+{
+  return g_str_equal (nimfx_engine_get_preedit (get_engine (fixture)), "가나");
+}
+
+/* The focus and the spot stay the same when the user drags the window. */
+static void
+test_window_geometry (gconstpointer data)
+{
+  Fixture      fixture;
+  const gchar *style    = data;
+  gboolean     has_spot = g_str_equal (style, "position");
+
+  if (!fixture_set_up (&fixture, style))
+    return;
+
+  send_command (&fixture, "focus");
+  if (has_spot)
+    send_command (&fixture, "spot 10 20");
+  send_command (&fixture, "key p");
+  wait_until (has_preedit, &fixture);
+  send_command (&fixture, has_spot ? "move 270 350" : "resize 380 240");
+
+  /* Xlib delivers the geometry change before this key. */
+  send_command (&fixture, "key w");
+  finish_key (&fixture, TRUE);
+  const NimfxRectangle *area = nimfx_service_ic_get_cursor_location (get_context (&fixture));
+
+  g_assert_cmpint (area->x, ==, has_spot ? 270 + 10 : 100);
+  g_assert_cmpint (area->y, ==, has_spot ? 350 + 20 : 200 + 240);
+  g_assert_true (has_preedit (&fixture));
+  fixture_tear_down (&fixture);
+}
+
+static long
+event_mask (Fixture *fixture,
+            Window   window)
+{
+  XWindowAttributes attrs;
+
+  g_assert_true (XGetWindowAttributes (fixture->xim->display, window, &attrs));
+  return attrs.your_event_mask;
+}
+
+static gboolean
+child_closed (gpointer fixture)
+{
+  return NIMFX_XIM_IC (get_context (fixture))->focus_window == None;
+}
+
+static gboolean
+is_below_moved_window (gpointer fixture)
+{
+  return nimfx_service_ic_get_cursor_location (get_context (fixture))->y == 340 + 150;
+}
+
+static void
+test_closed_child (void)
+{
+  Fixture fixture;
+
+  if (!fixture_set_up (&fixture, "nothing"))
+    return;
+
+  send_command (&fixture, "focus");
+  send_command (&fixture, "window 30 40");
+  wait_until (is_below_new_window, &fixture);
+  NimfxXimIC *xic = NIMFX_XIM_IC (get_context (&fixture));
+
+  xic->keys_down[38] = 1;
+  send_command (&fixture, "close-child");
+  wait_until (child_closed, &fixture);
+  const NimfxRectangle *area = nimfx_service_ic_get_cursor_location (get_context (&fixture));
+
+  g_assert_cmpint (area->x, ==, 100);
+  g_assert_cmpint (area->y, ==, 200 + 150);
+  g_assert_false (xic->keys_down[38]);
+  send_command (&fixture, "move 260 340");
+  wait_until (is_below_moved_window, &fixture);
+  fixture_tear_down (&fixture);
+}
+
+static gboolean
+is_unwatched (gpointer fixture)
+{
+  Window window = NIMFX_XIM_IC (get_context (fixture))->client_window;
+
+  return !(event_mask (fixture, window) & StructureNotifyMask);
+}
+
+static void
+test_nested_window (void)
+{
+  Fixture fixture;
+
+  if (!fixture_set_up (&fixture, "nothing"))
+    return;
+
+  send_command (&fixture, "focus");
+  send_command (&fixture, "window 30 40");
+  wait_until (is_below_new_window, &fixture);
+  Display    *dpy = fixture.xim->display;
+  NimfxXimIC *xic = NIMFX_XIM_IC (get_context (&fixture));
+  Window      box = XCreateSimpleWindow (dpy, xic->client_window, 0, 0, 150, 100, 0, 0, 0);
+
+  /* A pane is inserted around the existing text field and then moves. */
+  XMapWindow (dpy, box);
+  XReparentWindow (dpy, xic->focus_window, box, 30, 40);
+  XSync (dpy, False);
+  while (g_main_context_iteration (NULL, FALSE))
+    ;
+  XMoveWindow (dpy, box, 10, 12);
+  XSync (dpy, False);
+  while (g_main_context_iteration (NULL, FALSE))
+    ;
+
+  const NimfxRectangle *area = nimfx_service_ic_get_cursor_location (get_context (&fixture));
+
+  g_assert_cmpint (area->x, ==, 100 + 10 + 30);
+  g_assert_cmpint (area->y, ==, 200 + 12 + 40 + 30);
+  g_assert_cmphex (event_mask (&fixture, box), ==, StructureNotifyMask);
+
+  XReparentWindow (dpy, xic->focus_window, xic->client_window, 30, 40);
+  XFlush (dpy);
+  wait_until (is_below_new_window, &fixture);
+  g_assert_cmphex (event_mask (&fixture, box), ==, NoEventMask);
+  XDestroyWindow (dpy, box);
+  XSync (dpy, False);
+  fixture_tear_down (&fixture);
+}
+
+static void
+test_shared_window (void)
+{
+  Fixture fixture;
+
+  if (!fixture_set_up (&fixture, "nothing"))
+    return;
+
+  NimfxXimIC *xic    = NIMFX_XIM_IC (get_context (&fixture));
+  Window      client = xic->client_window;
+
+  XSelectInput (fixture.xim->display, client, PropertyChangeMask);
+  send_command (&fixture, "focus");
+  send_command (&fixture, "window 30 40");
+  wait_until (is_below_new_window, &fixture);
+  Window prior_child = xic->focus_window;
+
+  g_assert_cmphex (event_mask (&fixture, client), ==, PropertyChangeMask | StructureNotifyMask);
+  g_assert_cmphex (event_mask (&fixture, prior_child), ==, StructureNotifyMask);
+
+  /* The new context gets focus before the old one loses it. */
+  send_command (&fixture, "replace");
+  expect_line (&fixture, "replaced");
+  g_assert_cmphex (event_mask (&fixture, prior_child), ==, NoEventMask);
+  g_assert_cmphex (event_mask (&fixture, client), ==, PropertyChangeMask | StructureNotifyMask);
+  send_command (&fixture, "move 260 340");
+  wait_until (is_below_moved_window, &fixture);
+  send_command (&fixture, "unfocus");
+  wait_until (is_unwatched, &fixture);
+  g_assert_cmphex (event_mask (&fixture, client), ==, PropertyChangeMask);
+
+  XSelectInput (fixture.xim->display, client, StructureNotifyMask);
+  send_command (&fixture, "focus");
+  send_command (&fixture, "destroy");
+  wait_until (has_no_context, &fixture);
+  g_assert_cmphex (event_mask (&fixture, client), ==, StructureNotifyMask);
+  fixture_tear_down (&fixture);
 }
 
 /* The user changes the keyboard layout while the server runs. */
@@ -778,6 +989,11 @@ main (int argc, char **argv)
   g_test_add_func ("/xim/focus-out", test_focus_out);
   g_test_add_func ("/xim/server-ends", test_server_ends);
   g_test_add_func ("/xim/cursor-location", test_cursor_location);
+  g_test_add_data_func ("/xim/move-while-composing", "position", test_window_geometry);
+  g_test_add_data_func ("/xim/resize-while-composing", "nothing", test_window_geometry);
+  g_test_add_func ("/xim/closed-child", test_closed_child);
+  g_test_add_func ("/xim/nested-window", test_nested_window);
+  g_test_add_func ("/xim/shared-window", test_shared_window);
   g_test_add_func ("/xim/new-keyboard-layout", test_new_keyboard_layout);
 
   gint status = g_test_run ();

@@ -47,6 +47,7 @@ struct _NimfxXim
   GHashTable *ics;
   guint16     next_icid;
   NimfxXimIC *focused_ic;
+  GHashTable *watched; /* Window to whether we added StructureNotifyMask */
 
   Display     *display; /* NULL while the service is stopped */
   Window       im_window;
