@@ -16,6 +16,21 @@ cleanup() {
     kill "$nimfx_pid" ${app_pid:+"$app_pid"} 2>/dev/null || true
 }
 trap cleanup EXIT
+wait_for_exit() {
+    local pid=$1 name=$2 i
+    for ((i=0; i<30; i++)); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        echo "FAIL shutdown $mode: $name did not exit" >&2
+        kill -KILL "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+        return 1
+    fi
+    wait "$pid"
+}
+
 for ((i=0; i<100; i++)); do
     [[ -S $XDG_RUNTIME_DIR/nimfx/socket ]] && break
     sleep 0.1
@@ -36,27 +51,18 @@ if [[ $mode != no-client ]]; then
     nimfx-gtk3-probe > "/results/shutdown-$mode-app.log" 2>&1 &
     app_pid=$!
     window=$(timeout 15 xdotool search --sync --onlyvisible --pid "$app_pid" --name 'Nimfx Mozc probe' | head -n1)
-    xdotool windowactivate --sync "$window"
+    timeout 15 xdotool windowactivate --sync "$window"
     for ((i=0; i<100; i++)); do
         if [[ -f $NIMFX_TEST_STATE ]] && [[ $(sed -n '3p' "$NIMFX_TEST_STATE") == 1 ]]; then break; fi
         sleep 0.1
     done
     test "$(sed -n '3p' "$NIMFX_TEST_STATE")" = 1
     if [[ $mode == client-first ]]; then
-        xdotool key alt+F4
-        wait "$app_pid"
+        kill -USR1 "$app_pid"
+        wait_for_exit "$app_pid" client
         app_pid=
     fi
 fi
 kill "$nimfx_pid"
-for ((i=0; i<30; i++)); do
-    kill -0 "$nimfx_pid" 2>/dev/null || break
-    sleep 0.1
-done
-if kill -0 "$nimfx_pid" 2>/dev/null; then
-    kill -KILL "$nimfx_pid"
-    echo "FAIL shutdown $mode: server did not exit" >&2
-    exit 1
-fi
-wait "$nimfx_pid"
+wait_for_exit "$nimfx_pid" server
 echo "PASS shutdown $mode without Mozc"

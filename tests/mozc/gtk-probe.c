@@ -1,4 +1,6 @@
 #include <gtk/gtk.h>
+#include <glib-unix.h>
+#include <signal.h>
 
 static GtkWidget *entries[2];
 
@@ -80,12 +82,25 @@ activate (GtkApplication *app, gpointer data)
   gtk_widget_grab_focus (entries[0]);
 }
 
+/* Ask GTK to close the window even if the window manager has no close shortcut. */
+static gboolean
+close_window (gpointer data)
+{
+  GtkWindow *window = gtk_application_get_active_window (GTK_APPLICATION (data));
+
+  if (window)
+    gtk_window_close (window);
+  return G_SOURCE_CONTINUE;
+}
+
 int
 main (int argc, char **argv)
 {
   GtkApplication *app = gtk_application_new ("org.nimfx.MozcProbe", G_APPLICATION_NON_UNIQUE);
   g_signal_connect (app, "activate", G_CALLBACK (activate), NULL);
+  guint close_request = g_unix_signal_add (SIGUSR1, close_window, app);
   int status = g_application_run (G_APPLICATION (app), argc, argv);
+  g_source_remove (close_request);
   g_object_unref (app);
   return status;
 }
