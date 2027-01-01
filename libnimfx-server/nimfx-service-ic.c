@@ -57,7 +57,7 @@ struct _NimfxServiceICPrivate
   gboolean        focused;
   gboolean        use_preedit;
   gboolean        password_mode;
-  guint64         held_shortcut;
+  GArray         *held_shortcuts;
   NimfxKey        pending_shift;
   gint64          shift_pressed_at;
   gboolean        preedit_started;
@@ -342,7 +342,7 @@ nimfx_service_ic_focus_out (NimfxServiceIC *ic)
 
   nimfx_service_ic_reset (ic);
   ic->priv->focused = FALSE;
-  ic->priv->held_shortcut = 0;
+  g_array_set_size (ic->priv->held_shortcuts, 0);
   queue_popup_update (ic);
 
   /* The tray can still change the language of this context. */
@@ -505,15 +505,24 @@ filter_shortcut (NimfxServiceIC   *ic,
   NimfxKey pending = ic->priv->pending_shift;
   ic->priv->pending_shift.keyval = 0;
 
-  if (event->key.type == NIMFX_EVENT_KEY_REPEAT)
-    return code != 0 && code == ic->priv->held_shortcut;
+  GArray *held = ic->priv->held_shortcuts;
 
-  if (code != 0 && code == ic->priv->held_shortcut)
+  for (guint i = 0; i < held->len; i++)
   {
-    ic->priv->held_shortcut = 0;
-    if (event->key.type == NIMFX_EVENT_KEY_RELEASE)
+    if (g_array_index (held, guint64, i) != code)
+      continue;
+
+    if (event->key.type != NIMFX_EVENT_KEY_REPEAT)
+      g_array_remove_index_fast (held, i);
+    if (event->key.type != NIMFX_EVENT_KEY_PRESS)
       return TRUE;
+    break; /* A new press replaces a lost release. */
   }
+
+  /* A modifier pressed later cannot turn an ordinary key into a shortcut. */
+  if (event->key.type == NIMFX_EVENT_KEY_REPEAT ||
+      (event->key.type == NIMFX_EVENT_KEY_RELEASE && !is_shift (event->key.keyval)))
+    return FALSE;
 
   /* Only the press tells us whether the other Shift was already down. */
   NimfxEvent shortcut = *event;
@@ -552,7 +561,7 @@ filter_shortcut (NimfxServiceIC   *ic,
   }
   else if (event->key.type == NIMFX_EVENT_KEY_PRESS)
   {
-    ic->priv->held_shortcut = code;
+    g_array_append_val (held, code);
     if (!ic->priv->password_mode)
       select_engine (ic, next_id, FALSE);
   }
@@ -993,6 +1002,7 @@ nimfx_service_ic_init (NimfxServiceIC *ic)
 
   ic->priv = nimfx_service_ic_get_instance_private (ic);
   ic->priv->use_preedit = TRUE;
+  ic->priv->held_shortcuts = g_array_new (FALSE, FALSE, sizeof (guint64));
   ic->priv->engines     = g_ptr_array_new_with_free_func ((GDestroyNotify) nimfx_engine_detach);
   g_queue_init (&ic->priv->events);
 }
@@ -1050,6 +1060,7 @@ nimfx_service_ic_finalize (GObject *object)
   NimfxServiceIC *ic = NIMFX_SERVICE_IC (object);
 
   g_ptr_array_unref (ic->priv->engines);
+  g_array_unref (ic->priv->held_shortcuts);
   g_free (ic->priv->previous_engine_id);
   g_free (ic->priv->surrounding_text);
 

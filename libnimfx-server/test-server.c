@@ -492,18 +492,80 @@ test_overlapping_shortcuts (Fixture                    *f,
   nimfx_test_ic_free (test);
 }
 
+static gboolean
+filter_key (NimfxTestIC    *test,
+            NimfxEventType  type,
+            guint           keyval,
+            guint           state)
+{
+  NimfxEvent event = { .key = { type, state, keyval, nimfx_test_get_keycode (keyval) } };
+
+  if (type == NIMFX_EVENT_KEY_RELEASE)
+    event.key.state |= NIMFX_RELEASE_MASK;
+
+  test->n_waiting++;
+  nimfx_service_ic_filter_event (NIMFX_SERVICE_IC (test), &event, nimfx_test_ic_answer, NULL);
+  nimfx_test_ic_wait (test);
+
+  return test->handled;
+}
+
 static void
 release_key (NimfxTestIC *test,
              guint        keyval,
              guint        state)
 {
-  NimfxEvent event = { .key = { NIMFX_EVENT_KEY_RELEASE, state | NIMFX_RELEASE_MASK,
-                                keyval, nimfx_test_get_keycode (keyval) } };
+  g_assert_false (filter_key (test, NIMFX_EVENT_KEY_RELEASE, keyval, state));
+}
 
-  test->n_waiting++;
-  nimfx_service_ic_filter_event (NIMFX_SERVICE_IC (test), &event, nimfx_test_ic_answer, NULL);
-  nimfx_test_ic_wait (test);
-  g_assert_false (test->handled);
+static void
+test_space_before_shift (G_GNUC_UNUSED Fixture      *f,
+                         G_GNUC_UNUSED gconstpointer data)
+{
+  NimfxTestIC *test = new_program (SYSTEM);
+
+  g_assert_false (nimfx_test_ic_press (test, NIMFX_KEY_space, 0));
+  g_assert_false (nimfx_test_ic_press (test, NIMFX_KEY_Shift_L, 0));
+  release_key (test, NIMFX_KEY_space, NIMFX_SHIFT_MASK);
+  release_key (test, NIMFX_KEY_Shift_L, NIMFX_SHIFT_MASK);
+  assert_language (test, SYSTEM);
+
+  nimfx_test_ic_free (test);
+}
+
+static void
+test_held_shortcuts (Fixture                    *f,
+                     G_GNUC_UNUSED gconstpointer data)
+{
+  NimfxTestIC    *test   = new_program (KOREAN);
+  NimfxServiceIC *ic     = NIMFX_SERVICE_IC (test);
+  NimfxLanguage  *korean = g_ptr_array_index (f->server->priv->languages, 2);
+  const gchar    *keys[] = { "Hangul", NULL };
+
+  korean->to_lang = nimfx_key_newv (keys);
+
+  /* Release Shift first, then press Hangul while Space is still down. */
+  g_assert_true (SWITCH_LANGUAGE (test));
+  release_key (test, NIMFX_KEY_Shift_L, NIMFX_SHIFT_MASK);
+  assert_language (test, SYSTEM);
+  g_assert_true (nimfx_test_ic_press (test, NIMFX_KEY_Hangul, 0));
+  assert_language (test, KOREAN);
+  g_assert_true (filter_key (test, NIMFX_EVENT_KEY_REPEAT, NIMFX_KEY_space, 0));
+  g_assert_true (filter_key (test, NIMFX_EVENT_KEY_RELEASE, NIMFX_KEY_space, 0));
+  g_assert_true (filter_key (test, NIMFX_EVENT_KEY_RELEASE, NIMFX_KEY_Hangul, 0));
+  assert_language (test, KOREAN);
+  nimfx_test_ic_assert_log (test, "");
+
+  /* A fresh press supersedes a missing release. */
+  g_assert_true (SWITCH_LANGUAGE (test));
+  g_assert_false (nimfx_test_ic_press (test, NIMFX_KEY_space, 0));
+  release_key (test, NIMFX_KEY_space, 0);
+
+  g_assert_true (SWITCH_LANGUAGE (test));
+  nimfx_service_ic_focus_out (ic);
+  nimfx_service_ic_focus_in (ic);
+  release_key (test, NIMFX_KEY_space, 0);
+  nimfx_test_ic_free (test);
 }
 
 static void
@@ -1604,6 +1666,8 @@ main (int argc, char **argv)
   ADD ("/server/hotkey-after-slow-key", test_hotkey_after_slow_key);
   ADD ("/server/hotkey-switches-between-two", test_hotkey_switches_between_two);
   ADD ("/server/overlapping-shortcuts", test_overlapping_shortcuts);
+  ADD ("/server/space-before-shift", test_space_before_shift);
+  ADD ("/server/held-shortcuts", test_held_shortcuts);
   ADD ("/server/shift-shortcut", test_shift_shortcut);
   ADD ("/server/first-hotkey", test_first_hotkey);
   ADD ("/server/hotkey-for-the-next", test_hotkey_for_the_next);
