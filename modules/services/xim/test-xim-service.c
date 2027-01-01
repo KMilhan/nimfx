@@ -130,6 +130,21 @@ reset_xim (NimfxXim *xim)
   g_object_unref (xim);
 }
 
+static NimfxXimIC *
+new_test_ic (NimfxXim *xim)
+{
+  IMChangeICStruct create = { .connect_id = 1 };
+
+  if (!nimfx_xim_create_ic (xim, &create))
+    g_error ("Could not create the XIM test context");
+
+  NimfxXimIC *xic = get_ic (xim, create.connect_id, create.icid);
+  if (xic == NULL)
+    g_error ("Cannot find the new XIM context %u", create.icid);
+
+  return xic;
+}
+
 static void
 test_connect_id_ownership_and_icid_uniqueness (void)
 {
@@ -243,11 +258,8 @@ test_attribute_validation (void)
 static void
 test_rejected_values (void)
 {
-  NimfxXim *xim = new_test_xim ();
-  IMChangeICStruct create = { .connect_id = 1 };
-
-  g_assert_true (nimfx_xim_create_ic (xim, &create));
-  NimfxXimIC *xic         = get_ic (xim, 1, create.icid);
+  NimfxXim   *xim         = new_test_xim ();
+  NimfxXimIC *xic         = new_test_ic (xim);
   gboolean    style       = nimfx_service_ic_get_use_preedit (NIMFX_SERVICE_IC (xic));
   CARD32      window      = 42;
   CARD32      other_style = style ? XIMPreeditNothing : XIMPreeditCallbacks;
@@ -257,7 +269,7 @@ test_rejected_values (void)
   };
   XICAttribute bad_spot = { .name = XNSpotLocation };
   IMChangeICStruct change = {
-    .connect_id = 1, .icid = create.icid,
+    .connect_id = 1, .icid = xic->icid,
     .ic_attr_num = G_N_ELEMENTS (attrs), .ic_attr = attrs,
     .preedit_attr_num = 1, .preedit_attr = &bad_spot
   };
@@ -273,11 +285,8 @@ test_rejected_values (void)
 static void
 test_effective_window (void)
 {
-  NimfxXim *xim = new_test_xim ();
-  IMChangeICStruct create = { .connect_id = 1 };
-
-  g_assert_true (nimfx_xim_create_ic (xim, &create));
-  NimfxXimIC *xic = get_ic (xim, 1, create.icid);
+  NimfxXim   *xim = new_test_xim ();
+  NimfxXimIC *xic = new_test_ic (xim);
 
   set_windows (xic, 41, None);
   xic->keys_down[38] = 1;
@@ -293,11 +302,8 @@ test_effective_window (void)
 static void
 test_focus_transfer (void)
 {
-  NimfxXim *xim = new_test_xim ();
-  IMChangeICStruct create = { .connect_id = 1 };
-
-  g_assert_true (nimfx_xim_create_ic (xim, &create));
-  NimfxXimIC *first = get_ic (xim, 1, create.icid);
+  NimfxXim           *xim   = new_test_xim ();
+  NimfxXimIC         *first = new_test_ic (xim);
   IMChangeFocusStruct focus = { .connect_id = 1, .icid = first->icid };
 
   g_assert_true (nimfx_xim_set_ic_focus (xim, &focus));
@@ -306,8 +312,7 @@ test_focus_transfer (void)
   g_assert_true (first->keys_down[38]);
 
   /* The second context receives the release before the first loses focus. */
-  g_assert_true (nimfx_xim_create_ic (xim, &create));
-  focus.icid = create.icid;
+  focus.icid = new_test_ic (xim)->icid;
   g_assert_true (nimfx_xim_set_ic_focus (xim, &focus));
   focus.icid = first->icid;
   g_assert_true (nimfx_xim_set_ic_focus (xim, &focus));
