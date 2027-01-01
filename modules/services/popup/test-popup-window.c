@@ -271,6 +271,10 @@ check_scale (gint scale)
   g_assert_null (gtk_list_box_get_selected_row (window->list));
   g_assert_cmpstr (calls->str, ==, "select(2) page(3) ");
 
+  g_string_truncate (calls, 0);
+  gtk_widget_activate (GTK_WIDGET (gtk_list_box_get_row_at_index (window->list, 0)));
+  g_assert_cmpstr (calls->str, ==, "select(0) ");
+
   /* Another program must not hide it. */
   NimfxTestIC *other = nimfx_test_ic_new (test_engine_get_type (), "test");
 
@@ -303,6 +307,26 @@ check_scale (gint scale)
   g_assert_cmpint (ABS (popup.x + popup.width / 2 - (area.x + area.width / 2) * scale), <,
                    2 * scale);
   g_assert_cmpint (popup.y + popup.height, ==, (area.y + area.height - POPUP_MARGIN) * scale);
+
+  /* The scrollbar must remain on the monitor even with a long annotation. */
+  g_autofree gchar *long_text    = g_strnfill (512, 'W');
+  gint              entry_height = popup.height;
+
+  g_string_truncate (calls, 0);
+  nimfx_engine_set_preedit (engine, long_text, NULL, 500);
+  nimfx_candidates_append (candidates, "漢", long_text);
+  nimfx_candidates_append (candidates, long_text, NULL);
+  nimfx_candidates_append (candidates, "a\nb\nc\nd", "1\n2\n3");
+  nimfx_candidates_set_page (candidates, 1, 3, 5);
+  nimfx_popup_show (NIMFX_POPUP (window), ic);
+  g_assert_true (find_popup (display, &popup));
+  g_assert_cmpint (popup.x + popup.width, <=, (area.x + area.width) * scale);
+  g_assert_cmpint (popup.height, <=, height + entry_height);
+  g_assert_cmpstr (gtk_editable_get_text (GTK_EDITABLE (window->entry)), ==, long_text);
+  g_assert_cmpint (gtk_editable_get_position (GTK_EDITABLE (window->entry)), ==, 500);
+  g_assert_null (gtk_list_box_get_selected_row (window->list));
+  gtk_widget_activate (GTK_WIDGET (gtk_list_box_get_row_at_index (window->list, 1)));
+  g_assert_cmpstr (calls->str, ==, "select(1) ");
 
   nimfx_test_ic_free (program);
   nimfx_service_stop (NIMFX_SERVICE (window));

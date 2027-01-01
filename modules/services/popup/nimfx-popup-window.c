@@ -149,7 +149,7 @@ get_monitor_geometry (GtkWidget      *window,
   return found;
 }
 
-static void
+static gint
 place_x11_popup (GtkWidget      *window,
                  NimfxServiceIC *ic,
                  gint            width,
@@ -162,7 +162,7 @@ place_x11_popup (GtkWidget      *window,
   gint            scale, x, y;
 
   if (!get_x11_window (window, &display, &xid, &scale))
-    return;
+    return width;
 
   if (NIMFX_SERVICE_IC_GET_CLASS (ic)->has_device_pixels)
   {
@@ -174,8 +174,9 @@ place_x11_popup (GtkWidget      *window,
   }
 
   if (!get_monitor_geometry (window, cursor.x, cursor.y, &monitor))
-    return;
+    return width;
 
+  width = MIN (width, monitor.width);
   nimfx_popup_compute_position (&cursor, &monitor, width, height, &x, &y);
 
   /* Xlib counts in device pixels. */
@@ -183,6 +184,8 @@ place_x11_popup (GtkWidget      *window,
                      MAX (1, width * scale), MAX (1, height * scale));
   XRaiseWindow (display, xid);
   XFlush (display);
+
+  return width;
 }
 #endif
 
@@ -192,6 +195,8 @@ append_label (GtkWidget *box,
 {
   GtkWidget *label = gtk_label_new (NULL);
 
+  gtk_label_set_single_line_mode (GTK_LABEL (label), TRUE);
+  gtk_label_set_ellipsize (GTK_LABEL (label), PANGO_ELLIPSIZE_END);
   gtk_widget_set_halign (label, align);
   gtk_box_append (GTK_BOX (box), label);
 
@@ -247,8 +252,8 @@ update_text (NimfxPopupWindow *window)
   gtk_editable_set_text (GTK_EDITABLE (window->entry), text);
   gtk_editable_set_position (GTK_EDITABLE (window->entry), cursor_pos);
   /* Most characters here are as wide as two letters. */
-  gtk_editable_set_width_chars (GTK_EDITABLE (window->entry),
-                                CLAMP (g_utf8_strlen (text, -1) * 2, 1, MAX_TEXT_WIDTH));
+  gtk_editable_set_max_width_chars (GTK_EDITABLE (window->entry),
+                                    CLAMP (g_utf8_strlen (text, -1) * 2, 1, MAX_TEXT_WIDTH));
 }
 
 static void on_page_changed (GtkAdjustment    *pages,
@@ -327,11 +332,11 @@ nimfx_popup_window_show (NimfxPopup     *popup,
 
   gtk_widget_measure (window->window, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &width, NULL, NULL);
   gtk_widget_measure (window->window, GTK_ORIENTATION_VERTICAL, width, NULL, &height, NULL, NULL);
-  gtk_window_set_default_size (GTK_WINDOW (window->window), width, height);
 #ifdef USE_X11
   /* Before the popup is visible, because the user would see it at its last place. */
-  place_x11_popup (window->window, ic, width, height);
+  width = place_x11_popup (window->window, ic, width, height);
 #endif
+  gtk_window_set_default_size (GTK_WINDOW (window->window), width, height);
   gtk_widget_set_visible (window->window, TRUE);
 }
 
@@ -444,6 +449,7 @@ nimfx_popup_window_start (NimfxService *service)
   /* The server must not become a client of itself. */
   window->entry = g_object_new (GTK_TYPE_ENTRY, "im-module", "gtk-im-context-simple", NULL);
   gtk_editable_set_editable (GTK_EDITABLE (window->entry), FALSE);
+  gtk_editable_set_width_chars (GTK_EDITABLE (window->entry), 1);
 
   window->list = GTK_LIST_BOX (gtk_list_box_new ());
   gtk_widget_set_hexpand (GTK_WIDGET (window->list), TRUE);
