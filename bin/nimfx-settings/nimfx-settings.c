@@ -420,10 +420,14 @@ nimfx_settings_apply_key_event (AddHotkeyDialogData *data,
                                 guint                keyval,
                                 guint                state)
 {
-  NimfxKey          key   = { state & HOTKEY_MODIFIER_MASK, keyval };
-  gchar            *value = nimfx_key_to_string (&key);
-  g_autofree gchar *text  = NULL;
+  NimfxKey          key = { state & HOTKEY_MODIFIER_MASK, keyval };
+  g_autofree gchar *text = NULL;
 
+  /* GDK has already applied Caps Lock to the letter. Store the case with Caps Lock off. */
+  if ((state & GDK_LOCK_MASK) && keyval < 128 && g_ascii_isalpha (keyval))
+    key.keyval = state & GDK_SHIFT_MASK ? g_ascii_toupper (keyval) : g_ascii_tolower (keyval);
+
+  gchar *value = nimfx_key_to_string (&key);
   if (value != NULL)
     text = nimfx_settings_get_key_label (value);
   else

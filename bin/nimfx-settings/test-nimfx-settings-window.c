@@ -249,6 +249,29 @@ test_hotkeys (void)
 }
 
 static void
+test_hotkeys_caps_lock (void)
+{
+  GtkWidget            *window   = g_object_ref_sink (gtk_window_new ());
+  g_autoptr(GSettings)  settings = g_settings_new ("org.nimfx");
+
+  g_settings_reset (settings, "hotkeys");
+  gtk_window_set_child (GTK_WINDOW (window), nimfx_settings_page_new ("org.nimfx")->box);
+  record_hotkey (window, GDK_KEY_K, GDK_CONTROL_MASK | GDK_LOCK_MASK, "Ctrl+K", "_OK");
+  expect_hotkeys (window, settings, "Hangul, <Control> k");
+  record_hotkey (window, GDK_KEY_k, GDK_CONTROL_MASK, "Ctrl+K", "_OK");
+  expect_hotkeys (window, settings, "Hangul, <Control> k");
+
+  record_hotkey (window, GDK_KEY_k, GDK_SHIFT_MASK | GDK_LOCK_MASK, "Shift+K", "_OK");
+  expect_hotkeys (window, settings, "Hangul, <Control> k, <Shift> K");
+  record_hotkey (window, GDK_KEY_K, GDK_SHIFT_MASK, "Shift+K", "_OK");
+  expect_hotkeys (window, settings, "Hangul, <Control> k, <Shift> K");
+
+  gtk_window_destroy (GTK_WINDOW (window));
+  g_object_unref (window);
+  g_settings_reset (settings, "hotkeys");
+}
+
+static void
 test_hotkey_strings_equal (void)
 {
   g_assert_true (hotkey_strings_equal ("<Mod4> k", "<Super> k"));
@@ -523,6 +546,7 @@ main (int argc, char **argv)
   g_test_add_func ("/settings/window/language_shortcuts_no_general", test_language_shortcuts_without_general_schema);
   g_test_add_func ("/settings/window/xkb_options", test_xkb_options);
   g_test_add_func ("/settings/window/hotkeys", test_hotkeys);
+  g_test_add_func ("/settings/window/hotkeys_caps_lock", test_hotkeys_caps_lock);
   g_test_add_func ("/settings/window/hotkey_strings_equal", test_hotkey_strings_equal);
 
   status = g_test_run ();
