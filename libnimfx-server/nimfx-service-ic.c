@@ -61,6 +61,8 @@ struct _NimfxServiceICPrivate
   NimfxKey        pending_shift;
   gint64          shift_pressed_at;
   gboolean        preedit_started;
+  gboolean        emitting_preedit;
+  gboolean        preedit_pending;
   NimfxRectangle  cursor_area;
   gchar          *surrounding_text;
   gint            surrounding_cursor;
@@ -174,16 +176,11 @@ nimfx_service_ic_engine_status_changed (NimfxServiceIC *ic,
     announce_engine (ic);
 }
 
-/* Tells the program about the text that it has to show. */
 static void
-update_preedit (NimfxServiceIC *ic)
+emit_preedit (NimfxServiceIC *ic)
 {
-  g_autoptr(GObject)     retained = g_object_ref (G_OBJECT (ic));
-  g_autoptr(NimfxEngine) engine   = ic->priv->engine ? g_object_ref (ic->priv->engine) : NULL;
-  NimfxServiceICClass   *class    = NIMFX_SERVICE_IC_GET_CLASS (ic);
-
-  if (ic->priv->disposed)
-    return;
+  g_autoptr(NimfxEngine) engine = ic->priv->engine ? g_object_ref (ic->priv->engine) : NULL;
+  NimfxServiceICClass   *class  = NIMFX_SERVICE_IC_GET_CLASS (ic);
 
   if (engine && ic->priv->use_preedit && *engine->priv->preedit_string)
   {
@@ -194,7 +191,7 @@ update_preedit (NimfxServiceIC *ic)
         class->emit_preedit_start (ic);
     }
 
-    if (ic->priv->engine == engine && ic->priv->use_preedit && class->emit_preedit_changed)
+    if (!ic->priv->disposed && !ic->priv->preedit_pending && class->emit_preedit_changed)
       class->emit_preedit_changed (ic, engine->priv->preedit_string,
                                    engine->priv->preedit_attrs,
                                    engine->priv->preedit_cursor_pos);
@@ -206,9 +203,32 @@ update_preedit (NimfxServiceIC *ic)
     ic->priv->preedit_started = FALSE;
     if (class->emit_preedit_changed)
       class->emit_preedit_changed (ic, "", no_attrs, 0);
-    if (class->emit_preedit_end)
+    if (!ic->priv->disposed && class->emit_preedit_end)
       class->emit_preedit_end (ic);
   }
+}
+
+/* A service callback can reset the engine or change the input style. Finish
+ * the current notification before reporting the resulting preedit. */
+static void
+update_preedit (NimfxServiceIC *ic)
+{
+  if (ic->priv->disposed)
+    return;
+
+  ic->priv->preedit_pending = TRUE;
+  if (ic->priv->emitting_preedit)
+    return;
+
+  g_autoptr(GObject) retained = g_object_ref (G_OBJECT (ic));
+
+  ic->priv->emitting_preedit = TRUE;
+  while (ic->priv->preedit_pending && !ic->priv->disposed)
+  {
+    ic->priv->preedit_pending = FALSE;
+    emit_preedit (ic);
+  }
+  ic->priv->emitting_preedit = FALSE;
 
   queue_popup_update (ic);
 }

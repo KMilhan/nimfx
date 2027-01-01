@@ -1274,6 +1274,10 @@ typedef enum
   PREEDIT_HOOK_NONE,
   PREEDIT_HOOK_DISABLE_PREEDIT,
   PREEDIT_HOOK_CHANGE_ENGINE,
+  PREEDIT_HOOK_RESET,
+  PREEDIT_HOOK_REPLACE,
+  PREEDIT_HOOK_REOPEN,
+  PREEDIT_HOOK_DISPOSE_ON_CLEAR,
   PREEDIT_HOOK_DISPOSE_IC
 } PreeditHookMode;
 
@@ -1299,11 +1303,16 @@ preedit_hook_start (NimfxServiceIC *ic)
   PreeditStartHookIC *self = (PreeditStartHookIC *) ic;
   PreeditHookMode     mode = self->mode;
 
+  NIMFX_SERVICE_IC_CLASS (preedit_start_hook_ic_parent_class)->emit_preedit_start (ic);
   self->mode = PREEDIT_HOOK_NONE;
   if (mode == PREEDIT_HOOK_DISABLE_PREEDIT)
     nimfx_service_ic_set_use_preedit (ic, FALSE);
   else if (mode == PREEDIT_HOOK_CHANGE_ENGINE)
     nimfx_service_ic_change_engine (ic, JAPANESE, NULL);
+  else if (mode == PREEDIT_HOOK_RESET)
+    nimfx_service_ic_reset (ic);
+  else if (mode == PREEDIT_HOOK_REPLACE)
+    nimfx_engine_set_preedit (nimfx_service_ic_get_engine (ic), "b", NULL, 1);
   else if (mode == PREEDIT_HOOK_DISPOSE_IC)
   {
     self->disposed = TRUE;
@@ -1323,6 +1332,13 @@ preedit_hook_changed (NimfxServiceIC    *ic,
     self->non_empty_preedits++;
   NIMFX_SERVICE_IC_CLASS (preedit_start_hook_ic_parent_class)->emit_preedit_changed (
     ic, preedit_string, attrs, cursor_pos);
+  if (!*preedit_string && self->mode == PREEDIT_HOOK_REOPEN)
+  {
+    self->mode = PREEDIT_HOOK_NONE;
+    nimfx_service_ic_set_use_preedit (ic, TRUE);
+  }
+  else if (!*preedit_string && self->mode == PREEDIT_HOOK_DISPOSE_ON_CLEAR)
+    g_object_run_dispose (G_OBJECT (ic));
 }
 
 static void
@@ -1337,6 +1353,46 @@ preedit_start_hook_ic_class_init (PreeditStartHookICClass *class)
 
   ic_class->emit_preedit_start   = preedit_hook_start;
   ic_class->emit_preedit_changed = preedit_hook_changed;
+}
+
+static void
+test_preedit_during_start (G_GNUC_UNUSED Fixture      *f,
+                           G_GNUC_UNUSED gconstpointer data)
+{
+  PreeditStartHookIC *test    = g_object_new (preedit_start_hook_ic_get_type (), NULL);
+  NimfxServiceIC     *ic      = NIMFX_SERVICE_IC (test);
+  NimfxTestIC        *program = (NimfxTestIC *) test;
+
+  nimfx_service_ic_change_engine (ic, KOREAN, NULL);
+  test->mode = PREEDIT_HOOK_RESET;
+  nimfx_test_ic_type (program, "a");
+  nimfx_test_ic_assert_log (program, "start commit(a) preedit(,0) end");
+
+  test->mode = PREEDIT_HOOK_REPLACE;
+  nimfx_test_ic_type (program, "a");
+  nimfx_test_ic_assert_log (program, "start preedit(b,1)");
+  nimfx_test_ic_free (program);
+}
+
+static void
+test_preedit_during_clear (G_GNUC_UNUSED Fixture      *f,
+                           G_GNUC_UNUSED gconstpointer data)
+{
+  PreeditStartHookIC *test    = g_object_new (preedit_start_hook_ic_get_type (), NULL);
+  NimfxServiceIC     *ic      = NIMFX_SERVICE_IC (test);
+  NimfxTestIC        *program = (NimfxTestIC *) test;
+
+  nimfx_service_ic_change_engine (ic, KOREAN, NULL);
+  nimfx_test_ic_type (program, "a");
+  nimfx_test_ic_assert_log (program, "start preedit(a,1)");
+  test->mode = PREEDIT_HOOK_REOPEN;
+  nimfx_service_ic_set_use_preedit (ic, FALSE);
+  nimfx_test_ic_assert_log (program, "preedit(,0) end start preedit(a,1)");
+
+  test->mode = PREEDIT_HOOK_DISPOSE_ON_CLEAR;
+  nimfx_service_ic_set_use_preedit (ic, FALSE);
+  nimfx_test_ic_assert_log (program, "preedit(,0)");
+  nimfx_test_ic_free (program);
 }
 
 static void
@@ -1685,6 +1741,8 @@ main (int argc, char **argv)
   ADD ("/server/surrounding-rejects-negative-length", test_negative_length);
   ADD ("/server/shortcut-release-swallowed", test_shortcut_release_swallowed_after_modifier_up);
   ADD ("/server/engine-retained-across-vfuncs", test_engine_retained_across_vfuncs);
+  ADD ("/server/preedit-during-start", test_preedit_during_start);
+  ADD ("/server/preedit-during-clear", test_preedit_during_clear);
   ADD ("/server/update-preedit-reentrancy", test_update_preedit_reentrancy_and_post_dispose_popup);
   ADD ("/server/select-engine-reentrancy", test_select_engine_reentrancy);
   ADD ("/server/dispose-during-remove-engine", test_dispose_during_remove_engine);
