@@ -5,6 +5,9 @@
 build
 tests/benchmarks
 dist
+# Automake test programs have no file extension.
+**/test-*
+!**/test-*.*
 **/core
 **/core.*
 **/Makefile
@@ -55,15 +58,17 @@ modules/services/wayland/input-method-unstable-v2-protocol.c
 modules/services/wayland/virtual-keyboard-unstable-v1-client-protocol.h
 modules/services/wayland/virtual-keyboard-unstable-v1-server-protocol.h
 modules/services/wayland/virtual-keyboard-unstable-v1-protocol.c
-modules/engines/nimfx-mozc/test-nimfx-mozc
-libnimfx/test-im
-libnimfx/test-keys
-libnimfx/test-protocol
-libnimfx-server/test-server
 tests/gtk4-im-test/gtk4-im-test
 bin/nimfx/nimfx
 bin/nimfx-doctor/nimfx-doctor
 bin/nimfx-settings/nimfx-settings
+bin/nimfx/nimfx-autostart.desktop
+bin/nimfx-settings/nimfx-settings.desktop
+data/imsettings/nimfx.conf
+data/icons/[0-9]*x[0-9]*
+modules/clients/ibus/nimfx-ibus
+modules/clients/ibus/nimfx.xml
+docs/nimfx.actions
 docs/html
 docs/xml
 debian/tmp

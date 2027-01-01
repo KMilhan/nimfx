@@ -173,6 +173,7 @@ check("guides use --no-daemon with --debug and README anchors exist", sorted(set
 # Makefile.am and configure.ac hygiene.
 make_problems = []
 makefile_ams = [name for name in files if pathlib.PurePosixPath(name).name == "Makefile.am"]
+build_outputs = {"data/imsettings/nimfx.conf", "modules/clients/ibus/nimfx.xml", "docs/nimfx.actions"}
 strict_ldflags_files = {
     "bin/nimfx/Makefile.am",
     "modules/clients/gtk/Makefile.am",
@@ -181,6 +182,12 @@ strict_ldflags_files = {
 for name in makefile_ams:
     text = read(name)
     logical_text = text.replace("\\\n", " ")
+    for line in logical_text.splitlines():
+        variable, _, values = line.partition("#")[0].partition("=")
+        if variable.strip().removesuffix("+").rstrip() in {"bin_PROGRAMS", "libexec_PROGRAMS", "check_PROGRAMS"}:
+            for program in values.split():
+                if "$" not in program:
+                    build_outputs.add(str(pathlib.PurePosixPath(name).parent / program))
     for line_no, line in enumerate(text.splitlines(), 1):
         if line.startswith("\t"):
             if re.search(r"\bcd\s+\S+\s*;", line):
@@ -223,6 +230,15 @@ for name in makefile_ams:
         if ("GTK_UPDATE_ICON_CACHE" in hook or "GTK_QUERY_IMMODULES3" in hook):
             if 'test -z "$(DESTDIR)"' not in hook:
                 make_problems.append(f"{name}: guard cache updates in uninstall-hook with test -z \"$(DESTDIR)\"")
+
+ignored = subprocess.run(
+    ["git", "-c", "core.excludesFile=/dev/null", "check-ignore", "--no-index", "--stdin"],
+    input="\n".join(sorted(build_outputs)) + "\n", cwd=root, capture_output=True, text=True,
+)
+if ignored.returncode not in (0, 1):
+    ignored.check_returncode()
+check("in-tree builds leave no unignored programs or configuration files",
+      sorted(build_outputs.difference(ignored.stdout.splitlines())))
 
 services_am = read("modules/services/Makefile.am")
 services_before_x11 = services_am.split("if ENABLE_X11", 1)[0]
