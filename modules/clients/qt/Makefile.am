@@ -61,6 +61,10 @@ nodist_test_qt5_im_SOURCES = qt5-moc/im-nimfx-qt.moc qt5-moc/test-qt-im.moc
 test_qt5_im_CXXFLAGS = $(libqt5im_nimfx_la_CXXFLAGS) $(im_test_CXXFLAGS)
 test_qt5_im_LDADD = $(top_builddir)/libnimfx/libnimfx-protocol.la \
                      $(libqt5im_nimfx_la_LIBADD)
+
+# A direct make target does not build BUILT_SOURCES first.
+$(libqt5im_nimfx_la_OBJECTS): $(nodist_libqt5im_nimfx_la_SOURCES)
+$(test_qt5_im_OBJECTS): $(nodist_test_qt5_im_SOURCES)
 endif
 
 # for qt6
@@ -101,6 +105,9 @@ nodist_test_qt6_im_SOURCES = qt6-moc/im-nimfx-qt.moc qt6-moc/test-qt-im.moc
 test_qt6_im_CXXFLAGS = $(libqt6im_nimfx_la_CXXFLAGS) $(im_test_CXXFLAGS)
 test_qt6_im_LDADD = $(top_builddir)/libnimfx/libnimfx-protocol.la \
                      $(libqt6im_nimfx_la_LIBADD)
+
+$(libqt6im_nimfx_la_OBJECTS): $(nodist_libqt6im_nimfx_la_SOURCES)
+$(test_qt6_im_OBJECTS): $(nodist_test_qt6_im_SOURCES)
 endif
 
 install-data-hook:

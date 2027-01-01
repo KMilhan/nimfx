@@ -101,8 +101,10 @@ fi
 (
     cd "$session/cfg-custom"
     make -j4 -C libnimfx DESTDIR="$custom_stage" install
+    make -j4 -C modules/clients/qt libqt5im-nimfx.la libqt6im-nimfx.la test-qt5-im test-qt6-im
     make -j4 -C modules/clients DESTDIR="$custom_stage" install
 ) >> "$results/distribution.log" 2>&1
+pass 'Qt 5 and Qt 6 generate moc files for direct module and test builds'
 outside=$(find "$custom_stage" ! -type d ! -path "$custom_root/*")
 if [[ -z $outside ]]; then
     pass 'client modules stay inside the custom prefix'
