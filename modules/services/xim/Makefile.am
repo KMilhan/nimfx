@@ -58,7 +58,8 @@ check_PROGRAMS = test-xim test-xim-feedback test-xim-imdkit test-xim-method test
 TESTS = $(check_PROGRAMS)
 
 test_xim_SOURCES = test-xim.c nimfx-xim.c nimfx-xim-ic.c
-test_xim_CFLAGS  = $(libnimfx_xim_la_CFLAGS) -DNIMFX_COMPILATION
+test_xim_CFLAGS  = $(libnimfx_xim_la_CFLAGS) -DNIMFX_COMPILATION \
+	-DSCHEMA_SRCDIR=\"$(abs_top_srcdir)/libnimfx-server\"
 test_xim_LDADD   = \
 	libimdkit.la \
 	$(top_builddir)/libnimfx-server/libnimfx-server-private.la \

@@ -46,6 +46,7 @@ struct _NimfxXim
   GSource    *xevent_source;
   GHashTable *ics;
   guint16     next_icid;
+  NimfxXimIC *focused_ic;
 
   Display     *display; /* NULL while the service is stopped */
   Window       im_window;

@@ -50,6 +50,7 @@ struct _NimfxXimIC
   NimfxXim       *xim;
   guint16         connect_id;
   guint16         icid;
+  guint8          keys_down[G_MAXUINT8 + 1]; /* Indexed by X11 KeyCode */
   gint            preedit_length; /* What the program shows, in characters */
   Window          client_window;
   Window          focus_window;
@@ -61,6 +62,7 @@ GType       nimfx_xim_ic_get_type               (void) G_GNUC_CONST;
 NimfxXimIC *nimfx_xim_ic_new                    (NimfxXim   *xim,
                                                  guint16     connect_id,
                                                  guint16     icid);
+Window      nimfx_xim_ic_get_window             (NimfxXimIC *xic);
 void        nimfx_xim_ic_update_cursor_location (NimfxXimIC *xic);
 
 G_END_DECLS

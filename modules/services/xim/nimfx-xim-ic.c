@@ -27,6 +27,12 @@
 
 G_DEFINE_TYPE (NimfxXimIC, nimfx_xim_ic, NIMFX_TYPE_SERVICE_IC);
 
+Window
+nimfx_xim_ic_get_window (NimfxXimIC *xic)
+{
+  return xic->focus_window ? xic->focus_window : xic->client_window;
+}
+
 /* Many programs do not tell where their cursor is. The popup is then below their
  * window. */
 void
@@ -35,7 +41,7 @@ nimfx_xim_ic_update_cursor_location (NimfxXimIC *xic)
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
   Display           *display = xic->xim->display;
-  Window             window  = xic->focus_window ? xic->focus_window : xic->client_window;
+  Window             window  = nimfx_xim_ic_get_window (xic);
   Window             child;
   XWindowAttributes  attributes;
   NimfxRectangle     area = { 0, 0, 0, 0 };

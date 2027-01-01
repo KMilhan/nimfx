@@ -39,6 +39,44 @@ get_ic (NimfxXim *xim,
   return xic && xic->connect_id == connect_id ? xic : NULL;
 }
 
+static void
+set_focus (NimfxXim   *xim,
+           NimfxXimIC *xic)
+{
+  if (xim->focused_ic == xic)
+    return;
+
+  if (xim->focused_ic)
+    memset (xim->focused_ic->keys_down, 0, sizeof xim->focused_ic->keys_down);
+  xim->focused_ic = xic;
+}
+
+static void
+set_windows (NimfxXimIC *xic,
+             Window      client,
+             Window      focus)
+{
+  Window previous = nimfx_xim_ic_get_window (xic);
+
+  if (client == xic->client_window && focus == xic->focus_window)
+    return;
+
+  xic->client_window = client;
+  xic->focus_window  = focus;
+  if (nimfx_xim_ic_get_window (xic) != previous)
+    memset (xic->keys_down, 0, sizeof xic->keys_down);
+}
+
+static void
+release_ic (gpointer data)
+{
+  NimfxXimIC *xic = data;
+
+  if (xic == xic->xim->focused_ic)
+    set_focus (xic->xim, NULL);
+  g_object_unref (xic);
+}
+
 /* The values come from the program and can have a wrong size. */
 static gboolean
 read_value (const XICAttribute *attribute,
@@ -127,10 +165,9 @@ nimfx_xim_set_ic_values (NimfxXim         *xim,
     }
   }
 
-  xic->client_window = client;
-  xic->focus_window  = focus;
-  xic->spot          = spot;
-  xic->has_spot      = has_spot;
+  set_windows (xic, client, focus);
+  xic->spot     = spot;
+  xic->has_spot = has_spot;
   nimfx_xim_ic_update_cursor_location (xic);
   nimfx_service_ic_set_use_preedit (NIMFX_SERVICE_IC (xic), use_preedit);
 
@@ -237,16 +274,24 @@ nimfx_xim_forward_event (NimfxXim             *xim,
   if (xic == NULL)
     return FALSE;
 
+  /* With detectable auto-repeat, XKB sends more presses until the key is
+   * released. Its symbol and modifiers may change while it stays down. */
+  KeyCode        code = key->keycode;
+  NimfxEventType type = NIMFX_EVENT_KEY_RELEASE;
+
+  if (key->type == KeyPress)
+    type = xic->keys_down[code] ? NIMFX_EVENT_KEY_REPEAT : NIMFX_EVENT_KEY_PRESS;
+  xic->keys_down[code] = key->type == KeyPress;
+
   /* The engines need all modifiers, also those that are already in the symbol. */
-  XkbLookupKeySym (xim->display, key->keycode, key->state, NULL, &keysym);
+  XkbLookupKeySym (xim->display, code, key->state, NULL, &keysym);
 
   NimfxEvent event = {
     .key = {
-      .type             = key->type == KeyPress ? NIMFX_EVENT_KEY_PRESS :
-                                                  NIMFX_EVENT_KEY_RELEASE,
+      .type             = type,
       .state            = key->state,
       .keyval           = keysym,
-      .hardware_keycode = key->keycode
+      .hardware_keycode = code
     }
   };
 
@@ -286,7 +331,7 @@ nimfx_xim_set_ic_focus (NimfxXim            *xim,
   if (xic == NULL)
     return FALSE;
 
-  /* The window may have moved. */
+  set_focus (xim, xic);
   nimfx_xim_ic_update_cursor_location (xic);
   nimfx_service_ic_focus_in (NIMFX_SERVICE_IC (xic));
 
@@ -304,6 +349,10 @@ nimfx_xim_unset_ic_focus (NimfxXim            *xim,
   if (xic == NULL)
     return FALSE;
 
+  if (xic == xim->focused_ic)
+    set_focus (xim, NULL);
+  else
+    memset (xic->keys_down, 0, sizeof xic->keys_down);
   nimfx_service_ic_focus_out (NIMFX_SERVICE_IC (xic));
 
   return TRUE;
@@ -762,7 +811,7 @@ nimfx_xim_init (NimfxXim *xim)
 {
   g_debug (G_STRLOC ": %s", G_STRFUNC);
 
-  xim->ics = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, g_object_unref);
+  xim->ics = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL, release_ic);
 }
 
 static void

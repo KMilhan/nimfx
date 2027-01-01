@@ -262,9 +262,56 @@ test_rejected_values (void)
     .preedit_attr_num = 1, .preedit_attr = &bad_spot
   };
 
+  xic->keys_down[38] = 1;
   g_assert_false (nimfx_xim_set_ic_values (xim, &change));
   g_assert_cmpuint (xic->focus_window, ==, None);
+  g_assert_true (xic->keys_down[38]);
   g_assert_cmpint (nimfx_service_ic_get_use_preedit (NIMFX_SERVICE_IC (xic)), ==, style);
+  reset_xim (xim);
+}
+
+static void
+test_effective_window (void)
+{
+  NimfxXim *xim = new_test_xim ();
+  IMChangeICStruct create = { .connect_id = 1 };
+
+  g_assert_true (nimfx_xim_create_ic (xim, &create));
+  NimfxXimIC *xic = get_ic (xim, 1, create.icid);
+
+  set_windows (xic, 41, None);
+  xic->keys_down[38] = 1;
+  set_windows (xic, 41, 41);
+  g_assert_true (xic->keys_down[38]);
+  set_windows (xic, 41, None);
+  g_assert_true (xic->keys_down[38]);
+  set_windows (xic, 42, None);
+  g_assert_false (xic->keys_down[38]);
+  reset_xim (xim);
+}
+
+static void
+test_focus_transfer (void)
+{
+  NimfxXim *xim = new_test_xim ();
+  IMChangeICStruct create = { .connect_id = 1 };
+
+  g_assert_true (nimfx_xim_create_ic (xim, &create));
+  NimfxXimIC *first = get_ic (xim, 1, create.icid);
+  IMChangeFocusStruct focus = { .connect_id = 1, .icid = first->icid };
+
+  g_assert_true (nimfx_xim_set_ic_focus (xim, &focus));
+  first->keys_down[38] = 1;
+  g_assert_true (nimfx_xim_set_ic_focus (xim, &focus));
+  g_assert_true (first->keys_down[38]);
+
+  /* The second context receives the release before the first loses focus. */
+  g_assert_true (nimfx_xim_create_ic (xim, &create));
+  focus.icid = create.icid;
+  g_assert_true (nimfx_xim_set_ic_focus (xim, &focus));
+  focus.icid = first->icid;
+  g_assert_true (nimfx_xim_set_ic_focus (xim, &focus));
+  g_assert_false (first->keys_down[38]);
   reset_xim (xim);
 }
 
@@ -394,6 +441,8 @@ main (int argc, char **argv)
                    test_connect_id_ownership_and_icid_uniqueness);
   g_test_add_func ("/xim/service/attribute_validation", test_attribute_validation);
   g_test_add_func ("/xim/service/rejected-values", test_rejected_values);
+  g_test_add_func ("/xim/service/effective-window", test_effective_window);
+  g_test_add_func ("/xim/service/focus-transfer", test_focus_transfer);
   g_test_add_func ("/xim/service/xim_extension_dispatch", test_xim_extension_dispatch);
   g_test_add_func ("/xim/service/xerror_handler_chaining", test_xerror_handler_chaining);
   g_test_add_func ("/xim/service/display_closed_on_hup", test_display_closed_on_hup);

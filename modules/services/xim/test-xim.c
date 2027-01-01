@@ -49,7 +49,8 @@ static NimfxEventResult
 test_engine_filter_event (NimfxEngine      *engine,
                           const NimfxEvent *event)
 {
-  if (event->key.type == NIMFX_EVENT_KEY_RELEASE)
+  if (event->key.type == NIMFX_EVENT_KEY_RELEASE ||
+      g_str_equal (nimfx_engine_get_id (engine), NIMFX_SYSTEM_KEYBOARD_ID))
     return NIMFX_EVENT_NOT_HANDLED;
 
   switch (event->key.keyval)
@@ -121,8 +122,10 @@ on_preedit_done (G_GNUC_UNUSED XIC      ic,
 }
 
 static void
-press_key (Window  window,
-           KeyCode keycode)
+send_key (Window  window,
+          KeyCode keycode,
+          gint    type,
+          guint   state)
 {
   static gint n_keys = 0;
 
@@ -131,7 +134,8 @@ press_key (Window  window,
   /* Xlib recognizes the keys that come back by their number and time. */
   XEvent event = {
     .xkey = {
-      .type        = KeyPress,
+      .type        = type,
+      .state       = state,
       .serial      = 100 + n_keys,
       .time        = 1000 * n_keys,
       .display     = display,
@@ -166,8 +170,8 @@ process_event (XIC     ic,
     g_print ("key %s\n", XKeysymToString (keysym));
 }
 
-/* Commands: "key NAME", "keycode NUMBER", "focus", "unfocus", "reset", "destroy",
- * "window X Y", "spot X Y" and "quit" */
+/* Commands: "key NAME", "keycode NUMBER", "shift-space", "release-space",
+ * "focus", "unfocus", "reset", "destroy", "window X Y", "spot X Y" and "quit" */
 static void
 run_command (XIC          ic,
              Window       window,
@@ -179,11 +183,19 @@ run_command (XIC          ic,
   {
     KeySym keysym = XStringToKeysym (command + strlen ("key "));
 
-    press_key (window, XKeysymToKeycode (display, keysym));
+    send_key (window, XKeysymToKeycode (display, keysym), KeyPress, 0);
   }
   else if (sscanf (command, "keycode %d", &keycode) == 1)
   {
-    press_key (window, keycode);
+    send_key (window, keycode, KeyPress, 0);
+  }
+  else if (strcmp (command, "shift-space") == 0)
+  {
+    send_key (window, XKeysymToKeycode (display, XK_space), KeyPress, ShiftMask);
+  }
+  else if (strcmp (command, "release-space") == 0)
+  {
+    send_key (window, XKeysymToKeycode (display, XK_space), KeyRelease, 0);
   }
   else if (strcmp (command, "focus") == 0)
   {
@@ -518,6 +530,59 @@ test_pending_keys (void)
 }
 
 static void
+test_held_shortcut (void)
+{
+  Fixture      fixture;
+  NimfxServer *server = g_object_new (NIMFX_TYPE_SERVER, NULL);
+
+  nimfx_test_add_language (server, NIMFX_SYSTEM_KEYBOARD_ID, test_engine_get_type ());
+  nimfx_test_add_language (server, "test", test_engine_get_type ());
+
+  if (fixture_set_up (&fixture, "callbacks"))
+  {
+    NimfxServiceIC *ic = get_context (&fixture);
+
+    send_command (&fixture, "focus");
+    send_command (&fixture, "key p");
+    expect_line (&fixture, "start");
+    expect_line (&fixture, "draw 0 1 가나");
+    send_command (&fixture, "shift-space");
+    expect_line (&fixture, "text 가나");
+    expect_line (&fixture, "draw 2 0 ");
+    expect_line (&fixture, "done");
+    g_assert_cmpstr (nimfx_service_ic_get_engine_id (ic), ==, NIMFX_SYSTEM_KEYBOARD_ID);
+
+    /* XKB can repeat the press without sending an intervening release.
+     * Here the user also releases Shift before Space. */
+    send_command (&fixture, "shift-space");
+    send_command (&fixture, "key space");
+    send_command (&fixture, "release-space");
+    send_command (&fixture, "key c");
+    expect_line (&fixture, "text c");
+    g_assert_cmpstr (nimfx_service_ic_get_engine_id (ic), ==, NIMFX_SYSTEM_KEYBOARD_ID);
+
+    send_command (&fixture, "shift-space");
+    send_command (&fixture, "release-space");
+    send_command (&fixture, "key c");
+    send_command (&fixture, "key c");
+    expect_line (&fixture, "text 한");
+    expect_line (&fixture, "text 한");
+
+    /* The other window receives the release. */
+    send_command (&fixture, "shift-space");
+    send_command (&fixture, "unfocus");
+    send_command (&fixture, "focus");
+    send_command (&fixture, "shift-space");
+    send_command (&fixture, "release-space");
+    send_command (&fixture, "key c");
+    expect_line (&fixture, "text 한");
+
+    fixture_tear_down (&fixture);
+  }
+  g_assert_finalize_object (server);
+}
+
+static void
 test_preedit (void)
 {
   Fixture fixture;
@@ -703,9 +768,11 @@ main (int argc, char **argv)
     return run_program (argv[2]);
 
   g_test_init (&argc, &argv, NULL);
+  gchar *schemas = nimfx_test_use_schemas (SCHEMA_SRCDIR);
   xim_type = nimfx_test_register_engine (module_register_type, module_get_type);
   g_test_add_func ("/xim/keys", test_keys);
   g_test_add_func ("/xim/pending-keys", test_pending_keys);
+  g_test_add_func ("/xim/held-shortcut", test_held_shortcut);
   g_test_add_func ("/xim/preedit", test_preedit);
   g_test_add_func ("/xim/reset", test_reset);
   g_test_add_func ("/xim/focus-out", test_focus_out);
@@ -713,5 +780,7 @@ main (int argc, char **argv)
   g_test_add_func ("/xim/cursor-location", test_cursor_location);
   g_test_add_func ("/xim/new-keyboard-layout", test_new_keyboard_layout);
 
-  return g_test_run ();
+  gint status = g_test_run ();
+  nimfx_test_remove_schemas (schemas);
+  return status;
 }
