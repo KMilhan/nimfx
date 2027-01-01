@@ -1,11 +1,13 @@
 #include <ibus.h>
 #include <nimfx.h>
+#include "../nimfx-key-state.h"
 #include "nimfx-ibus-preedit.h"
 
 typedef struct
 {
   IBusEngine parent;
   NimfxIM   *im;
+  GHashTable *keys_down;
   gboolean   suppress_output;
   gboolean   preedit_visible;
 } NimfxIBusEngine;
@@ -96,12 +98,13 @@ static gboolean
 process_key_event (IBusEngine *engine, guint keyval, guint keycode, guint state)
 {
   NimfxIBusEngine *self = (NimfxIBusEngine *) engine;
+  guint code = keycode > 0 && keycode <= G_MAXUINT - 8 ? keycode + 8 : 0;
   NimfxEvent event = {
     .key = {
-      .type = (state & IBUS_RELEASE_MASK) ? NIMFX_EVENT_KEY_RELEASE : NIMFX_EVENT_KEY_PRESS,
+      .type = nimfx_key_event_type (&self->keys_down, code, !(state & IBUS_RELEASE_MASK)),
       .state = state & (NIMFX_MODIFIER_MASK & ~NIMFX_RELEASE_MASK),
       .keyval = keyval,
-      .hardware_keycode = (keycode > 0 && keycode <= G_MAXUINT - 8) ? keycode + 8 : 0
+      .hardware_keycode = code
     }
   };
   return nimfx_im_filter_event (self->im, &event);
@@ -143,6 +146,7 @@ focus_out (IBusEngine *engine)
    * the flushed commit pass through. */
   self->suppress_output = self->preedit_visible;
   self->preedit_visible = FALSE;
+  g_clear_pointer (&self->keys_down, g_hash_table_unref);
   nimfx_im_focus_out (self->im);
   clear_surrounding_text (engine);
   self->suppress_output = FALSE;
@@ -155,6 +159,7 @@ disable (IBusEngine *engine)
 
   /* IBUS_ENGINE_PREEDIT_COMMIT applies to focus loss, not engine disable. */
   self->preedit_visible = FALSE;
+  g_clear_pointer (&self->keys_down, g_hash_table_unref);
   nimfx_im_focus_out (self->im);
   clear_surrounding_text (engine);
 }
@@ -207,6 +212,7 @@ static void
 dispose (GObject *object)
 {
   NimfxIBusEngine *self = (NimfxIBusEngine *) object;
+  g_clear_pointer (&self->keys_down, g_hash_table_unref);
   nimfx_ibus_clear_im (&self->im, self);
   G_OBJECT_CLASS (nimfx_ibus_engine_parent_class)->dispose (object);
 }

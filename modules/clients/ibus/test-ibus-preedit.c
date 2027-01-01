@@ -507,6 +507,44 @@ test_ibus_delete_surrounding_validation (void)
 }
 
 static void
+test_ibus_key_repeat (void)
+{
+  TestServer *server = test_server_start (TEST_SERVER_NORMAL);
+  GDBusConnection *srv = NULL, *cli = NULL;
+  SignalRecorder *signals = NULL;
+  guint filter_id = 0;
+  IBusEngine *engine = create_peer_engine (&srv, &cli, &signals, &filter_id);
+  IBusEngineClass *klass = IBUS_ENGINE_GET_CLASS (engine);
+
+  klass->focus_in (engine);
+  klass->process_key_event (engine, ' ', 57, IBUS_SHIFT_MASK);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_PRESS);
+  klass->process_key_event (engine, ' ', 57, 0);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_REPEAT);
+  klass->process_key_event (engine, ' ', 57, IBUS_RELEASE_MASK);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_RELEASE);
+  klass->process_key_event (engine, ' ', 57, 0);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_PRESS);
+
+  klass->focus_out (engine);
+  klass->focus_in (engine);
+  klass->process_key_event (engine, ' ', 57, IBUS_SHIFT_MASK);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_PRESS);
+  klass->disable (engine);
+  klass->enable (engine);
+  klass->process_key_event (engine, ' ', 57, IBUS_SHIFT_MASK);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_PRESS);
+
+  /* Virtual keyboards may supply no hardware code. */
+  klass->process_key_event (engine, ' ', 0, 0);
+  klass->process_key_event (engine, ' ', 0, 0);
+  g_assert_cmpint (test_server_get_last_key (server).type, ==, NIMFX_EVENT_KEY_PRESS);
+
+  close_peer_engine (engine, srv, cli, signals, filter_id);
+  test_server_stop (server);
+}
+
+static void
 test_ibus_process_key_event_translation (void)
 {
   TestServer *server = test_server_start (TEST_SERVER_NORMAL);
@@ -573,6 +611,7 @@ main (int argc, char **argv)
                    test_ibus_delete_surrounding_validation);
   g_test_add_func ("/ibus/process-key-event-translation",
                    test_ibus_process_key_event_translation);
+  g_test_add_func ("/ibus/key-repeat", test_ibus_key_repeat);
   g_test_add_func ("/ibus/factory-lifecycle", test_ibus_factory_lifecycle);
 
   gint status = g_test_run ();

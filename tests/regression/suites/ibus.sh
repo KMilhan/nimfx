@@ -121,6 +121,17 @@ else
     fail "a reset loses the syllable: $(since_mark | tr '\n' ',')"
 fi
 
+if inject hold-switch && wait_for 5 shows nimfx-system-keyboard; then
+    pass 'held Shift+Space switches once and consumes the repeats'
+else
+    fail "$(grep '^held ' "$probe_log" | tail -n 1), icon $(tray_icon)"
+fi
+if inject hold-switch && wait_for 5 shows_hangul; then
+    pass 'a new Shift+Space switches back'
+else
+    fail "second shortcut: $(grep '^held ' "$probe_log" | tail -n 1), icon $(tray_icon)"
+fi
+
 # A second nimfx-ibus instance must fail cleanly with status 1 when the name is taken.
 ibus_bin=$(sed -n 's|.*<exec>\(.*\)</exec>.*|\1|p' /usr/share/ibus/component/nimfx.xml 2>/dev/null || true)
 if [[ -x $ibus_bin ]]; then

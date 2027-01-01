@@ -9,6 +9,7 @@
  *                              the engine did not ask for it
  *   reset                      end the composition, as after a click
  *   tap CODE...                press and release keys by their evdev codes
+ *   hold-switch                repeat Space on both sides of the Shift release
  *
  * Standard error logs the text, the preedit and whether each key was handled. */
 #include <ibus.h>
@@ -90,6 +91,23 @@ send_key (const Key *key, guint state)
   g_main_loop_run (call.loop);
   g_main_loop_unref (call.loop);
   return call.result;
+}
+
+static gboolean
+hold_switch (void)
+{
+  const Key shift = { 42, IBUS_KEY_Shift_L, "Shift" };
+  const Key space = { 57, IBUS_KEY_space, "space" };
+
+  send_key (&shift, 0);
+  gboolean press = send_key (&space, IBUS_SHIFT_MASK);
+  gboolean repeat = send_key (&space, IBUS_SHIFT_MASK);
+  send_key (&shift, IBUS_SHIFT_MASK | IBUS_RELEASE_MASK);
+  gboolean after = send_key (&space, 0);
+  send_key (&space, IBUS_RELEASE_MASK);
+  fprintf (stderr, "held Shift+Space: press %d, repeat %d, after Shift %d\n",
+           press, repeat, after);
+  return press && repeat && after;
 }
 
 static gboolean
@@ -178,6 +196,8 @@ run_command (gchar **words)
     return focus ();
   if (context == NULL)
     return FALSE;
+  if (count == 1 && strcmp (words[0], "hold-switch") == 0)
+    return hold_switch ();
   if (count == 1 && strcmp (words[0], "reset") == 0)
   {
     ibus_input_context_reset (context);
